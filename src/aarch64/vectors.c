@@ -1,3 +1,7 @@
+#ifdef PAULA_CAPTURE
+#include "paula_probe.h"
+#include "../raspi/paula/paula_capture.h"
+#endif
 /*
     Copyright © 2019 Michal Schulz <michal.schulz@gmx.de>
     Copyright © Emu68 contributors, see AUTHORS
@@ -359,6 +363,9 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         return 0;
     }
 
+#ifdef PAULA_CAPTURE
+    if (paula_probe_bus_write(value, size, far)) return 1;
+#endif
     if (globals.scsi_disable) {
         if (far >= 0x00da0000 && far <= 0x00da7fff) {
             return 1;
@@ -507,6 +514,9 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
             break;
         }
     }
+#ifdef PAULA_CAPTURE
+    paula_capture_access((uint32_t)far, value, value2, (unsigned)size);
+#endif
     return 1;
 }
 
@@ -527,6 +537,9 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
         return 0;
     }
 
+#ifdef PAULA_CAPTURE
+    if (paula_probe_bus_read(value, value2, size, far)) return 1;
+#endif
     if (globals.scsi_disable) {
         if (far >= 0x00da0000 && far <= 0x00da7fff) {
             if (value) { *value = 0xffffffff; }

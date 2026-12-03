@@ -512,6 +512,20 @@ void ProcessIRQ(struct M68KState *ctx)
     }
 }
 
+#ifdef PAULA_HDMI
+#include "raspi/paula/paula_mirror.h"
+static inline __attribute__((always_inline)) void paula_service_context(struct M68KState *ctx)
+{
+    if (!paula_mirror_pending_hint()) return;
+    uintptr_t saved;
+    __asm__ volatile("mov %0, x12" : "=r"(saved));
+    M68K_SaveContext(ctx);
+    if (paula_mirror_service_pending()) paula_mirror_service();
+    M68K_LoadContext(ctx);
+    __asm__ volatile("mov x12, %0" :: "r"(saved) : "memory");
+}
+#endif
+
 void InterpreterLoop()
 {
     struct M68KState *ctx = getCTX();
@@ -530,6 +544,9 @@ void InterpreterLoop()
     */
     do
     {
+#ifdef PAULA_HDMI
+        paula_service_context(ctx);
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             return;
@@ -587,6 +604,9 @@ void TraceInterpreterLoop()
     */
     do
     {
+#ifdef PAULA_HDMI
+        paula_service_context(ctx);
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             return;
@@ -652,6 +672,9 @@ void JITLoop()
 
     while(1)
     {
+#ifdef PAULA_HDMI
+        paula_service_context(ctx);
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             return;
@@ -708,6 +731,9 @@ void JITLoopWithCRC32()
 
     while(1)
     {
+#ifdef PAULA_HDMI
+        paula_service_context(ctx);
+#endif
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {
             return;

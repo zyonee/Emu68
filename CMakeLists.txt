@@ -361,6 +361,47 @@ if (CMAKE_COMPILER_IS_GNUCC AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 1
     add_compile_options(-mno-outline-atomics)
 endif()
 
+# Experimental PaulaStorm capture milestone; no HDMI MMIO is performed.
+option(PAULA_CAPTURE "Enable experimental PiStorm32 Paula capture diagnostics" OFF)
+option(PAULA_HDMI "Experimental live Paula HDMI audio" OFF)
+set(PAULA_AUDIO_CORE 1 CACHE STRING "Paula worker core (1 or 3; 2 is reserved)")
+if(PAULA_HDMI)
+    if(NOT "${PAULA_AUDIO_CORE}" MATCHES "^[13]$")
+        message(FATAL_ERROR "Paula core must be 1 or 3; CPU0 and CPU2 are occupied")
+    endif()
+    add_compile_definitions(PAULA_HDMI=1 PAULA_AUDIO_CORE=${PAULA_AUDIO_CORE})
+    list(APPEND TARGET_FILES src/raspi/paula/paula.cpp src/raspi/paula/paula_live.cpp)
+    set_source_files_properties(src/raspi/paula/paula.cpp src/raspi/paula/paula_live.cpp PROPERTIES COMPILE_OPTIONS "-fno-threadsafe-statics;-fno-builtin;-fno-tree-loop-distribute-patterns")
+endif()
+if(PAULA_CAPTURE OR PAULA_HDMI)
+    if(NOT "${TARGET}" STREQUAL "raspi64" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "PAULA_CAPTURE requires raspi64 / pistorm")
+    endif()
+    add_compile_definitions(PAULA_CAPTURE=1)
+    list(APPEND TARGET_FILES
+        src/raspi/paula/paula_mirror.c
+        src/raspi/paula/paula_probe.c)
+endif()
+
+option(PAULA_HDMI_TEST "Experimental BCM2711 boot tone" OFF)
+set(PAULA_HDMI_PORT 0 CACHE STRING "HDMI port (0 or 1)")
+set(PAULA_HDMI_TMDS_HZ 148500000 CACHE STRING "Actual HDMI TMDS clock in Hz")
+set(PAULA_HDMI_AUDIO_HZ 108000000 CACHE STRING "Actual MAI source clock in Hz")
+if(PAULA_HDMI_TEST OR PAULA_HDMI)
+    if(NOT "${TARGET}" STREQUAL "raspi64" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "PAULA_HDMI_TEST requires raspi64 / pistorm")
+    endif()
+    if(NOT "${PAULA_HDMI_PORT}" MATCHES "^[01]$")
+        message(FATAL_ERROR "PAULA_HDMI_PORT must be 0 or 1")
+    endif()
+    if(PAULA_HDMI_TEST)
+        add_compile_definitions(PAULA_HDMI_TEST=1)
+    endif()
+    add_compile_definitions(PAULA_HDMI_PORT=${PAULA_HDMI_PORT}
+        PAULA_HDMI_TMDS_HZ=${PAULA_HDMI_TMDS_HZ} PAULA_HDMI_AUDIO_HZ=${PAULA_HDMI_AUDIO_HZ})
+    list(APPEND TARGET_FILES src/raspi/hdmi_cm4_test.c)
+endif()
+
 add_executable(Emu68.elf
     ${ARCH_FILES}
     ${TARGET_FILES}

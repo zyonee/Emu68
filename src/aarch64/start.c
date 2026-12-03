@@ -1,3 +1,12 @@
+#ifdef PAULA_HDMI
+static unsigned paula_worker_go;
+static unsigned paula_worker_available;
+extern void hdmi_cm4_live(void);
+#endif
+#ifdef PAULA_CAPTURE
+#include "paula_probe.h"
+#include "../raspi/paula/paula_mirror.h"
+#endif
 /*
     Copyright © 2019 Michal Schulz <michal.schulz@gmx.de>
     Copyright © Emu68 contributors, see AUTHORS
@@ -454,8 +463,23 @@ void secondary_boot(void)
         InitPPC();
     }
 
+#ifdef PAULA_HDMI
+    if (cpu_id == PAULA_AUDIO_CORE &&
+        !(cpu_id == 3 && globals.ppc_enable) &&
+        !(cpu_id == 1 && async_log))
+        __atomic_store_n(&paula_worker_available, 1, __ATOMIC_RELEASE);
+#endif
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 
+#ifdef PAULA_HDMI
+    if (cpu_id == PAULA_AUDIO_CORE &&
+        !(cpu_id == 3 && globals.ppc_enable) &&
+        !(cpu_id == 1 && async_log)) {
+        while (!__atomic_load_n(&paula_worker_go, __ATOMIC_ACQUIRE))
+            __asm__ volatile("wfe");
+        hdmi_cm4_live();
+    }
+#endif
     if (cpu_id == 3 && globals.ppc_enable) {
         extern void StartupPPC();
         StartupPPC();
@@ -1595,6 +1619,22 @@ void boot(void *dtree)
     }
 #endif
 
+#ifdef PAULA_CAPTURE
+    paula_probe_init();
+    paula_mirror_enable();
+    kprintf("[PAULA] Capture diagnostics enabled\n");
+#endif
+#ifdef PAULA_HDMI_TEST
+    extern void hdmi_cm4_test(void);
+    hdmi_cm4_test();
+#endif
+#ifdef PAULA_HDMI
+    if (__atomic_load_n(&paula_worker_available, __ATOMIC_ACQUIRE)) {
+        kprintf("[PAULA] Starting audio on CPU%d\n", PAULA_AUDIO_CORE);
+        __atomic_store_n(&paula_worker_go, 1, __ATOMIC_RELEASE);
+        __asm__ volatile("sev" ::: "memory");
+    } else kprintf("[PAULA] Selected core occupied; HDMI disabled\n");
+#endif
     M68K_StartEmu(0, NULL);
 
     while(1) __asm__ volatile("wfe");
