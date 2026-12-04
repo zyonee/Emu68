@@ -363,6 +363,10 @@ endif()
 
 # Experimental PaulaStorm capture milestone; no HDMI MMIO is performed.
 option(PAULA_CAPTURE "Enable experimental PiStorm32 Paula capture diagnostics" OFF)
+option(PAULA_DIAGNOSTICS "Enable bounded Paula event tracing" OFF)
+if(PAULA_DIAGNOSTICS)
+    add_compile_definitions(PAULA_DIAGNOSTICS=1)
+endif()
 option(PAULA_HDMI "Experimental live Paula HDMI audio" OFF)
 set(PAULA_AUDIO_CORE 1 CACHE STRING "Paula worker core (1 or 3; 2 is reserved)")
 if(PAULA_HDMI)

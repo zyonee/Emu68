@@ -28,10 +28,14 @@ uint8_t read_sample(uint32_t address)
 void virtual_irq(uint16_t mask)
 {
     paula_probe_add(PP_VIRTUAL_IRQS,1);
-    for (unsigned ch=0;ch<4;++ch) if (mask & (0x80u<<ch)) {
+#ifdef PAULA_DIAGNOSTICS
+    if (paula_diag_active()) for (unsigned ch=0;ch<4;++ch) if (mask & (0x80u<<ch)) {
         const auto state=core->fetchState(ch);
         paula_diag_event(1,mask,state.cursor,state.wordsLeft);
     }
+#else
+    (void)mask;
+#endif
     /* The physical Paula remains the sole source of real audio IRQs. */
 }
 }
