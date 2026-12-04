@@ -242,7 +242,10 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     unsigned recovery_pending=0;
     uint64_t last_report=virtual_ticks();
     const uint64_t frequency=hz;
-    const uint64_t latency=frequency/20u;     /* 50 ms */
+    /* Register history is delayed, but Chip RAM cache writes are live.
+     * Keep the delay shorter than typical streaming audio buffers.
+     * 50 ms remains available for an otherwise identical A/B build. */
+    const uint64_t latency=frequency*PAULA_REPLAY_LATENCY_MS/1000u;
     const uint64_t max_lag=frequency/4u;      /* 250 ms */
     paula_replay_clock clock;
     paula_replay_start(&clock,last_report,(uint32_t)frequency,latency);
