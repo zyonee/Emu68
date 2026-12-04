@@ -1,6 +1,7 @@
 #ifdef PAULA_HDMI
 static unsigned paula_worker_go;
-static unsigned paula_worker_available;
+enum { PAULA_CORE_UNAVAILABLE, PAULA_CORE_READY, PAULA_CORE_SERIAL, PAULA_CORE_PPC };
+static unsigned paula_worker_state;
 extern void hdmi_cm4_live(void);
 #endif
 #ifdef PAULA_CAPTURE
@@ -464,17 +465,21 @@ void secondary_boot(void)
     }
 
 #ifdef PAULA_HDMI
-    if (cpu_id == PAULA_AUDIO_CORE &&
-        !(cpu_id == 3 && globals.ppc_enable) &&
-        !(cpu_id == 1 && async_log))
-        __atomic_store_n(&paula_worker_available, 1, __ATOMIC_RELEASE);
+    int paula_selected = 0;
+    if (cpu_id == PAULA_AUDIO_CORE) {
+        unsigned state = PAULA_CORE_READY;
+        if (cpu_id == 1 && async_log)
+            state = PAULA_CORE_SERIAL;
+        else if (cpu_id == 3 && globals.ppc_enable)
+            state = PAULA_CORE_PPC;
+        paula_selected = (state == PAULA_CORE_READY);
+        __atomic_store_n(&paula_worker_state, state, __ATOMIC_RELEASE);
+    }
 #endif
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 
 #ifdef PAULA_HDMI
-    if (cpu_id == PAULA_AUDIO_CORE &&
-        !(cpu_id == 3 && globals.ppc_enable) &&
-        !(cpu_id == 1 && async_log)) {
+    if (paula_selected) {
         while (!__atomic_load_n(&paula_worker_go, __ATOMIC_ACQUIRE))
             __asm__ volatile("wfe");
         hdmi_cm4_live();
@@ -1621,19 +1626,32 @@ void boot(void *dtree)
 
 #ifdef PAULA_CAPTURE
     paula_probe_init();
-    paula_mirror_enable();
-    kprintf("[PAULA] Capture diagnostics enabled\n");
+#ifdef PAULA_HDMI
+    const unsigned paula_state = __atomic_load_n(&paula_worker_state, __ATOMIC_ACQUIRE);
+    /* Do not arm the capture ring when no audio worker can drain it. */
+    if (paula_state == PAULA_CORE_READY)
+#endif
+    {
+        paula_mirror_enable();
+        kprintf("[PAULA] Capture diagnostics enabled\n");
+    }
 #endif
 #ifdef PAULA_HDMI_TEST
     extern void hdmi_cm4_test(void);
     hdmi_cm4_test();
 #endif
 #ifdef PAULA_HDMI
-    if (__atomic_load_n(&paula_worker_available, __ATOMIC_ACQUIRE)) {
+    if (paula_state == PAULA_CORE_READY) {
         kprintf("[PAULA] Starting audio on CPU%d\n", PAULA_AUDIO_CORE);
         __atomic_store_n(&paula_worker_go, 1, __ATOMIC_RELEASE);
         __asm__ volatile("sev" ::: "memory");
-    } else kprintf("[PAULA] Selected core occupied; HDMI disabled\n");
+    } else if (paula_state == PAULA_CORE_SERIAL) {
+        kprintf("[PAULA] CPU1 reserved for asynchronous serial logging; Paula disabled\n");
+    } else if (paula_state == PAULA_CORE_PPC) {
+        kprintf("[PAULA] CPU3 reserved for PPC emulation; Paula disabled\n");
+    } else {
+        kprintf("[PAULA] CPU%d unavailable; Paula disabled\n", PAULA_AUDIO_CORE);
+    }
 #endif
     M68K_StartEmu(0, NULL);
 
