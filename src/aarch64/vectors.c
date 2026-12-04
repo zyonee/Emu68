@@ -687,7 +687,7 @@ static int SYSReadValFromAddr_unlocked(uint64_t *value, uint64_t *value2, int si
         }
     }
 
-#ifdef PAULA_CAPTURE
+#if defined(PAULA_CAPTURE) && defined(PAULA_DIAGNOSTICS)
     if (size == 2 && (far & ~1ULL) == INTREQR && (*value & 0x0780u))
         paula_diag_event(0, 0x01000000u | INTREQR, (uint32_t)*value, 2);
 #endif

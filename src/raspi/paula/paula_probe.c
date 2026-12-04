@@ -4,9 +4,14 @@
 #include "paula_probe.h"
 
 static uint32_t metrics[PAULA_PROBE_WORDS];
+#ifdef PAULA_DIAGNOSTICS
 /* Each stream has exactly one producer. Control never waits for a producer. */
 static uint32_t trace[2][PD_CAPACITY][5];
 static uint32_t count[2], lost[2], busy[2], active, selector;
+int paula_diag_active(void)
+{
+    return __atomic_load_n(&active,__ATOMIC_ACQUIRE) != 0;
+}
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
 {
     if (!__atomic_load_n(&active,__ATOMIC_ACQUIRE)) return;
@@ -29,6 +34,7 @@ void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
     __atomic_store_n(&busy[stream],0,__ATOMIC_SEQ_CST);
 }
 
+#endif
 
 void paula_probe_init(void)
 {
@@ -61,6 +67,7 @@ void paula_probe_flag(uint32_t mask, int enabled)
 
 uint32_t paula_probe_get(unsigned index)
 {
+#ifdef PAULA_DIAGNOSTICS
     if (index==PD_MAGIC) return PD_SIGNATURE;
     if (index==PD_CONTROL) return __atomic_load_n(&active,__ATOMIC_ACQUIRE);
     if (index==PD_COUNT0 || index==PD_COUNT1) return __atomic_load_n(&count[index-PD_COUNT0],__ATOMIC_ACQUIRE);
@@ -71,6 +78,7 @@ uint32_t paula_probe_get(unsigned index)
             return trace[stream][word/5][word%5];
         return 0;
     }
+#endif
     if (index==PM_MAGIC) return PAULA_MIXER_MAGIC;
     if (index==PM_VERSION) return PAULA_MIXER_VERSION;
     if (index==PM_DEFAULTS) return PM_DEFAULT;
@@ -115,6 +123,7 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
     if (address<PAULA_PROBE_BASE ||
         address>=PAULA_PROBE_BASE+PAULA_PROBE_WORDS*4u)
         return 0;
+#ifdef PAULA_DIAGNOSTICS
     if (size==4 && address==PAULA_PROBE_BASE+PD_SELECT*4u) selector=(uint32_t)value;
     if (size==4 && address==PAULA_PROBE_BASE+PD_CONTROL*4u) {
         __atomic_store_n(&active,0,__ATOMIC_SEQ_CST);
@@ -129,6 +138,7 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
             __atomic_store_n(&active,1,__ATOMIC_SEQ_CST);
         }
     }
+#endif
     if (size==4 && address==PAULA_PROBE_BASE+PM_REQUEST*4u &&
         paula_mixer_valid((uint32_t)value))
         __atomic_store_n(&metrics[PM_REQUEST],(uint32_t)value,__ATOMIC_RELEASE);
