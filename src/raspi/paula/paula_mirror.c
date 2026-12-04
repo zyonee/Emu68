@@ -43,6 +43,15 @@ static void mirror_shadow_word(uint32_t address, uint16_t value)
 }
 
 
+#ifdef PAULA_SAMPLE_AUDIT
+#ifdef PAULA_MIRROR_HOST_TEST
+extern uint8_t paula_mirror_host_read(uint32_t address);
+#define AUDIT_PHYSICAL_READ(a) paula_mirror_host_read(a)
+#else
+#include "../../pistorm/ps_protocol.h"
+#define AUDIT_PHYSICAL_READ(a) ps_read_8_int(a)
+#endif
+#endif
 static uint8_t shadow[PAULA_MIRROR_CHIP_LIMIT];
 /* 0 = missing, 1 = queued, 2 = loading, 3 = ready */
 /* Low two bits are state, upper bits are the invalidation generation.
@@ -258,7 +267,14 @@ uint8_t paula_mirror_read_byte(uint32_t address)
      * sample streaming lazy instead of prefetching an entire DMA buffer. */
     if ((address & PAGE_MASK) >= PAGE_MASK - 63u && page + 1u < PAGE_COUNT)
         request_page(page + 1u);
-    return __atomic_load_n(&shadow[address], __ATOMIC_ACQUIRE);
+    const uint8_t value=__atomic_load_n(&shadow[address], __ATOMIC_ACQUIRE);
+#ifdef PAULA_SAMPLE_AUDIT
+    if (paula_diag_active() && paula_probe_get(PP_AUDIT_READS)<1024u) {
+        paula_probe_add(PP_AUDIT_READS,1);
+        paula_diag_event(1,PD_AUDIT_READ,address,value);
+    }
+#endif
+    return value;
 }
 
 void paula_mirror_prefetch(uint32_t address, uint32_t length)
@@ -320,6 +336,12 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         return;
     }
     unsigned count = 0;
+#ifdef PAULA_SAMPLE_AUDIT
+    /* CPU0, after the completed physical write. Sample one eligible write
+     * per 256; at most 16 extra byte transactions per selected write. */
+    const int auditing=paula_diag_active();
+    const int selected=auditing && ((paula_probe_get(PP_AUDIT_WRITES)&255u)==0u);
+#endif
     for (unsigned i = 0; i < width && address + i < PAULA_MIRROR_CHIP_LIMIT; ++i) {
         const uint32_t a = address + i;
         if ((__atomic_load_n(&page_meta[a / PAULA_MIRROR_PAGE_SIZE],
@@ -329,7 +351,21 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         const uint64_t part = i >= 8u ? lo : hi;
         __atomic_store_n(&shadow[a], (uint8_t)(part >> shift), __ATOMIC_RELEASE);
         ++count;
+#ifdef PAULA_SAMPLE_AUDIT
+        if (selected) {
+            const uint8_t expected=(uint8_t)(part >> shift);
+            const uint8_t physical=(uint8_t)AUDIT_PHYSICAL_READ(a);
+            const uint8_t cached=__atomic_load_n(&shadow[a],__ATOMIC_ACQUIRE);
+            paula_probe_add(PP_AUDIT_BYTES,1);
+            if (physical!=expected) paula_probe_add(PP_AUDIT_PHYS_MISMATCH,1);
+            if (cached!=physical) paula_probe_add(PP_AUDIT_CACHE_MISMATCH,1);
+            paula_diag_event(0,PD_AUDIT_PHYS,a,((uint32_t)expected<<16)|((uint32_t)physical<<8)|cached);
+        }
+#endif
     }
+#ifdef PAULA_SAMPLE_AUDIT
+    if (auditing && count) paula_probe_add(PP_AUDIT_WRITES,1);
+#endif
     if (count) paula_probe_add(PP_CACHE_WRITE_BYTES, count);
 }
 

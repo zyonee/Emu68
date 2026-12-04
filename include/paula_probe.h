@@ -30,7 +30,10 @@ enum {
     PP_REPLAY_LAG_US, PP_REPLAY_SILENT_FRAMES, PP_SNAPSHOT_RETRIES,
     PP_CACHE_ZERO_RETURNS, PP_CACHE_MISS_READY,
     PP_CACHE_WAIT_FRAMES, PP_CACHE_WAIT_RECOVERIES, PP_CACHE_PREFETCH_PAGES,
-    PP_CACHE_WRITE_BYTES, PP_DMA_SYNC_GROUPS, PP_DMA_SYNC_CHANNELS
+    PP_CACHE_WRITE_BYTES, PP_DMA_SYNC_GROUPS, PP_DMA_SYNC_CHANNELS,
+    PP_AUDIT_WRITES, PP_AUDIT_BYTES, PP_AUDIT_PHYS_MISMATCH,
+    PP_AUDIT_CACHE_MISMATCH, PP_AUDIT_READS, PP_AUDIT_PCM,
+    PP_AUDIT_CLIPPED, PP_AUDIT_CORE_WORDS
 };
 /* Mixer v2: atomic complete settings word.
  * bit31 valid, 0..6 master, 7..13 stereo, 14 linear, 15..18 mute mask.
@@ -83,6 +86,11 @@ enum {
 #define PD_LOST0 107u
 #define PD_LOST1 108u
 #define PD_CAPACITY 8192u
+/* Audit trace kinds (a=address or left PCM; b=packed bytes or right PCM). */
+#define PD_AUDIT_PHYS 0xA0000001u
+#define PD_AUDIT_READ 0xA0000002u
+#define PD_AUDIT_PCM  0xA0000003u
+#define PD_AUDIT_WORD 0xA0000010u /* + channel */
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

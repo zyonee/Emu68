@@ -2,6 +2,9 @@
 // see paula.h for the design notes.
 
 #include "paula.h"
+#ifdef PAULA_SAMPLE_AUDIT
+#include "paula_probe.h"
+#endif
 
 
 namespace amiga {
@@ -222,6 +225,13 @@ void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
         // fetch the next word: 2 bytes from chip ram.
         c.curSampleL = read_(c.curPtr);
         c.curSampleH = read_(c.curPtr + 1);
+#ifdef PAULA_SAMPLE_AUDIT
+        if (paula_diag_active() && paula_probe_get(PP_AUDIT_CORE_WORDS)<512u) {
+            paula_probe_add(PP_AUDIT_CORE_WORDS,1);
+            paula_diag_event(1,PD_AUDIT_WORD+(unsigned)chIdx,c.curPtr,
+                (uint32_t(c.curSampleL)<<8)|uint32_t(c.curSampleH));
+        }
+#endif
         c.curPtr += 2;
         if (c.curWordsLeft > 0) {
             --c.curWordsLeft;

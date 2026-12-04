@@ -14,6 +14,10 @@ int paula_diag_active(void)
 }
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
 {
+#ifdef PAULA_SAMPLE_AUDIT
+    /* Reserve the existing streams for sample evidence, not register noise. */
+    if ((kind & 0xf0000000u)!=0xa0000000u) return;
+#endif
     if (!__atomic_load_n(&active,__ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&busy[stream],1,__ATOMIC_SEQ_CST);
     if (__atomic_load_n(&active,__ATOMIC_SEQ_CST)) {
@@ -131,6 +135,10 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         unsigned spins=100000;
         while ((__atomic_load_n(&busy[0],__ATOMIC_SEQ_CST) || __atomic_load_n(&busy[1],__ATOMIC_SEQ_CST)) && --spins) {}
         if (value==1 && spins) {
+#ifdef PAULA_SAMPLE_AUDIT
+            for (unsigned i=PP_AUDIT_WRITES;i<=PP_AUDIT_CORE_WORDS;++i)
+                paula_probe_set(i,0);
+#endif
             for (unsigned i=0;i<2;++i) {
                 __atomic_store_n(&count[i],0,__ATOMIC_RELAXED);
                 __atomic_store_n(&lost[i],0,__ATOMIC_RELAXED);
