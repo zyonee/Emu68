@@ -316,6 +316,9 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
 
         const int32_t sample_l=poc_float_to_s24(left);
         const int32_t sample_r=poc_float_to_s24(right);
+#ifdef PAULA_PCM_CAPTURE
+        paula_diag_pcm(sample_l,sample_r);
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
         if (paula_diag_active()) {
             if (left>1.0f || left< -1.0f || right>1.0f || right< -1.0f)

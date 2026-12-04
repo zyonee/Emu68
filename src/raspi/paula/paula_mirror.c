@@ -81,6 +81,36 @@ static uint64_t mirror_ticks(void)
 #endif
 }
 
+#ifdef PAULA_PCM_CAPTURE
+/* Snapshot the programmed next buffer at AUD0 acknowledgement. Cache only:
+ * no extra physical bus transactions. Bound each channel to 512 bytes and
+ * stop before the stream fills; snapshots are not proof of DMA ownership. */
+static void history_snapshot(void)
+{
+    if (!paula_diag_active() || paula_probe_get(PD_COUNT0)>PD_CAPACITY-520u) return;
+    for (unsigned ch=0;ch<4;++ch) {
+        if (!(latest.dma & (1u<<ch))) continue;
+        uint32_t a=((uint32_t)latest.reg[ch][0]<<16)|latest.reg[ch][1];
+        uint32_t len=(uint32_t)latest.reg[ch][2]*2u;
+        if (!len || len>512u || (a&1u) || a>=PAULA_MIRROR_CHIP_LIMIT ||
+            len>PAULA_MIRROR_CHIP_LIMIT-a) continue;
+        unsigned ready=1;
+        for (uint32_t page=a/PAULA_MIRROR_PAGE_SIZE;page<=(a+len-1u)/PAULA_MIRROR_PAGE_SIZE;++page)
+            if ((__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE)&3u)!=3u) ready=0;
+        if (!ready) { paula_diag_event(0,PD_HISTORY_SKIP+ch,a,len); continue; }
+        paula_diag_event(0,PD_HISTORY_META+ch,a,len);
+        for (uint32_t i=0;i<len;i+=4u) {
+            uint32_t word=0;
+            for (unsigned j=0;j<4;++j) {
+                word<<=8;
+                if (i+j<len) word|=__atomic_load_n(&shadow[a+i+j],__ATOMIC_ACQUIRE);
+            }
+            paula_diag_event(0,PD_HISTORY_DATA+ch,a+i,word);
+        }
+    }
+}
+#endif
+
 static int is_audio_register(uint32_t address)
 {
     const uint32_t r = address & 0xfffu;
@@ -136,6 +166,10 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
         paula_diag_event(0, address, word, width);
 #endif
     mirror_shadow_word(address, word);
+#ifdef PAULA_PCM_CAPTURE
+    if ((address&0xffeu)==0x9cu && (word&0x8080u)==0x0080u)
+        history_snapshot();
+#endif
     latest.ticks = mirror_ticks();
 
     const uint32_t w = event_head;
