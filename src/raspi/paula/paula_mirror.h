@@ -63,7 +63,14 @@ uint32_t paula_mirror_pages_ready(void);
 
 /* Called only from the CPU0 JIT dispatcher. Returns immediately if idle. */
 extern uint32_t paula_request_head, paula_request_tail;
+#ifdef PAULA_EARLY_PREFETCH
+extern uint32_t paula_early_head, paula_early_tail;
+#endif
 static inline __attribute__((always_inline)) int paula_mirror_pending_hint(void) {
+#ifdef PAULA_EARLY_PREFETCH
+    if (__atomic_load_n(&paula_early_head,__ATOMIC_ACQUIRE) !=
+        __atomic_load_n(&paula_early_tail,__ATOMIC_RELAXED)) return 1;
+#endif
     return __atomic_load_n(&paula_request_head, __ATOMIC_ACQUIRE) !=
            __atomic_load_n(&paula_request_tail, __ATOMIC_RELAXED);
 }
