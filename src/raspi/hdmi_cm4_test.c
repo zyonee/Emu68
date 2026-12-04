@@ -316,6 +316,16 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
 
         const int32_t sample_l=poc_float_to_s24(left);
         const int32_t sample_r=poc_float_to_s24(right);
+#ifdef PAULA_SAMPLE_AUDIT
+        if (paula_diag_active()) {
+            if (left>1.0f || left< -1.0f || right>1.0f || right< -1.0f)
+                paula_probe_add(PP_AUDIT_CLIPPED,1);
+            if (paula_probe_get(PP_AUDIT_PCM)<1024u) {
+                paula_probe_add(PP_AUDIT_PCM,1);
+                paula_diag_event(1,PD_AUDIT_PCM,(uint32_t)sample_l,(uint32_t)sample_r);
+            }
+        }
+#endif
         if (sample_l || sample_r)
             paula_probe_add(PP_NONZERO_FRAMES,1u);
         const uint32_t abs_l=(uint32_t)(sample_l<0 ? -sample_l : sample_l);
