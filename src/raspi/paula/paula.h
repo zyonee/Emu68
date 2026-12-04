@@ -111,6 +111,12 @@ public:
     void setReadByteCallback(ReadByteFn fn) { read_ = fn; }
     void setInterruptCallback(InterruptFn fn) { onInterrupt_ = fn; }
 
+#ifdef PAULA_DMA_BLOCK_QUEUE
+    /* Optional descriptor selection at a natural DMA reload, before IRQ/fetch. */
+    using ReloadFn = void (*)(int, uint32_t&, uint32_t&);
+    void setReloadCallback(ReloadFn fn) noexcept { onReload_ = fn; }
+#endif
+
     // wipe all channel state. call on load + hard reset.
     void reset() noexcept;
 
@@ -217,6 +223,9 @@ private:
     float       gainSmoothCoeff_ = 0.02f;   // anti-click 1-pole, set per render()
     ReadByteFn  read_;
     InterruptFn onInterrupt_;
+#ifdef PAULA_DMA_BLOCK_QUEUE
+    ReloadFn onReload_ = nullptr;
+#endif
     Channel channels_[kPaulaChannels];
     bool channelMuted_[kPaulaChannels]{};
     float channelMixGain_[kPaulaChannels] = {1.0f,1.0f,1.0f,1.0f};

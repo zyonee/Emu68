@@ -61,6 +61,103 @@ void sync_ack(uint16_t value) {
 }
 #endif
 
+#ifdef PAULA_DMA_BLOCK_QUEUE
+/* AHI-like streaming protocol: complete LC/PER/VOL/LEN writes, AUD0 ack,
+ * then a group DMACON SET. The first descriptor starts DMA normally;
+ * subsequent complete descriptors are consumed exactly once per channel at
+ * natural reload. Never restart a cursor or change source phase here.
+ * CPU1 owns all state. On ambiguity, abandon until the next DMA transition. */
+struct Block { uint32_t loc, words; };
+struct BlockGroup { Block ch[4]; };
+constexpr unsigned block_capacity=8;
+BlockGroup blocks[block_capacity]{}, last_block{}, first_block{};
+unsigned block_write=0, block_read[4]{}, block_mask=0, block_groups=0;
+unsigned block_seen[4]{}, block_ack=0, block_period=0;
+bool block_active=false, block_rejected=false;
+
+void block_reset() {
+    block_write=block_mask=block_groups=block_ack=block_period=0;
+    block_active=block_rejected=false;
+    for (unsigned ch=0;ch<4;++ch) block_seen[ch]=block_read[ch]=0;
+}
+void block_reject() {
+    if (block_active) paula_probe_add(PP_BLOCK_FALLBACKS,1);
+    block_active=false;
+    block_rejected=true;
+}
+unsigned dma_mask(uint16_t dma) { return (dma&0x200u) ? dma&15u : 0u; }
+void block_observe(uint32_t r, uint16_t value, uint16_t before) {
+    const unsigned old=dma_mask(before), now=dma_mask(core->rawDmaCon());
+    if (old!=now && old!=0) block_reset();
+    if (!now && r==0x096u) { block_reset(); return; }
+    if (r>=0xa0u && r<=0xd8u && !(r&1u)) {
+        unsigned ch=(r-0xa0u)>>4, reg=(r&15u)>>1;
+        if (reg<5) block_seen[ch]|=1u<<reg;
+    }
+    if (r==0x09cu && (value&0x8780u)==0x0080u) block_ack=1;
+    if (r!=0x096u || !(value&0x8000u) || !(value&15u) || block_rejected) return;
+    if ((now!=3u && now!=15u) || (value&15u)!=now || (old && old!=now)) {
+        block_reject(); return;
+    }
+    BlockGroup group{};
+    const auto c0=core->channelState(0);
+    bool valid=block_ack && c0.periodTicks>=124 && c0.periodTicks<=1024 &&
+        c0.lenWords>=32 && c0.lenWords<=2048;
+    for (unsigned ch=0;ch<4;++ch) if (now&(1u<<ch)) {
+        const auto c=core->channelState(ch);
+        group.ch[ch]={c.locPtr,c.lenWords};
+        valid=valid && block_seen[ch]==31u && c.dmaEnabled &&
+            c.periodTicks==c0.periodTicks && c.lenWords==c0.lenWords &&
+            c.volume==(ch<2?64u:1u) && !(c.locPtr&1u) &&
+            c.locPtr<PAULA_MIRROR_CHIP_LIMIT &&
+            c.locPtr+2u*c.lenWords<=PAULA_MIRROR_CHIP_LIMIT;
+        for (unsigned j=0;j<ch;++j) if (now&(1u<<j)) {
+            const auto b=group.ch[j];
+            valid=valid && (c.locPtr+2u*c.lenWords<=b.loc || b.loc+2u*b.words<=c.locPtr);
+        }
+        if (block_groups) {
+            valid=valid && c.locPtr!=last_block.ch[ch].loc;
+        }
+    }
+    for (unsigned ch=0;ch<4;++ch) block_seen[ch]=0;
+    block_ack=0;
+    if (!valid) { block_reject(); return; }
+    if (!block_groups) {
+        if (old) { block_reject(); return; }
+        block_mask=now; block_period=c0.periodTicks;
+        first_block=last_block=group; block_groups=1;
+        return;
+    }
+    if (now!=block_mask || c0.periodTicks!=block_period) { block_reject(); return; }
+    /* The two addresses are kept separately from the circular FIFO. */
+    static BlockGroup second_block{};
+    if (block_groups==1u) second_block=group;
+    else for (unsigned ch=0;ch<4;++ch) if (now&(1u<<ch)) {
+        const auto &expected=(block_groups&1u)?second_block:first_block;
+        if (group.ch[ch].loc!=expected.ch[ch].loc) { block_reject(); return; }
+    }
+    for (unsigned ch=0;ch<4;++ch) if (now&(1u<<ch))
+        if (block_write-block_read[ch]>=block_capacity) { block_reject(); return; }
+    blocks[block_write%block_capacity]=group;
+    ++block_write; ++block_groups;
+    last_block=group;
+    block_active=true;
+    paula_probe_add(PP_BLOCK_GROUPS,1);
+}
+void block_reload(int ch, uint32_t &loc, uint32_t &words) {
+    if (!block_active || !(block_mask&(1u<<ch))) {
+        /* A natural reload before recognition means we missed alignment. */
+        if (block_groups && !block_active) block_reject();
+        return;
+    }
+    if (block_read[ch]==block_write) { block_reject(); return; }
+    const auto b=blocks[block_read[ch]++%block_capacity].ch[ch];
+    paula_probe_add(PP_BLOCK_RELOADS,1);
+    if (loc!=b.loc || words!=b.words) paula_probe_add(PP_BLOCK_DIFFERENT,1);
+    loc=b.loc; words=b.words;
+}
+#endif
+
 
 uint8_t read_sample(uint32_t address)
 {
@@ -86,6 +183,10 @@ extern "C" void paula_live_init(void)
     core = new (storage) amiga::Paula(amiga::kPalColorClockHz);
     core->setReadByteCallback(read_sample);
     core->setInterruptCallback(virtual_irq);
+#ifdef PAULA_DMA_BLOCK_QUEUE
+    core->setReloadCallback(block_reload);
+    block_reset();
+#endif
     core->setStereoSeparation(1.0f);
     core->setInterpolation(amiga::Paula::Interp::Nearest);
     master_gain = master_target = 1.0f;
@@ -104,6 +205,9 @@ extern "C" void paula_live_init(void)
 extern "C" void paula_live_reset(void)
 {
     if (core) core->reset();
+#ifdef PAULA_DMA_BLOCK_QUEUE
+    block_reset();
+#endif
     waiting_for_cache=0u;
     output_gate=1.0f;
     last_left=last_right=0.0f;
@@ -137,10 +241,13 @@ static void shadow_setclr(unsigned index, uint16_t value)
 extern "C" void paula_live_write(uint32_t address, uint16_t value)
 {
     if (!core) return;
-#ifdef PAULA_DMA_SYNC
+#if defined(PAULA_DMA_SYNC) || defined(PAULA_DMA_BLOCK_QUEUE)
     const uint16_t old_dma=core->rawDmaCon();
 #endif
     core->writeRegister16(address,value);
+#ifdef PAULA_DMA_BLOCK_QUEUE
+    block_observe(address&0xfffu,value,old_dma);
+#endif
 #ifdef PAULA_DMA_SYNC
     if (((old_dma ^ core->rawDmaCon()) & 0x020fu)!=0) reset_sync();
     if ((address & 0xfffu)==0x09cu) sync_ack(value);

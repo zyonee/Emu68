@@ -104,6 +104,11 @@ enum {
 #define PP_EARLY_FETCHES 113u
 #define PP_EARLY_PENDING_WRITE_BYTES 114u
 #define PP_EARLY_LATE_BASELINES 115u
+/* Stage 4K: completed streaming descriptors and natural reload selection. */
+#define PP_BLOCK_GROUPS 116u
+#define PP_BLOCK_RELOADS 117u
+#define PP_BLOCK_DIFFERENT 118u
+#define PP_BLOCK_FALLBACKS 119u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

@@ -71,7 +71,7 @@ void paula_probe_init(void)
 void paula_probe_set(unsigned index, uint32_t value)
 {
     if ((index>=3u && index<PM_MAGIC) || index==PM_APPLIED ||
-        (index>=PP_EARLY_REQUESTS && index<=PP_EARLY_LATE_BASELINES))
+        (index>=PP_EARLY_REQUESTS && index<=PP_BLOCK_FALLBACKS))
         __atomic_store_n(&metrics[index],value,
                          index==PM_APPLIED ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);
 }
@@ -79,7 +79,7 @@ void paula_probe_set(unsigned index, uint32_t value)
 void paula_probe_add(unsigned index, uint32_t value)
 {
     if ((index>=3u && index<PM_MAGIC) ||
-        (index>=PP_EARLY_REQUESTS && index<=PP_EARLY_LATE_BASELINES))
+        (index>=PP_EARLY_REQUESTS && index<=PP_BLOCK_FALLBACKS))
         __atomic_add_fetch(&metrics[index],value,__ATOMIC_RELAXED);
 }
 
