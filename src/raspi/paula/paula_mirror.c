@@ -69,6 +69,24 @@ uint32_t paula_request_head, paula_request_tail;
 #define request_head paula_request_head
 #define request_tail paula_request_tail
 static uint32_t misses, pages_ready, invalid_addresses;
+#ifdef PAULA_EARLY_PREFETCH
+/* Separate CPU0-owned request ring. The original ring remains single
+ * producer (audio core), and both share the per-page atomic claim. */
+static uint16_t early_requests[REQUEST_CAPACITY];
+uint32_t paula_early_head, paula_early_tail;
+static void early_prefetch(uint32_t reg, uint16_t before_dma);
+#endif
+
+static uint32_t pending_requests(void)
+{
+    const uint32_t tail=__atomic_load_n(&request_tail,__ATOMIC_ACQUIRE);
+    uint32_t n=__atomic_load_n(&request_head,__ATOMIC_ACQUIRE)-tail;
+#ifdef PAULA_EARLY_PREFETCH
+    const uint32_t early_tail=__atomic_load_n(&paula_early_tail,__ATOMIC_ACQUIRE);
+    n+=__atomic_load_n(&paula_early_head,__ATOMIC_ACQUIRE)-early_tail;
+#endif
+    return n;
+}
 
 static uint64_t mirror_ticks(void)
 {
@@ -101,6 +119,11 @@ static uint8_t history_base[PAULA_MIRROR_CHIP_LIMIT];
 static uint8_t replay_shadow[PAULA_MIRROR_CHIP_LIMIT];
 static uint64_t replay_meta[PAGE_COUNT];
 static uint32_t history_head, history_tail, history_failed;
+#ifdef PAULA_EARLY_PREFETCH
+static uint64_t history_base_ticks[PAGE_COUNT], replay_base_ticks[PAGE_COUNT];
+static uint8_t replay_late_seen[PAGE_COUNT];
+static uint64_t history_clock;
+#endif
 
 static void history_fail(void)
 {
@@ -133,13 +156,23 @@ static int history_prepare(unsigned page,uint64_t meta)
     const uint32_t start=page*PAULA_MIRROR_PAGE_SIZE;
     for (unsigned i=0;i<PAULA_MIRROR_PAGE_SIZE;++i)
         replay_shadow[start+i]=__atomic_load_n(&history_base[start+i],__ATOMIC_RELAXED);
+#ifdef PAULA_EARLY_PREFETCH
+    const uint64_t baseline=__atomic_load_n(&history_base_ticks[page],__ATOMIC_RELAXED);
+#endif
     if (__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE)!=meta) return 0;
+#ifdef PAULA_EARLY_PREFETCH
+    replay_base_ticks[page]=baseline;
+    replay_late_seen[page]=0;
+#endif
     replay_meta[page]=meta;
     return 1;
 }
 
 int paula_history_advance(uint64_t ticks)
 {
+#ifdef PAULA_EARLY_PREFETCH
+    history_clock=ticks;
+#endif
     if (!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE) ||
         __atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) return 1;
     uint32_t t=history_tail;
@@ -213,6 +246,10 @@ void paula_mirror_enable(void)
     for (unsigned i=0;i<PAGE_COUNT;++i) replay_meta[i]=0;
 #endif
     request_head = request_tail = 0;
+#ifdef PAULA_EARLY_PREFETCH
+    paula_early_head=paula_early_tail=0;
+    history_clock=0;
+#endif
     captured = dropped = misses = pages_ready = invalid_addresses = 0;
     for (unsigned i = 0; i < sizeof(latest); ++i)
         ((unsigned char *)&latest)[i] = 0;
@@ -253,7 +290,13 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
         reg == 0x9eu || ((reg == 0x9au || reg == 0x9cu) && (word & 0x0780u)))
         paula_diag_event(0, address, word, width);
 #endif
+#ifdef PAULA_EARLY_PREFETCH
+    const uint16_t before_dma=latest.dma;
+#endif
     mirror_shadow_word(address, word);
+#ifdef PAULA_EARLY_PREFETCH
+    early_prefetch(address & 0xffeu,before_dma);
+#endif
 #ifdef PAULA_PCM_CAPTURE
     if ((address&0xffeu)==0x9cu && (word&0x8080u)==0x0080u)
         history_snapshot();
@@ -363,9 +406,59 @@ static void request_page(unsigned page)
     requests[w & (REQUEST_CAPACITY - 1u)] = (uint16_t)page;
     __atomic_store_n(&request_head, w + 1u, __ATOMIC_RELEASE);
     paula_probe_add(PP_CACHE_REQUESTS,1);
-    paula_probe_set(PP_CACHE_PENDING,w+1u-
-        __atomic_load_n(&request_tail,__ATOMIC_ACQUIRE));
+    paula_probe_set(PP_CACHE_PENDING,pending_requests());
 }
+
+#ifdef PAULA_EARLY_PREFETCH
+/* At most one outstanding request for a page across both rings. A CPU0
+ * request only queues work, never reads Chip RAM inside the bus handler. */
+static void early_request_page(unsigned page)
+{
+    uint64_t old=__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE);
+    while ((old&3u)==0u) {
+        if (__atomic_compare_exchange_n(&page_meta[page],&old,old|1u,0,
+                                        __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            uint32_t h=paula_early_head;
+            early_requests[h & (REQUEST_CAPACITY-1u)]=(uint16_t)page;
+            __atomic_store_n(&paula_early_head,h+1u,__ATOMIC_RELEASE);
+            paula_probe_add(PP_CACHE_REQUESTS,1);
+            paula_probe_add(PP_CACHE_PREFETCH_PAGES,1);
+            paula_probe_add(PP_EARLY_REQUESTS,1);
+            paula_probe_set(PP_CACHE_PENDING,pending_requests());
+            return;
+        }
+    }
+}
+
+static void early_channel(unsigned ch)
+{
+    /* Do not use partial initial pointers or a length not yet programmed.
+     * Like the delayed prefetch, bound work to the first 1024 bytes. */
+    if ((latest.seen[ch]&7u)!=7u) return;
+    const uint32_t a=((uint32_t)latest.reg[ch][0]<<16)|latest.reg[ch][1];
+    if ((a&1u) || a>=PAULA_MIRROR_CHIP_LIMIT) return;
+    uint32_t len=latest.reg[ch][2] ? (uint32_t)latest.reg[ch][2]*2u : 131072u;
+    if (len>1024u) len=1024u;
+    if (len>PAULA_MIRROR_CHIP_LIMIT-a) len=PAULA_MIRROR_CHIP_LIMIT-a;
+    for (unsigned page=a/PAULA_MIRROR_PAGE_SIZE;
+         page<=(a+len-1u)/PAULA_MIRROR_PAGE_SIZE;++page)
+        early_request_page(page);
+}
+
+static void early_prefetch(uint32_t reg,uint16_t before_dma)
+{
+    if (reg>=0xa0u && reg<=0xd4u &&
+        ((reg&15u)==2u || (reg&15u)==4u))
+        early_channel((reg-0xa0u)>>4);
+    else if (reg==0x96u && (latest.dma&0x0200u)) {
+        for (unsigned ch=0;ch<4u;++ch) {
+            const unsigned mask=0x0200u|(1u<<ch);
+            if ((latest.dma&mask)==mask && (before_dma&mask)!=mask)
+                early_channel(ch);
+        }
+    }
+}
+#endif
 
 uint8_t paula_mirror_read_byte(uint32_t address)
 {
@@ -393,7 +486,19 @@ uint8_t paula_mirror_read_byte(uint32_t address)
 #ifdef PAULA_SAMPLE_HISTORY
     if (!__atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) {
         const uint64_t meta=__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE);
-        if (history_prepare(page,meta)) value=replay_shadow[address];
+        if (history_prepare(page,meta)) {
+            value=replay_shadow[address];
+#ifdef PAULA_EARLY_PREFETCH
+            /* One warning per generation, not one atomic increment per
+             * sample. A baseline from the future is not necessarily wrong
+             * (e.g. immutable MOD data), but is not historically proven. */
+            if (!replay_late_seen[page] &&
+                (int64_t)(history_clock-replay_base_ticks[page])<0) {
+                replay_late_seen[page]=1;
+                paula_probe_add(PP_EARLY_LATE_BASELINES,1);
+            }
+#endif
+        }
         else {
             render_miss=1;
             request_page(page);
@@ -472,6 +577,9 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         return;
     }
     unsigned count = 0;
+#ifdef PAULA_EARLY_PREFETCH
+    unsigned pending_bytes=0;
+#endif
 #ifdef PAULA_SAMPLE_HISTORY
     history_write write={0};
     const uint64_t timestamp=mirror_ticks();
@@ -487,7 +595,12 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         const uint32_t a = address + i;
         const uint64_t meta=__atomic_load_n(&page_meta[a / PAULA_MIRROR_PAGE_SIZE],
                                             __ATOMIC_ACQUIRE);
-        if ((meta & 3u) != 3u) continue;
+        if ((meta & 3u) != 3u) {
+#ifdef PAULA_EARLY_PREFETCH
+            if ((meta&3u)!=0u) ++pending_bytes;
+#endif
+            continue;
+        }
         const unsigned shift = ((width == 16u ? 8u : width) - 1u - (i & 7u)) * 8u;
         const uint64_t part = i >= 8u ? lo : hi;
         __atomic_store_n(&shadow[a], (uint8_t)(part >> shift), __ATOMIC_RELEASE);
@@ -524,6 +637,9 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
 #ifdef PAULA_SAMPLE_HISTORY
     if (preserve) history_enqueue(&write);
 #endif
+#ifdef PAULA_EARLY_PREFETCH
+    if (pending_bytes) paula_probe_add(PP_EARLY_PENDING_WRITE_BYTES,pending_bytes);
+#endif
     if (count) paula_probe_add(PP_CACHE_WRITE_BYTES, count);
 }
 
@@ -536,7 +652,7 @@ uint32_t paula_mirror_pages_ready(void)
 int paula_mirror_service_pending(void)
 {
     return __atomic_load_n(&enabled, __ATOMIC_ACQUIRE) &&
-           request_tail != __atomic_load_n(&request_head, __ATOMIC_ACQUIRE);
+           paula_mirror_pending_hint();
 }
 
 #ifdef PAULA_MIRROR_HOST_TEST
@@ -554,13 +670,24 @@ void paula_mirror_service(void)
 {
     if (!paula_mirror_service_pending()) return;
 
-    const unsigned page = requests[request_tail & (REQUEST_CAPACITY - 1u)];
+    /* Prefer demand reads from the renderer over speculative early reads.
+     * Both queues are consumed only at the existing CPU0 dispatch point. */
+    uint32_t *tail=&request_tail;
+    const uint16_t *queue=requests;
+#ifdef PAULA_EARLY_PREFETCH
+    const int early=request_tail==__atomic_load_n(&request_head,__ATOMIC_ACQUIRE);
+    if (early) {
+        tail=&paula_early_tail;
+        queue=early_requests;
+        if (*tail==__atomic_load_n(&paula_early_head,__ATOMIC_ACQUIRE)) return;
+    }
+#endif
+    const unsigned page = queue[*tail & (REQUEST_CAPACITY - 1u)];
     uint64_t meta = __atomic_load_n(&page_meta[page], __ATOMIC_ACQUIRE);
     for (;;) {
         if ((meta & 3u) != 1u) {
-            __atomic_store_n(&request_tail, request_tail + 1u, __ATOMIC_RELEASE);
-            paula_probe_set(PP_CACHE_PENDING,
-                __atomic_load_n(&request_head,__ATOMIC_ACQUIRE)-request_tail);
+            __atomic_store_n(tail,*tail+1u,__ATOMIC_RELEASE);
+            paula_probe_set(PP_CACHE_PENDING,pending_requests());
             return;
         }
         const uint64_t loading = (meta & ~3ULL) | 2u;
@@ -583,10 +710,12 @@ void paula_mirror_service(void)
 #endif
     }
 
+#ifdef PAULA_EARLY_PREFETCH
+    __atomic_store_n(&history_base_ticks[page],mirror_ticks(),__ATOMIC_RELAXED);
+#endif
     /* Release the request slot before the page may be queued again. */
-    __atomic_store_n(&request_tail, request_tail + 1u, __ATOMIC_RELEASE);
-    paula_probe_set(PP_CACHE_PENDING,
-        __atomic_load_n(&request_head,__ATOMIC_ACQUIRE)-request_tail);
+    __atomic_store_n(tail,*tail+1u,__ATOMIC_RELEASE);
+    paula_probe_set(PP_CACHE_PENDING,pending_requests());
     paula_probe_add(PP_CACHE_FETCHES,1);
     paula_probe_flag(PP_FLAG_CACHE_WORKER,0);
 
@@ -598,6 +727,9 @@ void paula_mirror_service(void)
                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         paula_probe_set(PP_CACHE_READY,
             __atomic_load_n(&pages_ready,__ATOMIC_RELAXED));
+#ifdef PAULA_EARLY_PREFETCH
+        if (early) paula_probe_add(PP_EARLY_FETCHES,1);
+#endif
         if (__atomic_exchange_n(&page_miss_seen[page],0u,__ATOMIC_RELAXED))
             paula_probe_add(PP_CACHE_MISS_READY,1);
         return;

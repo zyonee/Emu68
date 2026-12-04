@@ -99,6 +99,11 @@ enum {
 #define PD_HISTORY_META 0xB0000010u /* + channel: address, length */
 #define PD_HISTORY_DATA 0xB0000020u /* + channel: address, four bytes */
 #define PD_HISTORY_SKIP 0xB0000030u /* + channel: address, length */
+/* Stage 4J: cumulative counters in previously unused probe words. */
+#define PP_EARLY_REQUESTS 112u
+#define PP_EARLY_FETCHES 113u
+#define PP_EARLY_PENDING_WRITE_BYTES 114u
+#define PP_EARLY_LATE_BASELINES 115u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);
