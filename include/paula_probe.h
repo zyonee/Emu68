@@ -73,6 +73,19 @@ enum {
 #define PP_FLAG_MAI_FAILED 16u
 #define PP_FLAG_CACHE_WORKER 32u
 
+/* Stage 4D: bounded trace, first 2048 records per stream. */
+#define PD_MAGIC 101u
+#define PD_CONTROL 102u
+#define PD_COUNT0 103u
+#define PD_COUNT1 104u
+#define PD_SELECT 105u
+#define PD_DATA 106u
+#define PD_LOST0 107u
+#define PD_LOST1 108u
+#define PD_CAPACITY 2048u
+#define PD_SIGNATURE 0x50444934u
+void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);
+
 /* Internal firmware APIs: atomic 32-bit scalar metrics, no bus I/O. */
 void paula_probe_init(void);
 void paula_probe_set(unsigned index, uint32_t value);

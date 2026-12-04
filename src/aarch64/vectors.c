@@ -676,6 +676,9 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if ((far & ~1) == INTREQR) {
         if (size == 2)
         {
+#ifdef PAULA_CAPTURE
+            if (*value & 0x0780u) paula_diag_event(0,0x01000000u | INTREQR,(uint32_t)*value,2);
+#endif
             INT_shadow.INTREQ = *value;
             if (INT_shadow.ARMPending)
                 *value |= 0x2000;
