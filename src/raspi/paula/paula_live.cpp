@@ -15,8 +15,6 @@ amiga::Paula *core = nullptr;
 float master_gain = 1.0f;
 float master_target = 1.0f;
 uint32_t last_mixer = 0u;
-unsigned render_attempt = 0u;
-uint32_t speculative_irqs = 0u;
 unsigned waiting_for_cache = 0u;
 float output_gate = 1.0f;
 float last_left = 0.0f, last_right = 0.0f;
@@ -29,8 +27,7 @@ uint8_t read_sample(uint32_t address)
 }
 void virtual_irq(uint16_t)
 {
-    if (render_attempt) ++speculative_irqs;
-    else paula_probe_add(PP_VIRTUAL_IRQS,1);
+    paula_probe_add(PP_VIRTUAL_IRQS,1);
     /* The physical Paula remains the sole source of real audio IRQs. */
 }
 }
@@ -44,7 +41,7 @@ extern "C" void paula_live_init(void)
     core->setInterpolation(amiga::Paula::Interp::Nearest);
     master_gain = master_target = 1.0f;
     last_mixer = 0u;
-    render_attempt=speculative_irqs=waiting_for_cache=0u;
+    waiting_for_cache=0u;
     output_gate=1.0f;
     last_left=last_right=0.0f;
     prefetch_countdown=0u;
@@ -55,7 +52,7 @@ extern "C" void paula_live_init(void)
 extern "C" void paula_live_reset(void)
 {
     if (core) core->reset();
-    render_attempt=speculative_irqs=waiting_for_cache=0u;
+    waiting_for_cache=0u;
     output_gate=1.0f;
     last_left=last_right=0.0f;
     prefetch_countdown=0u;
@@ -174,31 +171,20 @@ extern "C" void paula_live_render(float *left, float *right, unsigned frames)
         }
         --prefetch_countdown;
 
-        /* A frame is speculative until every requested sample byte was
-         * available. On a miss, restore the whole small core state. This
-         * preserves DMA pointers, loop counters, phase and gain envelopes.
-         * No synthetic zero is committed to the output or source state.
-         * Register writes remain outside the transaction and are never
-         * rolled back. The original callbacks and mixer settings survive. */
-        const amiga::Paula saved=*core;
-        const float saved_gain=master_gain;
+        /* DMA time must advance even when sample data is unavailable.
+         * The replay clock and physical Paula do not pause for cache misses.
+         * Missing bytes are zero-filled by the cache; conceal the affected
+         * output frame, but commit the DMA cursor, phase and virtual IRQs. */
         float l=0.0f, r=0.0f;
-        speculative_irqs=0u;
         paula_mirror_render_begin();
-        render_attempt=1u;
         core->render(&l,&r,1,48000.0);
-        render_attempt=0u;
         if (paula_mirror_render_missed()) {
-            *core=saved;
-            master_gain=saved_gain;
-            speculative_irqs=0u;
             if (!waiting_for_cache) {
                 waiting_for_cache=1u;
                 prefetch_countdown=0u;
             }
             paula_probe_add(PP_CACHE_WAIT_FRAMES,1u);
-            /* Fade the last valid output to silence without advancing
-             * any source sample or the master-gain ramp. */
+            /* Fade the last valid output to silence while DMA advances. */
             output_gate-=1.0f/96.0f;
             if (output_gate<0.0f) output_gate=0.0f;
             left[i]=last_left*output_gate;
@@ -206,9 +192,6 @@ extern "C" void paula_live_render(float *left, float *right, unsigned frames)
             continue;
         }
 
-        if (speculative_irqs)
-            paula_probe_add(PP_VIRTUAL_IRQS,speculative_irqs);
-        speculative_irqs=0u;
         if (waiting_for_cache) {
             waiting_for_cache=0u;
             paula_probe_add(PP_CACHE_WAIT_RECOVERIES,1u);

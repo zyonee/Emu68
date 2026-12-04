@@ -48,7 +48,7 @@ uint32_t paula_mirror_dropped(void);
 uint32_t paula_mirror_captured(void);
 
 uint8_t paula_mirror_read_byte(uint32_t address);
-/* CPU1-only render transaction: detect synthetic zeros without changing
+/* Audio-worker-only frame tracking: detect synthetic zeros without changing
  * the existing byte callback ABI or performing a physical bus read. */
 void paula_mirror_render_begin(void);
 int paula_mirror_render_missed(void);
