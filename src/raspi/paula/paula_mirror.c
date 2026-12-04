@@ -250,7 +250,7 @@ uint8_t paula_mirror_read_byte(uint32_t address)
      * sample streaming lazy instead of prefetching an entire DMA buffer. */
     if ((address & PAGE_MASK) >= PAGE_MASK - 63u && page + 1u < PAGE_COUNT)
         request_page(page + 1u);
-    return __atomic_load_n(&shadow[address], __ATOMIC_RELAXED);
+    return __atomic_load_n(&shadow[address], __ATOMIC_ACQUIRE);
 }
 
 void paula_mirror_prefetch(uint32_t address, uint32_t length)
@@ -295,6 +295,34 @@ void paula_mirror_invalidate(uint32_t address, unsigned width)
             }
         }
     }
+}
+
+/* CPU0 is the sole writer and physical page loader. A queued or missing
+ * page will be fetched from the bus after this completed CPU write; do
+ * not publish a partially known page. Ready pages stay ready. Atomic
+ * byte stores match the renderer's atomic byte loads. */
+void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned width)
+{
+    if (!__atomic_load_n(&enabled, __ATOMIC_RELAXED) ||
+        address >= PAULA_MIRROR_CHIP_LIMIT)
+        return;
+    if (width != 1u && width != 2u && width != 4u &&
+        width != 8u && width != 16u) {
+        paula_mirror_invalidate(address, width);
+        return;
+    }
+    unsigned count = 0;
+    for (unsigned i = 0; i < width && address + i < PAULA_MIRROR_CHIP_LIMIT; ++i) {
+        const uint32_t a = address + i;
+        if ((__atomic_load_n(&page_meta[a / PAULA_MIRROR_PAGE_SIZE],
+                             __ATOMIC_ACQUIRE) & 3u) != 3u)
+            continue;
+        const unsigned shift = ((width == 16u ? 8u : width) - 1u - (i & 7u)) * 8u;
+        const uint64_t part = i >= 8u ? lo : hi;
+        __atomic_store_n(&shadow[a], (uint8_t)(part >> shift), __ATOMIC_RELEASE);
+        ++count;
+    }
+    if (count) paula_probe_add(PP_CACHE_WRITE_BYTES, count);
 }
 
 uint32_t paula_mirror_misses(void) { return misses; }

@@ -40,6 +40,7 @@ int paula_mirror_snapshot_take(paula_mirror_snapshot *snapshot);
 uint32_t paula_mirror_pending(void);
 void paula_mirror_enable(void);
 void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width);
+void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned width);
 void paula_mirror_invalidate(uint32_t address, unsigned width);
 int paula_mirror_peek(paula_mirror_event *event);
 void paula_mirror_pop(void);

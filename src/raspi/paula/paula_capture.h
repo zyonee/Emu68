@@ -9,7 +9,7 @@ static inline void paula_capture_access(uint32_t address, uint64_t hi,
                                         uint64_t lo, unsigned size)
 {
     if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) return;
-    if (address < PAULA_MIRROR_CHIP_LIMIT) paula_mirror_invalidate(address,size);
+    if (address < PAULA_MIRROR_CHIP_LIMIT) paula_mirror_write(address,hi,lo,size);
     if (address < 0xdff000u || address >= 0xdff200u) return;
     if (size == 1 || (address & 1u)) return;
     for (unsigned i=0; i<size; i+=2) {
