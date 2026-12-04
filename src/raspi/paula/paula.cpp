@@ -213,6 +213,9 @@ void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
             // reload from latched values = the loop point.
             c.curPtr = c.locPtrLatched;
             c.curWordsLeft = c.lenWordsLatched;
+#ifdef PAULA_DMA_BLOCK_QUEUE
+            if (onReload_) onReload_(chIdx,c.curPtr,c.curWordsLeft);
+#endif
             // set the intreq bit regardless of intena (the request flag is
             // independent of enable). the host's callback decides what to do
             // with it.
