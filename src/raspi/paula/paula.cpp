@@ -151,6 +151,19 @@ void Paula::setLoop(int ch, uint32_t loc, uint16_t lenWords) noexcept {
     channels_[ch].lenWordsLatched = lenWords ? lenWords : 65536u;
 }
 
+#ifdef PAULA_DMA_SYNC
+/* Re-anchor only the live cursor; preserve the next programmed block. */
+void Paula::syncBlock(int ch, uint32_t loc, uint32_t words) noexcept {
+    if (ch < 0 || ch >= kPaulaChannels || !words) return;
+    auto& c = channels_[ch];
+    c.curPtr = loc;
+    c.curWordsLeft = words;
+    c.onLowByte = true;
+    c.phase = 0.0;
+    c.dmaWantsRestart = false;
+}
+#endif
+
 uint16_t Paula::readRegister16(uint32_t addr) const noexcept {
     const uint32_t reg = addr & 0xFFFu;
     if (reg == kReg_DMACONR) return dmaCon_;
