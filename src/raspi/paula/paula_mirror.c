@@ -118,6 +118,7 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
      * actually presented to Paula for the latest-register shadow. */
     const uint16_t word = width == 1u
         ? (uint16_t)((value & 255u) * 0x0101u) : (uint16_t)value;
+    paula_diag_event(0, address, word, width);
     mirror_shadow_word(address, word);
     latest.ticks = mirror_ticks();
 

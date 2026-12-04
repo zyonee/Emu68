@@ -687,6 +687,11 @@ static int SYSReadValFromAddr_unlocked(uint64_t *value, uint64_t *value2, int si
         }
     }
 
+#ifdef PAULA_CAPTURE
+    if (size == 2 && (far & ~1ULL) == INTREQR && (*value & 0x0780u))
+        paula_diag_event(0, 0x01000000u | INTREQR, (uint32_t)*value, 2);
+#endif
+
     /*
         INTENAR (0xDFF01C) and INTREQR (0xDFF01E) as seen by byte, word and longword
         reads (move.l $dff01c reads both). The shadows keep what the chipset returned;

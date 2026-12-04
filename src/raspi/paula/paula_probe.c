@@ -4,6 +4,31 @@
 #include "paula_probe.h"
 
 static uint32_t metrics[PAULA_PROBE_WORDS];
+/* Each stream has exactly one producer. Control never waits for a producer. */
+static uint32_t trace[2][PD_CAPACITY][5];
+static uint32_t count[2], lost[2], busy[2], active, selector;
+void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
+{
+    if (!__atomic_load_n(&active,__ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&busy[stream],1,__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&active,__ATOMIC_SEQ_CST)) {
+        uint32_t n=__atomic_load_n(&count[stream],__ATOMIC_RELAXED);
+        if (n<PD_CAPACITY) {
+            uint64_t ticks=0;
+#if defined(__aarch64__)
+            __asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+#endif
+            trace[stream][n][0]=(uint32_t)(ticks>>32);
+            trace[stream][n][1]=(uint32_t)ticks;
+            trace[stream][n][2]=kind;
+            trace[stream][n][3]=a;
+            trace[stream][n][4]=b;
+            __atomic_store_n(&count[stream],n+1,__ATOMIC_RELEASE);
+        } else __atomic_add_fetch(&lost[stream],1,__ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&busy[stream],0,__ATOMIC_SEQ_CST);
+}
+
 
 void paula_probe_init(void)
 {
@@ -36,6 +61,16 @@ void paula_probe_flag(uint32_t mask, int enabled)
 
 uint32_t paula_probe_get(unsigned index)
 {
+    if (index==PD_MAGIC) return PD_SIGNATURE;
+    if (index==PD_CONTROL) return __atomic_load_n(&active,__ATOMIC_ACQUIRE);
+    if (index==PD_COUNT0 || index==PD_COUNT1) return __atomic_load_n(&count[index-PD_COUNT0],__ATOMIC_ACQUIRE);
+    if (index==PD_LOST0 || index==PD_LOST1) return __atomic_load_n(&lost[index-PD_LOST0],__ATOMIC_RELAXED);
+    if (index==PD_DATA) {
+        unsigned stream=selector>>31, word=selector&0x7fffffffu;
+        if (!__atomic_load_n(&active,__ATOMIC_ACQUIRE) && word/5<__atomic_load_n(&count[stream],__ATOMIC_ACQUIRE))
+            return trace[stream][word/5][word%5];
+        return 0;
+    }
     if (index==PM_MAGIC) return PAULA_MIXER_MAGIC;
     if (index==PM_VERSION) return PAULA_MIXER_VERSION;
     if (index==PM_DEFAULTS) return PM_DEFAULT;
@@ -80,6 +115,20 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
     if (address<PAULA_PROBE_BASE ||
         address>=PAULA_PROBE_BASE+PAULA_PROBE_WORDS*4u)
         return 0;
+    if (size==4 && address==PAULA_PROBE_BASE+PD_SELECT*4u) selector=(uint32_t)value;
+    if (size==4 && address==PAULA_PROBE_BASE+PD_CONTROL*4u) {
+        __atomic_store_n(&active,0,__ATOMIC_SEQ_CST);
+        /* Bounded wait: do not reset a stream still being published. */
+        unsigned spins=100000;
+        while ((__atomic_load_n(&busy[0],__ATOMIC_SEQ_CST) || __atomic_load_n(&busy[1],__ATOMIC_SEQ_CST)) && --spins) {}
+        if (value==1 && spins) {
+            for (unsigned i=0;i<2;++i) {
+                __atomic_store_n(&count[i],0,__ATOMIC_RELAXED);
+                __atomic_store_n(&lost[i],0,__ATOMIC_RELAXED);
+            }
+            __atomic_store_n(&active,1,__ATOMIC_SEQ_CST);
+        }
+    }
     if (size==4 && address==PAULA_PROBE_BASE+PM_REQUEST*4u &&
         paula_mixer_valid((uint32_t)value))
         __atomic_store_n(&metrics[PM_REQUEST],(uint32_t)value,__ATOMIC_RELEASE);
