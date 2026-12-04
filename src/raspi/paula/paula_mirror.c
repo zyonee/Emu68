@@ -76,10 +76,94 @@ static uint64_t mirror_ticks(void)
     uint64_t v;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
     return v;
+#elif defined(PAULA_MIRROR_HOST_TEST) && defined(PAULA_SAMPLE_HISTORY)
+    extern uint64_t paula_mirror_host_ticks(void);
+    return paula_mirror_host_ticks();
 #else
     return 0;
 #endif
 }
+
+#ifdef PAULA_SAMPLE_HISTORY
+/* CPU0 publishes an immutable initial image for each ready page generation
+ * and a FIFO of subsequent completed CPU writes. The audio worker alone
+ * modifies replay_shadow. Keep the live cache for diagnostic comparisons
+ * and as a safe fallback if history overflows. No extra physical reads. */
+#define HISTORY_CAPACITY 32768u
+#define HISTORY_BURST 512u
+typedef struct {
+    uint64_t ticks, meta;
+    uint32_t address;
+    uint8_t count, bytes[16];
+} history_write;
+static history_write history_queue[HISTORY_CAPACITY];
+static uint8_t history_base[PAULA_MIRROR_CHIP_LIMIT];
+static uint8_t replay_shadow[PAULA_MIRROR_CHIP_LIMIT];
+static uint64_t replay_meta[PAGE_COUNT];
+static uint32_t history_head, history_tail, history_failed;
+
+static void history_fail(void)
+{
+    if (!__atomic_exchange_n(&history_failed,1u,__ATOMIC_ACQ_REL))
+        paula_probe_add(PP_HISTORY_FAILURES,1u);
+}
+
+static void history_enqueue(const history_write *write)
+{
+    if (!write->count || __atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) return;
+    const uint32_t h=history_head;
+    if (h-__atomic_load_n(&history_tail,__ATOMIC_ACQUIRE)>=HISTORY_CAPACITY) {
+        /* Never block CPU0 or silently lose a write. Revert to the original
+         * live sample view for the rest of this boot. */
+        history_fail();
+        return;
+    }
+    history_queue[h & (HISTORY_CAPACITY-1u)]=*write;
+    __atomic_store_n(&history_head,h+1u,__ATOMIC_RELEASE);
+    paula_probe_add(PP_HISTORY_QUEUED_BYTES,write->count);
+}
+
+/* The baseline is written only while the page is loading. Atomic byte
+ * reads and a second generation check protect against invalidation/refill
+ * while copying. The consumer never publishes a partially copied page. */
+static int history_prepare(unsigned page,uint64_t meta)
+{
+    if ((meta&3u)!=3u) return 0;
+    if (replay_meta[page]==meta) return 1;
+    const uint32_t start=page*PAULA_MIRROR_PAGE_SIZE;
+    for (unsigned i=0;i<PAULA_MIRROR_PAGE_SIZE;++i)
+        replay_shadow[start+i]=__atomic_load_n(&history_base[start+i],__ATOMIC_RELAXED);
+    if (__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE)!=meta) return 0;
+    replay_meta[page]=meta;
+    return 1;
+}
+
+int paula_history_advance(uint64_t ticks)
+{
+    if (!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) return 1;
+    uint32_t t=history_tail;
+    unsigned n=0, applied=0;
+    while (n<HISTORY_BURST && t!=__atomic_load_n(&history_head,__ATOMIC_ACQUIRE)) {
+        const history_write *w=&history_queue[t & (HISTORY_CAPACITY-1u)];
+        if ((int64_t)(ticks-w->ticks)<0) break;
+        const unsigned page=w->address/PAULA_MIRROR_PAGE_SIZE;
+        const uint64_t meta=__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE);
+        if (meta==w->meta && history_prepare(page,meta)) {
+            for (unsigned i=0;i<w->count;++i)
+                replay_shadow[w->address+i]=w->bytes[i];
+            applied+=w->count;
+        }
+        ++t; ++n;
+    }
+    __atomic_store_n(&history_tail,t,__ATOMIC_RELEASE);
+    if (applied) paula_probe_add(PP_HISTORY_APPLIED_BYTES,applied);
+    if (__atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) return 1;
+    /* The producer cannot recycle the slot at t until it is consumed. */
+    return t==__atomic_load_n(&history_head,__ATOMIC_ACQUIRE) ||
+           (int64_t)(ticks-history_queue[t & (HISTORY_CAPACITY-1u)].ticks)<0;
+}
+#endif
 
 #ifdef PAULA_PCM_CAPTURE
 /* Snapshot the programmed next buffer at AUD0 acknowledgement. Cache only:
@@ -124,6 +208,10 @@ void paula_mirror_enable(void)
     /* Called once before 68k execution, after CPU1 initialization. */
     __atomic_store_n(&enabled, 0u, __ATOMIC_RELEASE);
     event_head = event_tail = event_lock = 0;
+#ifdef PAULA_SAMPLE_HISTORY
+    history_head=history_tail=history_failed=0;
+    for (unsigned i=0;i<PAGE_COUNT;++i) replay_meta[i]=0;
+#endif
     request_head = request_tail = 0;
     captured = dropped = misses = pages_ready = invalid_addresses = 0;
     for (unsigned i = 0; i < sizeof(latest); ++i)
@@ -301,7 +389,21 @@ uint8_t paula_mirror_read_byte(uint32_t address)
      * sample streaming lazy instead of prefetching an entire DMA buffer. */
     if ((address & PAGE_MASK) >= PAGE_MASK - 63u && page + 1u < PAGE_COUNT)
         request_page(page + 1u);
-    const uint8_t value=__atomic_load_n(&shadow[address], __ATOMIC_ACQUIRE);
+    uint8_t value=__atomic_load_n(&shadow[address], __ATOMIC_ACQUIRE);
+#ifdef PAULA_SAMPLE_HISTORY
+    if (!__atomic_load_n(&history_failed,__ATOMIC_ACQUIRE)) {
+        const uint64_t meta=__atomic_load_n(&page_meta[page],__ATOMIC_ACQUIRE);
+        if (history_prepare(page,meta)) value=replay_shadow[address];
+        else {
+            render_miss=1;
+            request_page(page);
+            ++misses;
+            paula_probe_add(PP_CACHE_MISSES,1);
+            paula_probe_add(PP_CACHE_ZERO_RETURNS,1);
+            return 0;
+        }
+    }
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
     if (paula_diag_active() && paula_probe_get(PP_AUDIT_READS)<1024u) {
         paula_probe_add(PP_AUDIT_READS,1);
@@ -370,6 +472,11 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         return;
     }
     unsigned count = 0;
+#ifdef PAULA_SAMPLE_HISTORY
+    history_write write={0};
+    const uint64_t timestamp=mirror_ticks();
+    const int preserve=!__atomic_load_n(&history_failed,__ATOMIC_ACQUIRE);
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
     /* CPU0, after the completed physical write. Sample one eligible write
      * per 256; at most 16 extra byte transactions per selected write. */
@@ -378,13 +485,27 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
 #endif
     for (unsigned i = 0; i < width && address + i < PAULA_MIRROR_CHIP_LIMIT; ++i) {
         const uint32_t a = address + i;
-        if ((__atomic_load_n(&page_meta[a / PAULA_MIRROR_PAGE_SIZE],
-                             __ATOMIC_ACQUIRE) & 3u) != 3u)
-            continue;
+        const uint64_t meta=__atomic_load_n(&page_meta[a / PAULA_MIRROR_PAGE_SIZE],
+                                            __ATOMIC_ACQUIRE);
+        if ((meta & 3u) != 3u) continue;
         const unsigned shift = ((width == 16u ? 8u : width) - 1u - (i & 7u)) * 8u;
         const uint64_t part = i >= 8u ? lo : hi;
         __atomic_store_n(&shadow[a], (uint8_t)(part >> shift), __ATOMIC_RELEASE);
         ++count;
+#ifdef PAULA_SAMPLE_HISTORY
+        if (preserve) {
+            if (write.count && (a!=write.address+write.count ||
+                a/PAULA_MIRROR_PAGE_SIZE!=write.address/PAULA_MIRROR_PAGE_SIZE ||
+                write.meta!=meta)) {
+                history_enqueue(&write);
+                write.count=0;
+            }
+            if (!write.count) {
+                write.ticks=timestamp; write.meta=meta; write.address=a;
+            }
+            write.bytes[write.count++]=(uint8_t)(part >> shift);
+        }
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
         if (selected) {
             const uint8_t expected=(uint8_t)(part >> shift);
@@ -399,6 +520,9 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
     }
 #ifdef PAULA_SAMPLE_AUDIT
     if (auditing && count) paula_probe_add(PP_AUDIT_WRITES,1);
+#endif
+#ifdef PAULA_SAMPLE_HISTORY
+    if (preserve) history_enqueue(&write);
 #endif
     if (count) paula_probe_add(PP_CACHE_WRITE_BYTES, count);
 }
@@ -454,6 +578,9 @@ void paula_mirror_service(void)
     for (unsigned i = 0; i < PAULA_MIRROR_PAGE_SIZE; ++i) {
         const uint8_t value = (uint8_t)PHYSICAL_READ(address + i);
         __atomic_store_n(&shadow[address + i], value, __ATOMIC_RELAXED);
+#ifdef PAULA_SAMPLE_HISTORY
+        __atomic_store_n(&history_base[address+i],value,__ATOMIC_RELAXED);
+#endif
     }
 
     /* Release the request slot before the page may be queued again. */

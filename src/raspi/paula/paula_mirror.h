@@ -48,6 +48,11 @@ uint32_t paula_mirror_dropped(void);
 uint32_t paula_mirror_captured(void);
 
 uint8_t paula_mirror_read_byte(uint32_t address);
+#ifdef PAULA_SAMPLE_HISTORY
+/* CPU audio worker: advance the delayed sample view before rendering.
+ * Returns zero if due writes remain after the bounded drain. */
+int paula_history_advance(uint64_t ticks);
+#endif
 /* Audio-worker-only frame tracking: detect synthetic zeros without changing
  * the existing byte callback ABI or performing a physical bus read. */
 void paula_mirror_render_begin(void);

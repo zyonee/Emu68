@@ -306,6 +306,11 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
             paula_replay_due(clock.tick,event.ticks))
             backlog=1;
 
+#ifdef PAULA_SAMPLE_HISTORY
+        /* Use exactly the same timestamp as register replay. A bounded
+         * backlog emits silence using the existing recovery convention. */
+        if (!recovering && !paula_history_advance(clock.tick)) backlog=1;
+#endif
         /* The sample cache is asynchronous. A missing page returns zero and
          * requests a CPU0 refill; it never makes CPU1 touch the Amiga bus. */
         left=right=0.0f;
