@@ -8,12 +8,32 @@ static uint32_t metrics[PAULA_PROBE_WORDS];
 /* Each stream has exactly one producer. Control never waits for a producer. */
 static uint32_t trace[2][PD_CAPACITY][5];
 static uint32_t count[2], lost[2], busy[2], active, selector;
+#ifdef PAULA_PCM_CAPTURE
+static int32_t pcm[PD_PCM_LIMIT][2];
+static uint32_t pcm_count, pcm_selector;
+void paula_diag_pcm(int32_t left, int32_t right)
+{
+    if (!__atomic_load_n(&active,__ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&busy[1],1,__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&active,__ATOMIC_SEQ_CST)) {
+        uint32_t n=__atomic_load_n(&pcm_count,__ATOMIC_RELAXED);
+        if (n<PD_PCM_LIMIT) {
+            pcm[n][0]=left; pcm[n][1]=right;
+            __atomic_store_n(&pcm_count,n+1,__ATOMIC_RELEASE);
+        }
+    }
+    __atomic_store_n(&busy[1],0,__ATOMIC_SEQ_CST);
+}
+#endif
 int paula_diag_active(void)
 {
     return __atomic_load_n(&active,__ATOMIC_ACQUIRE) != 0;
 }
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
 {
+#ifdef PAULA_PCM_CAPTURE
+    if (stream==0 && (kind & 0xf0000000u)!=0xb0000000u) return;
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
     /* Reserve the existing streams for sample evidence, not register noise. */
     if ((kind & 0xf0000000u)!=0xa0000000u) return;
@@ -72,6 +92,12 @@ void paula_probe_flag(uint32_t mask, int enabled)
 uint32_t paula_probe_get(unsigned index)
 {
 #ifdef PAULA_DIAGNOSTICS
+#ifdef PAULA_PCM_CAPTURE
+    if (index==PD_PCM_COUNT) return __atomic_load_n(&pcm_count,__ATOMIC_ACQUIRE);
+    if (index==PD_PCM_DATA && !paula_diag_active() &&
+        pcm_selector/2u<__atomic_load_n(&pcm_count,__ATOMIC_ACQUIRE))
+        return (uint32_t)pcm[pcm_selector/2u][pcm_selector%2u];
+#endif
     if (index==PD_MAGIC) return PD_SIGNATURE;
     if (index==PD_CONTROL) return __atomic_load_n(&active,__ATOMIC_ACQUIRE);
     if (index==PD_COUNT0 || index==PD_COUNT1) return __atomic_load_n(&count[index-PD_COUNT0],__ATOMIC_ACQUIRE);
@@ -128,6 +154,9 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         address>=PAULA_PROBE_BASE+PAULA_PROBE_WORDS*4u)
         return 0;
 #ifdef PAULA_DIAGNOSTICS
+#ifdef PAULA_PCM_CAPTURE
+    if (size==4 && address==PAULA_PROBE_BASE+PD_PCM_SELECT*4u) pcm_selector=(uint32_t)value;
+#endif
     if (size==4 && address==PAULA_PROBE_BASE+PD_SELECT*4u) selector=(uint32_t)value;
     if (size==4 && address==PAULA_PROBE_BASE+PD_CONTROL*4u) {
         __atomic_store_n(&active,0,__ATOMIC_SEQ_CST);
@@ -135,6 +164,9 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         unsigned spins=100000;
         while ((__atomic_load_n(&busy[0],__ATOMIC_SEQ_CST) || __atomic_load_n(&busy[1],__ATOMIC_SEQ_CST)) && --spins) {}
         if (value==1 && spins) {
+#ifdef PAULA_PCM_CAPTURE
+            __atomic_store_n(&pcm_count,0,__ATOMIC_RELAXED);
+#endif
 #ifdef PAULA_SAMPLE_AUDIT
             for (unsigned i=PP_AUDIT_WRITES;i<=PP_AUDIT_CORE_WORDS;++i)
                 paula_probe_set(i,0);

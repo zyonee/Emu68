@@ -91,10 +91,20 @@ enum {
 #define PD_AUDIT_READ 0xA0000002u
 #define PD_AUDIT_PCM  0xA0000003u
 #define PD_AUDIT_WORD 0xA0000010u /* + channel */
+#define PD_PCM_COUNT 109u
+#define PD_PCM_SELECT 110u
+#define PD_PCM_DATA 111u
+#define PD_PCM_LIMIT 240000u
+#define PD_HISTORY_META 0xB0000010u /* + channel: address, length */
+#define PD_HISTORY_DATA 0xB0000020u /* + channel: address, four bytes */
+#define PD_HISTORY_SKIP 0xB0000030u /* + channel: address, length */
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);
 int paula_diag_active(void);
+#ifdef PAULA_PCM_CAPTURE
+void paula_diag_pcm(int32_t left, int32_t right);
+#endif
 #endif
 
 /* Internal firmware APIs: atomic 32-bit scalar metrics, no bus I/O. */
