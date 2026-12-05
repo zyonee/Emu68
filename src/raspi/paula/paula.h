@@ -27,8 +27,9 @@
 //   * dmacon master bit (dmaen) + per-channel audxen bits
 //   * per-channel mute (for stems / soloing) -- the channel keeps running,
 //     only its mix contribution drops
+//   * CPU-fed AUDxDAT words when channel DMA is disabled (frame-timed)
 // left out on purpose: audio modulation (adkcon amod), blitter-fed samples,
-// the analog reconstruction filter -- hand bandwidth to your own resampler.
+// cycle-exact DMA/interrupt arbitration and analog circuitry (external mixer).
 //
 // resampling from paula's native rate to your output rate is selectable:
 //   * nearest (default) -- zero-order hold. keeps (and aliases) the top
@@ -210,6 +211,11 @@ private:
         bool     onLowByte = true;
         double   phase    = 0.0;      // 0..1 sub-sample accumulator
         bool     dmaWantsRestart = true;
+        // CPU-fed data uses a one-word holding latch, not a software FIFO.
+        // manualMode persists while the final DAC byte is held in idle.
+        bool manualMode = false, manualPending = false;
+        uint8_t manualRemaining = 0;
+        uint16_t manualWord = 0;
         int8_t   curOut   = 0;
         int8_t   nextOut  = 0;
         int8_t   prevOut = 0, prev2Out = 0; // emitted source-sample history
@@ -227,6 +233,8 @@ private:
                          double samplesPerOutFrame,
                          float& mixOut) noexcept;
     void advanceOneSourceSample_(Channel& c, int chIdx) noexcept;
+    void startManualWord_(Channel& c, uint16_t word) noexcept;
+    void advanceManualSample_(Channel& c, int chIdx) noexcept;
     static void blepReset_(Channel& c) noexcept;
     static void blepTransition_(Channel& c, double age) noexcept;
     static float blepOutput_(Channel& c) noexcept;

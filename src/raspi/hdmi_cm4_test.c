@@ -196,7 +196,9 @@ static int poc_restore_live_state(poc_live_state *state,
     }
     state->dma = 0;
 
-    /* Restore pointer/length/period/volume first. DMA is enabled last. */
+    /* Restore pointer/length/period/volume first. DMA is enabled last.
+     * Do not replay AUDxDAT: a past CPU-fed word is not a persistent
+     * configuration register, and the snapshot has no byte-phase state. */
     for (unsigned ch = 0; ch < 4u; ++ch) {
         for (unsigned reg = 0; reg < 5u; ++reg) {
             if (!(snapshot->seen[ch] & (1u << reg)))

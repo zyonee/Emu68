@@ -73,6 +73,8 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
                     // running -- don't disturb.
                 } else {
                     auto& c = channels_[ch];
+                    c.manualMode = c.manualPending = false;
+                    c.manualRemaining = 0;
                     c.curPtr = c.locPtrLatched;
                     c.curWordsLeft = c.lenWordsLatched;
                     c.onLowByte = true;
@@ -141,7 +143,26 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
             return;
         }
         if (reg == kReg_AUDxDAT(ch)) {
-            // direct dma-bypass write. not modelled (nothing here needs it).
+            auto& c = channels_[ch];
+            // Do not perturb the established DMA path with CPU data writes.
+            if ((dmaCon_ & kDmaConMaster) && (dmaCon_ & (1u << ch))) return;
+            if (c.manualMode && c.manualRemaining) {
+                // The hardware has a holding latch, not an unbounded queue.
+                c.manualWord = value;
+                c.manualPending = true;
+                if (c.manualRemaining == 1) c.nextOut = int8_t(value >> 8);
+            } else {
+                // An idle write starts the upper byte immediately, on the
+                // replay frame. Keep history continuous from the held DAC.
+                c.manualMode = true;
+                c.manualPending = false;
+                c.phase = 0.0;
+                c.prev2Out = c.prevOut;
+                c.prevOut = c.curOut;
+                startManualWord_(c, value);
+                c.sincHead = (c.sincHead - 1u) & 31u;
+                c.sincHistory[c.sincHead] = c.curOut;
+            }
             return;
         }
     }
@@ -181,7 +202,39 @@ uint16_t Paula::readRegister16(uint32_t addr) const noexcept {
     return 0;
 }
 
+// Direct audio: Hardware Reference Manual, chapter 5 (non-DMA audio and
+// audio state machine). Approximate the holding latch and byte periods on
+// our existing sample timeline; physical Paula supplies real interrupts.
+void Paula::startManualWord_(Channel& c, uint16_t word) noexcept {
+    c.curOut = int8_t(word >> 8);
+    c.nextOut = int8_t(word);
+    c.manualRemaining = 2;
+}
+
+void Paula::advanceManualSample_(Channel& c, int chIdx) noexcept {
+    if (c.manualRemaining == 2) {
+        c.curOut = c.nextOut;
+        c.manualRemaining = 1;
+        c.nextOut = c.manualPending ? int8_t(c.manualWord >> 8) : c.curOut;
+    } else if (c.manualRemaining == 1) {
+        // Two sample intervals elapsed. Hold the final byte if no fresh
+        // word has arrived. Do not synthesize repeated IRQs while idle.
+        c.manualRemaining = 0;
+        if (c.manualPending) {
+            c.manualPending = false;
+            startManualWord_(c, c.manualWord);
+        } else c.nextOut = c.curOut;
+        const uint16_t intBit = uint16_t(0x80u << chIdx);
+        intReq_ |= intBit;
+        if (onInterrupt_) onInterrupt_(intBit);
+    }
+}
+
 void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
+    if (c.manualMode) {
+        advanceManualSample_(c, chIdx);
+        return;
+    }
     // one paula tick = one signed 8-bit sample. paula fetches a word (2 bytes)
     // per dma transfer and plays the bytes in linear memory order. we model
     // that order straight: read a byte, advance, repeat.
@@ -309,7 +362,7 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     // binary64: the exponent can only decrease. Removing the integer part
     // in one subtraction gives exactly the same residual phase. Retain the
     // old loop for rates outside the representable uint32_t range.
-    if (c.dmaWantsRestart && !c.curOut && !c.nextOut && !c.prevOut && !c.prev2Out) {
+    if (c.dmaWantsRestart && !c.manualMode && !c.curOut && !c.nextOut && !c.prevOut && !c.prev2Out) {
         if (c.phase >= 1.0 && c.phase < 4294967296.0)
             c.phase -= double(uint32_t(c.phase));
         else while (c.phase >= 1.0) c.phase -= 1.0;
@@ -322,7 +375,7 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         // This also handles multiple transitions in one output frame.
         if (useBlep && c.curOut != c.blepLast)
             blepTransition_(c, c.phase / step);
-        if (!c.dmaWantsRestart && read_) {
+        if (c.manualMode || (!c.dmaWantsRestart && read_)) {
             c.sincHead = (c.sincHead - 1u) & 31u;
             c.sincHistory[c.sincHead] = c.curOut;
         }
@@ -337,7 +390,7 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         const float a = sampleToFloat(c.curOut);
         const float b = sampleToFloat(c.nextOut);
         interp = a + float(c.phase) * (b - a);
-    } else if (interp_ == Interp::Cubic && read_ && !c.dmaWantsRestart) {
+    } else if (interp_ == Interp::Cubic && (c.manualMode || (read_ && !c.dmaWantsRestart))) {
         // Four actual samples, with one source-sample output delay. Using
         // only already-fetched samples avoids speculative DMA reads, including
         // at block boundaries. Keep history in all modes for live switching.
@@ -351,7 +404,7 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         // Do not clamp individual voices: cubic is a linear reconstruction
         // operator, important for paired 14-bit AHI channels. The existing
         // final PCM conversion still clips out-of-range stereo output.
-    } else if (interp_ == Interp::Sinc && read_ && !c.dmaWantsRestart) {
+    } else if (interp_ == Interp::Sinc && (c.manualMode || (read_ && !c.dmaWantsRestart))) {
         // Coefficients reconstruct at current source index - 16 + phase.
         // Select a conservative cutoff bank for downsampling. No new reads.
         unsigned bank = 0;

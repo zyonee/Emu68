@@ -194,6 +194,44 @@ int main() {
             }
         }
     }
+    // CPU-fed data goes through the actual live register and mixer paths.
+    // Mixed DMA/manual playback must not change the DMA channel's read stream.
+    for (unsigned mode=0;mode<5;mode++) {
+        std::vector<uint32_t> baseline_reads;
+        float baseline_right[4096];
+        unsigned baseline_irqs=0;
+        for (bool manual:{false,true}) {
+            assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
+            paula_live_init(); paula_live_filter_configure(PAULA_LED_OFF);
+            paula_live_write(kReg_AUDxPER(0),1000);
+            paula_live_write(kReg_AUDxVOL(0),32);
+            paula_live_write(kReg_AUDxPER(1),160);
+            paula_live_write(kReg_AUDxVOL(1),32);
+            paula_live_write(kReg_AUDxLCL(1),0x800);
+            paula_live_write(kReg_AUDxLEN(1),240);
+            paula_live_write(kReg_DMACON,0x8202);
+            reads.clear();
+            float l[4096],r[4096];
+            if (manual) paula_live_write(kReg_AUDxDAT(0),0x4080);
+            paula_live_render(l,r,4096);
+            if (!manual) {
+                baseline_reads=reads;
+                std::memcpy(baseline_right,r,sizeof r);
+                baseline_irqs=paula_probe_get(PP_VIRTUAL_IRQS);
+                for(float x:l) assert(x==0);
+            } else {
+                assert(reads==baseline_reads);
+                assert(!std::memcmp(baseline_right,r,sizeof r));
+                assert(paula_probe_get(PP_VIRTUAL_IRQS)==baseline_irqs+1);
+                assert(paula_probe_get(PP_AUDDAT_WRITES)==1);
+                assert(std::abs(l[4095]+.5f)<.001f);
+                paula_live_write(kReg_AUDxVOL(0),0);
+                paula_live_render(l,r,4096);
+                assert(std::abs(l[4095])<.0001f);
+            }
+        }
+    }
+    puts("Live mixed manual/DMA playback: unchanged right PCM and DMA reads in all five modes");
     // Steady-state spectral response of the actual 48kHz filter, independent
     // right channel. 48k frames allow integer-frequency test tones.
     for (unsigned freq: {100u,1000u,3090u,6000u,10000u,16000u}) {
