@@ -50,6 +50,10 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width);
 #if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
 /* Observe only existing aligned guest word reads; never issue a bus read. */
 void paula_mirror_observe_read(uint32_t address, uint32_t value, unsigned width);
+#if !defined(PAULA_SAMPLE_AUDIT) && !defined(PAULA_PCM_CAPTURE)
+/* Compare completed guest Chip RAM reads to the live (not delayed) cache. */
+void paula_mirror_observe_chip_read(uint32_t address, uint64_t hi, uint64_t lo, unsigned width);
+#endif
 void paula_mirror_ambiguous_write(uint32_t address, unsigned width);
 #endif
 void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned width);

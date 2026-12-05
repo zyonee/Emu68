@@ -663,6 +663,10 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
 #if defined(PAULA_CAPTURE) && defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
     if (size==2 && (far==0xdff002u || far==0xdff010u))
         paula_mirror_observe_read((uint32_t)far,(uint32_t)*value,(unsigned)size);
+#if !defined(PAULA_SAMPLE_AUDIT) && !defined(PAULA_PCM_CAPTURE)
+    else if (far < PAULA_MIRROR_CHIP_LIMIT)
+        paula_mirror_observe_chip_read((uint32_t)far,*value,size==16?*value2:0,(unsigned)size);
+#endif
 #endif
 
     if ((far & ~1) == INTENAR) {

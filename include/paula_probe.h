@@ -139,6 +139,9 @@ enum {
  * These are observations, not synthetic register writes. */
 #define PD_READBACK_DMA 0xC0000001u
 #define PD_READBACK_ADK 0xC0000002u
+/* Stage 7F: a=Chip RAM byte address, b=(live cache byte << 8)|physical byte.
+ * A discrepancy is observation-time evidence, never a replay write. */
+#define PD_READBACK_CHIP 0xC0000003u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

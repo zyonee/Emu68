@@ -639,6 +639,30 @@ uint8_t paula_mirror_read_byte(uint32_t address)
     return value;
 }
 
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS) && !defined(PAULA_SAMPLE_AUDIT) && !defined(PAULA_PCM_CAPTURE)
+/* CPU0 after a completed physical guest read. CPU0 also owns live-cache
+ * writes and page loading, so compare only fully published ready pages.
+ * Do not compare replay_shadow: it intentionally represents older time.
+ * A mismatch does not reveal the writer or the time of its write. */
+void paula_mirror_observe_chip_read(uint32_t address, uint64_t hi, uint64_t lo, unsigned width)
+{
+    if (address >= PAULA_MIRROR_CHIP_LIMIT ||
+        (width!=1u && width!=2u && width!=4u && width!=8u && width!=16u) ||
+        width > PAULA_MIRROR_CHIP_LIMIT-address ||
+        !__atomic_load_n(&enabled,__ATOMIC_RELAXED) || !paula_diag_active()) return;
+    for (unsigned i=0;i<width;++i) {
+        const uint32_t a=address+i;
+        if ((__atomic_load_n(&page_meta[a/PAULA_MIRROR_PAGE_SIZE],__ATOMIC_ACQUIRE)&3u)!=3u)
+            continue;
+        const unsigned shift=((width==16u?8u:width)-1u-(i&7u))*8u;
+        const uint8_t physical=(uint8_t)((i>=8u?lo:hi)>>shift);
+        const uint8_t cached=__atomic_load_n(&shadow[a],__ATOMIC_ACQUIRE);
+        if (cached!=physical)
+            paula_diag_event(0,PD_READBACK_CHIP,a,((uint32_t)cached<<8)|physical);
+    }
+}
+#endif
+
 void paula_mirror_prefetch(uint32_t address, uint32_t length)
 {
     if (!shadow || address >= PAULA_MIRROR_CHIP_LIMIT || length == 0)
