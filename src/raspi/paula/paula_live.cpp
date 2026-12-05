@@ -188,7 +188,8 @@ extern "C" void paula_live_init(void)
     block_reset();
 #endif
     core->setStereoSeparation(1.0f);
-    core->setInterpolation(amiga::Paula::Interp::Nearest);
+    core->setInterpolation((PM_DEFAULT & PM_LINEAR) ? amiga::Paula::Interp::Linear :
+                                                       amiga::Paula::Interp::Nearest);
     master_gain = master_target = 1.0f;
     last_mixer = 0u;
     waiting_for_cache=0u;
@@ -293,7 +294,7 @@ extern "C" void paula_live_mixer_apply(void)
     if (word==last_mixer || !paula_mixer_valid(word)) return;
     const unsigned master=word&127u;
     const unsigned stereo=(word>>7)&127u;
-    const unsigned linear=(word>>14)&1u;
+    const bool linear=(word & PM_LINEAR)!=0u;
     const unsigned muted=(word>>15)&15u;
     master_target=(float)master*0.01f;
     core->setStereoSeparation((float)stereo*0.01f);

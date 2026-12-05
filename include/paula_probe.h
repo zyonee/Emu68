@@ -49,7 +49,12 @@ enum {
 #define PM_DEFAULTS 100u
 #define PM_VALID 0x80000000u
 #define PM_ALLOWED 0x8007ffffu
+#define PM_LINEAR (1u << 14)
+#ifdef PAULA_DEFAULT_LINEAR
+#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_LINEAR)
+#else
 #define PM_DEFAULT (PM_VALID | 100u | (100u << 7))
+#endif
 static inline uint32_t paula_mixer_pack(unsigned master, unsigned stereo,
                                          unsigned linear, unsigned mute)
 {
