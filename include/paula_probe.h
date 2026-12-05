@@ -134,6 +134,11 @@ enum {
 #define PP_PROFILE_FRAMES 125u
 #define PP_PROFILE_OVER_BUDGET 126u
 #define PP_MIRROR_HEAP_BYTES 127u
+/* Stage 7E readback discrepancies: a=physical masked value,
+ * b=(known CPU-written bit mask << 16) | CPU-expected masked value.
+ * These are observations, not synthetic register writes. */
+#define PD_READBACK_DMA 0xC0000001u
+#define PD_READBACK_ADK 0xC0000002u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

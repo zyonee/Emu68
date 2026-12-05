@@ -47,6 +47,11 @@ int paula_mirror_enable(void *(*allocate)(size_t));
 void paula_mirror_cia_seed(unsigned pra, unsigned ddra);
 void paula_mirror_cia_write(uint32_t address, unsigned value);
 void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width);
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+/* Observe only existing aligned guest word reads; never issue a bus read. */
+void paula_mirror_observe_read(uint32_t address, uint32_t value, unsigned width);
+void paula_mirror_ambiguous_write(uint32_t address, unsigned width);
+#endif
 void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned width);
 void paula_mirror_invalidate(uint32_t address, unsigned width);
 int paula_mirror_peek(paula_mirror_event *event);

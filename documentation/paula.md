@@ -200,3 +200,64 @@ and 127 should match; 0x80 should be silent and 0x90 should match 16. The
 final rapid gating uses DOS ticks, so the audible test does not establish
 sub-frame timing or the physical PWM waveform. The program was not compiled
 with an AmigaOS compiler during patch generation.
+
+## Copper observation (Stage 7E)
+
+The PiStorm32 bus interface in `src/pistorm/ps_protocol.c` exposes
+CPU-requested transactions, not the chipset's internal register-address
+bus. CPU writes captured in `vectors.c` are not a complete stream of
+physical custom-register changes. The Amiga Copper executes its own
+WAIT/MOVE/SKIP list on the chipset. AUDxLC/LEN/PER/VOL/DAT are write-only
+(Amiga Hardware Reference Manual, chapters 2 and 5 and register summary).
+Polling these addresses cannot reconstruct Copper audio changes, and
+predicting them from a static Copper list would be unreliable for dynamic
+lists, jumps, beam waits, bus contention and CPU/blitter memory edits.
+This stage deliberately does **not** emulate Copper writes.
+
+For a normal diagnostic build (`PAULA_HDMI=ON`, `PAULA_DIAGNOSTICS=ON`,
+`PAULA_PCM_CAPTURE=OFF`, `PAULA_SAMPLE_AUDIT=OFF`), existing aligned guest
+word reads of DMACONR ($DFF002) and ADKCONR ($DFF010) can now log a discrepancy
+from the CPU-written state. Only explicitly written bits are compared:
+DMACON audio enables/master (mask $020F) and ADKCON audio attach (mask $00FF).
+The independent CPU0 diagnostic shadow is reset on hardware reset and
+ambiguous byte/odd writes invalidate knowledge of the affected latch.
+The normal audio event queue, sample cache and replay are unchanged.
+There are no new physical reads, no polling loop, no new control ABI, and
+no readback observer in normal diagnostic-disabled builds. Readback is
+not a timestamp of the original change and cannot identify its origin;
+missed/aliased writes or other unobserved state changes can also cause a
+mismatch. A matching read does not prove that no Copper writes occurred.
+
+Normal trace stream 0 uses kinds $C0000001 (DMA) and $C0000002 (ADK).
+Field a = physical value masked by known bits; b = known mask in its upper
+16 bits and expected CPU-written value in its lower 16 bits. They are
+observation records only, never queued for audio replay. Specialized
+sample-audit/PCM-capture trace modes continue to filter these records out.
+
+Run `sh scripts/paula/test_copper_observation.sh` for host checks. The
+following AmigaOS source tests the observation boundary with a real user
+Copper list in a separate native screen. Build from the repository root:
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/copper_audio_test.c -o PaulaCopperTest
+```
+
+Stop other audio programs, use low volume, nearest reconstruction and full
+stereo separation. Run `PaulaCopperTest` for the audible check; optionally
+run `PaulaCopperTest PROBE` **only** on this fork with normal diagnostics
+compiled in and enabled. Do not run PROBE on an unrelated firmware or a
+real 68k without the fork's debug address. The test briefly opens a native
+screen and uses graphics.library to install/retire its user Copper list.
+It allocates audio channels 0/1. Phase 1 plays a steady right tone via
+CPU-programmed DMA. Phase 2 executes Copper MOVEs to set AUD1VOL=0 and
+ADKCON.ATVOL0=1 (source 0 has no DMA and is muted). The physical analog
+carrier should mute, while the current HDMI mirror is expected to keep
+playing. Physical ADKCONR bit 0 changing from 0 to 1 is the execution
+witness; if it does not change, the test is inconclusive. The optional
+PROBE run should show an ADK readback discrepancy after the Copper list
+is active, without injecting a replay event. The test closes its screen
+and stops the allocated audio channels before exiting. It has not been
+compiled with an AmigaOS compiler here. No hardware observation is claimed
+until these results have been obtained. A future complete solution needs
+an actual internal bus observation mechanism or a separately validated
+Copper timing model. Do not read write-only custom registers to poll them.

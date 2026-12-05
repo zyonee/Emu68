@@ -21,6 +21,55 @@ static paula_mirror_snapshot latest;
  * dropped filter event can be recovered by the existing snapshot path. */
 static unsigned cia_state;
 
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+/* CPU0-only diagnostic shadow, independent of event-ring drops and replay
+ * latency. Only explicitly written bits are known. Not a hardware latch. */
+static struct { uint16_t known, expected; } readback[2];
+static void readback_reset(void)
+{
+    readback[0].known=readback[0].expected=0;
+    readback[1].known=readback[1].expected=0;
+}
+static void readback_write(uint32_t address, uint16_t word, unsigned width)
+{
+    unsigned i;
+    uint16_t mask;
+    if (address==0xdff096u) { i=0; mask=0x020fu; }
+    else if (address==0xdff09eu) { i=1; mask=0x00ffu; }
+    else return;
+    /* Do not assume unvalidated byte-lane semantics. */
+    if (width!=2u) { readback[i].known=0; return; }
+    const uint16_t bits=word & mask;
+    readback[i].known |= bits;
+    if (word & 0x8000u) readback[i].expected |= bits;
+    else readback[i].expected &= (uint16_t)~bits;
+}
+void paula_mirror_ambiguous_write(uint32_t address,unsigned width)
+{
+    if (!__atomic_load_n(&enabled,__ATOMIC_RELAXED)) return;
+    for (unsigned j=0;j<width;++j) {
+        uint32_t reg=(address+j)&~1u;
+        if (reg==0xdff096u) readback[0].known=0;
+        if (reg==0xdff09eu) readback[1].known=0;
+    }
+}
+void paula_mirror_observe_read(uint32_t address,uint32_t value,unsigned width)
+{
+    if (width!=2u || !__atomic_load_n(&enabled,__ATOMIC_RELAXED) ||
+        !paula_diag_active()) return;
+    unsigned i;
+    if (address==0xdff002u) i=0;
+    else if (address==0xdff010u) i=1;
+    else return;
+    const uint16_t known=readback[i].known;
+    const uint16_t expected=readback[i].expected & known;
+    const uint16_t actual=(uint16_t)value & known;
+    if (actual!=expected)
+        paula_diag_event(0,i?PD_READBACK_ADK:PD_READBACK_DMA,actual,
+                         ((uint32_t)known<<16)|expected);
+}
+#endif
+
 static void mirror_shadow_word(uint32_t address, uint16_t value)
 {
     const uint32_t r = address & 0xffeu;
@@ -262,6 +311,9 @@ int paula_mirror_enable(void *(*allocate)(size_t))
     paula_probe_set(PP_MIRROR_HEAP_BYTES,(uint32_t)bytes);
     __atomic_store_n(&enabled, 0u, __ATOMIC_RELEASE);
     event_head = event_tail = event_lock = 0;
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+    readback_reset();
+#endif
     __atomic_store_n(&cia_state,0u,__ATOMIC_RELAXED);
 #ifdef PAULA_SAMPLE_HISTORY
     history_head=history_tail=history_failed=0;
@@ -335,6 +387,10 @@ static void mirror_cia_update(unsigned state)
 }
 void paula_mirror_cia_seed(unsigned pra,unsigned ddra)
 {
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+    /* The existing boot and guest hardware RESET notification. */
+    readback_reset();
+#endif
     mirror_cia_update(paula_led_state(pra,ddra));
 }
 void paula_mirror_cia_write(uint32_t address,unsigned value)
@@ -350,6 +406,11 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
         !is_audio_register(address) ||
         !__atomic_load_n(&enabled, __ATOMIC_RELAXED))
         return;
+
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+    /* Track completed CPU writes even when replay enqueue fails. */
+    readback_write(address,(uint16_t)value,width);
+#endif
 
     /* Never make a physical bus write wait for the audio renderer. */
     if (__atomic_exchange_n(&event_lock, 1u, __ATOMIC_ACQUIRE)) {
