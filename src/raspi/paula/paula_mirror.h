@@ -5,6 +5,7 @@
 #ifndef EMU68_PAULA_MIRROR_H
 #define EMU68_PAULA_MIRROR_H
 #include <stdint.h>
+#include "paula_led.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,11 +35,15 @@ typedef struct {
     uint64_t ticks;
     uint32_t skipped;
     uint32_t dropped;
+    unsigned led_on;
 } paula_mirror_snapshot;
 
 int paula_mirror_snapshot_take(paula_mirror_snapshot *snapshot);
 uint32_t paula_mirror_pending(void);
 void paula_mirror_enable(void);
+/* CPU0 only; seed also called after a guest hardware RESET. */
+void paula_mirror_cia_seed(unsigned pra, unsigned ddra);
+void paula_mirror_cia_write(uint32_t address, unsigned value);
 void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width);
 void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned width);
 void paula_mirror_invalidate(uint32_t address, unsigned width);

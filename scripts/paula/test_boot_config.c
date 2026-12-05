@@ -10,7 +10,8 @@
 static const paula_boot_property absent={0}, on={0,0,1};
 static unsigned reads;
 uint8_t paula_mirror_host_read(uint32_t address) { ++reads; return (uint8_t)address; }
-uint64_t paula_mirror_host_ticks(void) { return 100; }
+static uint64_t ticks=100;
+uint64_t paula_mirror_host_ticks(void) { return ticks; }
 static paula_boot_property str(const char *s) {
     return (paula_boot_property){s,(uint32_t)strlen(s)+1,1};
 }
@@ -71,11 +72,19 @@ int main(void) {
     assert(paula_boot_resolve_mixer(&c,(paula_boot_property){vb,3,1},(paula_boot_property){0,4,1})==
            (PAULA_BOOT_BAD_VOLUME|PAULA_BOOT_BAD_STEREO));
     assert(c.volume==100 && c.stereo==100);
+    assert(!paula_boot_resolve_filter(&c,absent) && c.filter==PAULA_LED_AUTO);
+    assert(!paula_boot_resolve_filter(&c,str("auto")) && c.filter==PAULA_LED_AUTO);
+    assert(!paula_boot_resolve_filter(&c,str("on")) && c.filter==PAULA_LED_ON);
+    assert(!paula_boot_resolve_filter(&c,str("off")) && c.filter==PAULA_LED_OFF);
+    assert(paula_boot_resolve_filter(&c,str("bad"))==PAULA_BOOT_BAD_FILTER && c.filter==PAULA_LED_AUTO);
+    assert(paula_boot_resolve_filter(&c,(paula_boot_property){"on",2,1})==PAULA_BOOT_BAD_FILTER);
+    assert(paula_boot_resolve_filter(&c,(paula_boot_property){"on\0off",7,1})==PAULA_BOOT_BAD_FILTER);
     /* Capture-only paths must remain inert until boot arms the mirror.
      * Even a guest diagnostic start command must not arm a disabled trace. */
     assert(paula_probe_init(0,0));
     assert(paula_probe_bus_write(1,4,PAULA_PROBE_BASE+PD_CONTROL*4));
     assert(!paula_diag_active());
+    paula_capture_access(PAULA_CIA_DDRA,2,0,1);
     paula_capture_access(0xdff0a0,0,0,2);
     paula_capture_access(0x1000,0x1234,0,2);
     paula_mirror_service();
@@ -89,6 +98,40 @@ int main(void) {
     assert(paula_mirror_captured()==1 && paula_mirror_pending()==1);
     assert(paula_probe_bus_write(0,4,PAULA_PROBE_BASE+PD_CONTROL*4));
     assert(!paula_diag_active());
+    paula_mirror_event e;
+    assert(paula_mirror_peek(&e) && e.address==0xdff0a0); paula_mirror_pop();
+    // Input latch changes do not switch the filter until DDRA drives PA1.
+    paula_capture_access(PAULA_CIA_PRA,2,0,1);
+    paula_capture_access(PAULA_CIA_DDRA,2,0,1);
+    assert(!paula_mirror_pending());
+    ticks=200;
+    paula_capture_access(0xbfe000u,0xff00u,0,2); // low CIA lane
+    assert(paula_mirror_peek(&e) && e.address==PAULA_LED_EVENT && e.value==1 && e.width==1 && e.ticks==200);
+    paula_mirror_pop();
+    paula_capture_access(PAULA_CIA_PRA,0x80,0,1); // unrelated bit
+    paula_capture_access(0xbfd000u,0xffff,0,2); // CIA-B, not CIA-A
+    paula_capture_access(0xbfe000u,2,0,1); // even lane only
+    assert(!paula_mirror_pending());
+    ticks=300;
+    paula_capture_access(0xdff0a0,0x1234,0,2);
+    ticks=400;
+    paula_capture_access(PAULA_CIA_DDRA,0,0,1);
+    assert(paula_mirror_peek(&e) && e.address==0xdff0a0 && e.ticks==300); paula_mirror_pop();
+    assert(paula_mirror_peek(&e) && e.address==PAULA_LED_EVENT && e.value==0 && e.ticks==400); paula_mirror_pop();
+    paula_capture_access(0xbfe203u,2,0,1); // register alias
+    assert(paula_mirror_peek(&e) && e.value==1); paula_mirror_pop();
+    paula_mirror_cia_seed(0,0); // hardware reset
+    assert(paula_mirror_peek(&e) && e.value==0); paula_mirror_pop();
+    paula_mirror_cia_seed(0,2); // physical boot seed
+    assert(paula_mirror_peek(&e) && e.value==1); paula_mirror_pop();
+    // Overflow: the latest CIA state remains available to resync.
+    for (unsigned i=0;i<PAULA_MIRROR_EVENT_CAPACITY;i++) paula_capture_access(0xdff0a0,i,0,2);
+    paula_capture_access(PAULA_CIA_PRA,2,0,1);
+    assert(paula_mirror_dropped()==1);
+    paula_mirror_snapshot snap;
+    assert(paula_mirror_snapshot_take(&snap) && !snap.led_on && snap.skipped==PAULA_MIRROR_EVENT_CAPACITY);
+    assert(!paula_mirror_pending() && !reads);
+    printf("CIA capture, lane decoding, direction/latch, reset, timestamps and overflow recovery passed\n");
     printf("%u core-state checks; ports, parser fallbacks, mirror and diagnostic gates passed (defaults %u/%u/%u)\n",cases,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT);
     return 0;
 }

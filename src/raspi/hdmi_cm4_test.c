@@ -116,6 +116,7 @@ static void poc_prefetch_channel(const poc_live_state *state, unsigned ch)
 static void poc_apply_live_event(poc_live_state *state,
                                  const paula_mirror_event *event)
 {
+    if (paula_live_filter_event(event->address,event->value,event->width)) return;
     if (event->width != 1u && event->width != 2u) {
         paula_probe_add(PP_IGNORED,1);
         return;
@@ -179,6 +180,7 @@ static int poc_restore_live_state(poc_live_state *state,
 
     paula_probe_flag(PP_FLAG_CAPTURE_FAILED,1);
     paula_live_reset();
+    paula_live_filter_hardware(snapshot->led_on);
     for (unsigned ch = 0; ch < 4u; ++ch) {
         state->loc[ch] = 0;
         state->len[ch] = 0;
@@ -227,6 +229,7 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     paula_probe_set(PP_SAMPLE_RATE,48000u);
     paula_probe_set(PP_COUNTER_FREQ,(uint32_t)hz);
     paula_live_init();
+    paula_live_filter_configure(paula_boot.filter);
     paula_probe_flag(PP_FLAG_HDMI_READY|PP_FLAG_RENDERING,1);
     poc_live_state state;
     for (unsigned ch=0;ch<4u;++ch) {

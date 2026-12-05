@@ -17,6 +17,9 @@ static uint32_t enabled, captured, dropped;
  * Only the producer lock protects writes; the consumer takes it briefly to
  * obtain a consistent snapshot and discard the obsolete queue prefix. */
 static paula_mirror_snapshot latest;
+/* CPU0 owns the latch; publish before trying the event lock so even a
+ * dropped filter event can be recovered by the existing snapshot path. */
+static unsigned cia_state;
 
 static void mirror_shadow_word(uint32_t address, uint16_t value)
 {
@@ -241,6 +244,7 @@ void paula_mirror_enable(void)
     /* Called once before 68k execution, after CPU1 initialization. */
     __atomic_store_n(&enabled, 0u, __ATOMIC_RELEASE);
     event_head = event_tail = event_lock = 0;
+    __atomic_store_n(&cia_state,0u,__ATOMIC_RELAXED);
 #ifdef PAULA_SAMPLE_HISTORY
     history_head=history_tail=history_failed=0;
     for (unsigned i=0;i<PAGE_COUNT;++i) replay_meta[i]=0;
@@ -259,6 +263,65 @@ void paula_mirror_enable(void)
     }
     __atomic_store_n(&enabled, 1u, __ATOMIC_RELEASE);
     paula_probe_flag(PP_FLAG_ARMED,1);
+}
+
+/* Caller holds event_lock. All events use the same replay timeline. */
+static void mirror_enqueue_locked(uint32_t address, uint32_t value, unsigned width)
+{
+    latest.ticks = mirror_ticks();
+
+    const uint32_t w = event_head;
+    const uint32_t r = __atomic_load_n(&event_tail, __ATOMIC_ACQUIRE);
+    if (w - r >= PAULA_MIRROR_EVENT_CAPACITY) {
+        __atomic_add_fetch(&dropped, 1u, __ATOMIC_RELAXED);
+        paula_probe_add(PP_DROPPED,1);
+        paula_probe_add(PP_CAPTURE_FULL_DROPS,1);
+    } else {
+        paula_mirror_event *e =
+            &events[w & (PAULA_MIRROR_EVENT_CAPACITY - 1u)];
+        e->ticks = mirror_ticks();
+        e->address = address;
+        e->value = (uint16_t)value;
+        e->width = (uint8_t)width;
+        e->reserved = 0;
+        __atomic_store_n(&event_head, w + 1u, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&captured, 1u, __ATOMIC_RELAXED);
+        paula_probe_add(PP_CAPTURED,1);
+        paula_probe_set(PP_LAST_ADDR,address);
+        paula_probe_set(PP_LAST_VALUE,(uint16_t)value | ((width & 255u)<<16));
+        paula_probe_set(PP_LAST_TICKS_LO,(uint32_t)e->ticks);
+        paula_probe_set(PP_LAST_TICKS_HI,(uint32_t)(e->ticks>>32));
+        paula_probe_set(PP_PENDING,w+1u-r);
+    }
+}
+
+static void mirror_cia_update(unsigned state)
+{
+    if (!__atomic_load_n(&enabled,__ATOMIC_RELAXED)) return;
+    const unsigned old=__atomic_load_n(&cia_state,__ATOMIC_RELAXED);
+    __atomic_store_n(&cia_state,state,__ATOMIC_RELEASE);
+    const unsigned on=paula_led_enabled(state);
+    if (on==paula_led_enabled(old)) return;
+    if (__atomic_exchange_n(&event_lock,1u,__ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&dropped,1u,__ATOMIC_RELAXED);
+        paula_probe_add(PP_DROPPED,1);
+        paula_probe_add(PP_CAPTURE_LOCK_DROPS,1);
+        return;
+    }
+#ifdef PAULA_DIAGNOSTICS
+    paula_diag_event(0,PAULA_LED_EVENT,on,1);
+#endif
+    mirror_enqueue_locked(PAULA_LED_EVENT,on,1);
+    __atomic_store_n(&event_lock,0u,__ATOMIC_RELEASE);
+}
+void paula_mirror_cia_seed(unsigned pra,unsigned ddra)
+{
+    mirror_cia_update(paula_led_state(pra,ddra));
+}
+void paula_mirror_cia_write(uint32_t address,unsigned value)
+{
+    if (address!=PAULA_CIA_PRA && address!=PAULA_CIA_DDRA) return;
+    mirror_cia_update(paula_led_write(__atomic_load_n(&cia_state,__ATOMIC_RELAXED),address,value));
 }
 
 void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
@@ -301,31 +364,7 @@ void paula_mirror_capture(uint32_t address, uint32_t value, unsigned width)
     if ((address&0xffeu)==0x9cu && (word&0x8080u)==0x0080u)
         history_snapshot();
 #endif
-    latest.ticks = mirror_ticks();
-
-    const uint32_t w = event_head;
-    const uint32_t r = __atomic_load_n(&event_tail, __ATOMIC_ACQUIRE);
-    if (w - r >= PAULA_MIRROR_EVENT_CAPACITY) {
-        __atomic_add_fetch(&dropped, 1u, __ATOMIC_RELAXED);
-        paula_probe_add(PP_DROPPED,1);
-        paula_probe_add(PP_CAPTURE_FULL_DROPS,1);
-    } else {
-        paula_mirror_event *e =
-            &events[w & (PAULA_MIRROR_EVENT_CAPACITY - 1u)];
-        e->ticks = mirror_ticks();
-        e->address = address;
-        e->value = (uint16_t)value;
-        e->width = (uint8_t)width;
-        e->reserved = 0;
-        __atomic_store_n(&event_head, w + 1u, __ATOMIC_RELEASE);
-        __atomic_add_fetch(&captured, 1u, __ATOMIC_RELAXED);
-        paula_probe_add(PP_CAPTURED,1);
-        paula_probe_set(PP_LAST_ADDR,address);
-        paula_probe_set(PP_LAST_VALUE,(uint16_t)value | ((width & 255u)<<16));
-        paula_probe_set(PP_LAST_TICKS_LO,(uint32_t)e->ticks);
-        paula_probe_set(PP_LAST_TICKS_HI,(uint32_t)(e->ticks>>32));
-        paula_probe_set(PP_PENDING,w+1u-r);
-    }
+    mirror_enqueue_locked(address,value,width);
     __atomic_store_n(&event_lock, 0u, __ATOMIC_RELEASE);
 }
 
@@ -377,6 +416,7 @@ int paula_mirror_snapshot_take(paula_mirror_snapshot *snapshot)
     const uint32_t h = __atomic_load_n(&event_head, __ATOMIC_ACQUIRE);
     const uint32_t t = __atomic_load_n(&event_tail, __ATOMIC_RELAXED);
     *snapshot = latest;
+    snapshot->led_on=paula_led_enabled(__atomic_load_n(&cia_state,__ATOMIC_ACQUIRE));
     snapshot->skipped = h - t;
     snapshot->dropped = __atomic_load_n(&dropped, __ATOMIC_RELAXED);
 

@@ -5,6 +5,8 @@
 #include "paula_live.h"
 #include "paula_probe.h"
 #include "paula_mirror.h"
+#include "paula_led_filter.h"
+#include <cmath>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -153,6 +155,60 @@ int main() {
             assert(paula_probe_bus_write(runtime|127u,4,PAULA_PROBE_BASE+4*PM_REQUEST));
             assert(paula_probe_get(PM_REQUEST)==runtime);
         }
+    }
+    // Filter-only changes do not alter DMA read order or virtual IRQ count.
+    for (unsigned mode=0;mode<5;mode++) {
+        constexpr unsigned n=4096;
+        float base_l[n],base_r[n],l[n],r[n];
+        std::vector<uint32_t> baseline_reads;
+        unsigned baseline_irqs=0;
+        for (unsigned policy=PAULA_LED_AUTO;policy<=PAULA_LED_ON;policy++) {
+            assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
+            paula_live_init(); paula_live_filter_configure(policy); configure(paula_live_write);
+            reads.clear();
+            paula_live_render(l,r,1024);
+            assert(paula_live_filter_event(PAULA_LED_EVENT,1,1));
+            assert(paula_probe_get(PP_FILTER_HARDWARE)==1);
+            assert(paula_probe_get(PP_FILTER_ACTIVE)==(policy!=PAULA_LED_OFF));
+            paula_live_render(l+1024,r+1024,1024);
+            assert(paula_live_filter_event(PAULA_LED_EVENT,0,1));
+            assert(paula_probe_get(PP_FILTER_ACTIVE)==(policy==PAULA_LED_ON));
+            paula_live_render(l+2048,r+2048,2048);
+            // policy AUTO uses exact same sequence of DMA reads as overrides.
+            if (policy==PAULA_LED_AUTO) {
+                baseline_reads=reads; baseline_irqs=paula_probe_get(PP_VIRTUAL_IRQS);
+                std::memcpy(base_l,l,sizeof l); std::memcpy(base_r,r,sizeof r);
+            } else {
+                assert(reads==baseline_reads && paula_probe_get(PP_VIRTUAL_IRQS)==baseline_irqs);
+                if (policy==PAULA_LED_OFF) {
+                    assert(!std::memcmp(base_l,l,1024*sizeof(float)));
+                    assert(!std::memcmp(base_r,r,1024*sizeof(float)));
+                    assert(std::memcmp(base_l+1040,l+1040,1008*sizeof(float))!=0);
+                    assert(!std::memcmp(base_l+2064,l+2064,(n-2064)*sizeof(float)));
+                    assert(!std::memcmp(base_r+2064,r+2064,(n-2064)*sizeof(float)));
+                } else {
+                    assert(std::memcmp(base_l,l,1024*sizeof(float))!=0);
+                    assert(!std::memcmp(base_l+1040,l+1040,1008*sizeof(float)));
+                    assert(!std::memcmp(base_r+1040,r+1040,1008*sizeof(float)));
+                }
+            }
+        }
+    }
+    // Steady-state spectral response of the actual 48kHz filter, independent
+    // right channel. 48k frames allow integer-frequency test tones.
+    for (unsigned freq: {100u,1000u,3090u,6000u,10000u,16000u}) {
+        PaulaLedFilter f; f.configure(PAULA_LED_ON);
+        double in=0,out=0;
+        for (unsigned i=0;i<96000;i++) {
+            float l=std::sin(2.0*3.141592653589793*freq*i/48000.0),r=0;
+            const float x=l; f.process(l,r); assert(r==0);
+            if (i>=48000) { in+=x*x; out+=l*l; }
+        }
+        const double db=10*std::log10(out/in);
+        const double w=std::tan(3.141592653589793*freq/48000.0)/std::tan(3.141592653589793*3090.532904/48000.0);
+        const double expected=-10*std::log10((1-w*w)*(1-w*w)+w*w/(0.6602252918*0.6602252918));
+        assert(std::abs(db-expected)<0.01);
+        if (PM_DEFAULT==paula_mixer_pack(100,100,0,0)) printf("LED filter %u Hz: %.3f dB\n",freq,db);
     }
     assert(!paula_probe_init_mixer("invalid",8,42,101));
     assert(paula_probe_get(PM_DEFAULTS)==((PM_DEFAULT & ~0x3fffu)|42u|(100u<<7)));

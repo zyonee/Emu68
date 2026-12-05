@@ -49,6 +49,7 @@ avoid_warnings=2
 # core=1 or 3; latency=0..50 ms; hdmi_port=auto,0,1.
 # reconstruction=default,nearest,linear,cubic,sinc,blep.
 # volume=0..100 (linear amplitude), stereo=0..100 (mono to hard pan).
+# filter=auto,on,off (A1200 LED filter; auto follows CIA-A).
 # dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 
 # Force HDMI signal even if nothing is connected

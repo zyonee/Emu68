@@ -110,6 +110,7 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | CMake reconstruction default |
 | `volume` | 0–100 percent (linear amplitude) | 100 |
 | `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
+| `filter` | `auto`, `on`, `off` (A1200 switchable LED filter) | auto |
 
 A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
 `PAULA_HDMI` cannot start live HDMI audio from this overlay. Use the updated
@@ -143,6 +144,14 @@ starts with 70% linear amplitude and 60% stereo separation. 0% volume is
 mute; 0% stereo mixes both outputs to mono using (L+R)/2; 100% stereo is
 original Paula LRRL panning. Out-of-range or malformed values fall back
 independently to 100. Existing overlays without the fields still work.
+
+The `filter=auto` default follows CIA-A PA1 (active low when configured as
+output). The captured state changes are replayed with the audio timestamps;
+`filter=on` and `filter=off` override only HDMI, not the physical LED or CIA.
+The model is the A1200 Rev.2 switchable Sallen-Key section (natural frequency
+3090.53 Hz, Q 0.6602), at 48 kHz with a 16-frame transition. This is not a
+complete analog circuit simulation: fixed output/coupling components and
+other board revisions are not yet modeled. Invalid values use auto.
 
 Generate AmigaOS commands with `python3 scripts/paula/build_mixer_tools.py OUT`.
 Copy `PaulaVolume` and `PaulaStereo` to C: and set executable protection if
