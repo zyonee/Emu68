@@ -1625,7 +1625,21 @@ void boot(void *dtree)
 #endif
 
 #ifdef PAULA_CAPTURE
-    paula_probe_init();
+#ifdef PAULA_HDMI
+    /* Resolve the startup mixer before publishing the worker's go flag.
+     * Missing or invalid properties retain the CMake build default. */
+    of_property_t *paula_mode = dt_find_property(dt_find_node("/emu68/paula"),
+                                                  "reconstruction");
+    if (paula_mode) {
+        if (!paula_probe_init(paula_mode->op_value ? paula_mode->op_value : "",
+                              paula_mode->op_length))
+            kprintf("[PAULA] Invalid reconstruction setting; using build default\n");
+    } else paula_probe_init(NULL,0);
+    kprintf("[PAULA] Startup reconstruction: %s\n",
+            paula_mixer_reconstruction_name(paula_probe_get(PM_DEFAULTS)));
+#else
+    paula_probe_init(NULL,0);
+#endif
 #ifdef PAULA_HDMI
     const unsigned paula_state = __atomic_load_n(&paula_worker_state, __ATOMIC_ACQUIRE);
     /* Do not arm the capture ring when no audio worker can drain it. */

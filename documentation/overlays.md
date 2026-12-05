@@ -89,6 +89,33 @@ Main overlay controlling behavior of Emu68 with following parameters:
 | ``BW``                | When enabled, some chipset accesses will be held as long as blitter is active   |
 | ``DBF``               | When enabled, empty DBF loop will be explicitly slowed down                     |
 
+### paula.dtbo
+
+Startup waveform reconstruction for builds with `PAULA_HDMI=ON`. Load this
+separate overlay in `config.txt` (do not replace your existing `emu68` overlay).
+For example:
+
+```
+dtoverlay=paula,reconstruction=blep
+```
+
+| `reconstruction` | Description |
+| --- | --- |
+| `default` | Retain the CMake build default |
+| `nearest` | Original sample-and-hold reconstruction |
+| `linear` | Two-point linear interpolation |
+| `cubic` | Four-point cubic interpolation |
+| `sinc` | Windowed-sinc reconstruction |
+| `blep` | Band-limited step reconstruction |
+
+Names are lowercase. An omitted or unrecognized value retains the build default
+(nearest unless one of the `PAULA_DEFAULT_*` options was enabled). An explicit
+`nearest` overrides even a non-nearest build default. The overlay selects the
+startup mode only: the existing PaulaMixer v5 commands may still change it during
+playback. Runtime changes do not modify `config.txt`. The overlay does not enable
+Paula HDMI or override audio-core conflict handling. Reboot the Pi to reload
+`config.txt`.
+
 ### diagnostic.dtbo
 This overlay controls several diagnostic features of Emu68 with following parameters:
 

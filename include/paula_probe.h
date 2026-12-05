@@ -142,7 +142,11 @@ void paula_diag_pcm(int32_t left, int32_t right);
 #endif
 
 /* Internal firmware APIs: atomic 32-bit scalar metrics, no bus I/O. */
-void paula_probe_init(void);
+/* Initialize before releasing the audio worker. The mode is a bounded DT
+ * string including its terminating NUL. NULL/0 means no overlay. Invalid
+ * values fall back to PM_DEFAULT and return zero. */
+int paula_probe_init(const char *mode, uint32_t length);
+const char *paula_mixer_reconstruction_name(uint32_t word);
 void paula_probe_set(unsigned index, uint32_t value);
 void paula_probe_add(unsigned index, uint32_t value);
 uint32_t paula_probe_get(unsigned index);

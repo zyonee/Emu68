@@ -165,6 +165,7 @@ set(OVERLAY_FILES
     src/overlays/slowram.dts
     src/overlays/swap_df0.dts
     src/overlays/logger.dts
+    src/overlays/paula.dts
     src/overlays/cma.dts
 )
 
