@@ -430,6 +430,10 @@ static void paula_configure_boot(void)
     unsigned errors=paula_boot_resolve(&paula_boot,
         paula_dt_property(node,"enabled"),paula_dt_property(node,"core"),
         paula_dt_property(node,"latency"),paula_dt_property(node,"hdmi-port"));
+    errors |= paula_boot_resolve_mixer(&paula_boot,
+        paula_dt_property(node,"volume"),paula_dt_property(node,"stereo"));
+    if (errors & PAULA_BOOT_BAD_VOLUME) kprintf("[PAULA] Invalid volume; using 100%%\n");
+    if (errors & PAULA_BOOT_BAD_STEREO) kprintf("[PAULA] Invalid stereo; using 100%%\n");
     if (errors & PAULA_BOOT_BAD_ENABLE) kprintf("[PAULA] Invalid enabled property; disabled\n");
     if (errors & PAULA_BOOT_BAD_CORE) kprintf("[PAULA] Invalid core; disabled (only CPU1/CPU3 supported)\n");
     if (errors & PAULA_BOOT_BAD_LATENCY) kprintf("[PAULA] Invalid latency; using build default\n");
@@ -1655,12 +1659,13 @@ void boot(void *dtree)
     of_property_t *paula_mode = dt_find_property(dt_find_node("/emu68/paula"),
                                                   "reconstruction");
     if (paula_mode) {
-        if (!paula_probe_init(paula_mode->op_value ? paula_mode->op_value : "",
-                              paula_mode->op_length))
+        if (!paula_probe_init_mixer(paula_mode->op_value ? paula_mode->op_value : "",
+                              paula_mode->op_length,paula_boot.volume,paula_boot.stereo))
             kprintf("[PAULA] Invalid reconstruction setting; using build default\n");
-    } else paula_probe_init(NULL,0);
-    if (paula_boot.enabled) kprintf("[PAULA] Startup reconstruction: %s\n",
-            paula_mixer_reconstruction_name(paula_probe_get(PM_DEFAULTS)));
+    } else paula_probe_init_mixer(NULL,0,paula_boot.volume,paula_boot.stereo);
+    if (paula_boot.enabled) kprintf("[PAULA] Startup reconstruction: %s volume=%d%% stereo=%d%%\n",
+            paula_mixer_reconstruction_name(paula_probe_get(PM_DEFAULTS)),
+            paula_boot.volume,paula_boot.stereo);
 #else
     paula_probe_init(NULL,0);
 #endif

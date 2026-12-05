@@ -108,6 +108,8 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | `latency` | 0–50 milliseconds | CMake `PAULA_REPLAY_LATENCY_MS` (normally 50) |
 | `hdmi_port` | `auto`, `0`, `1` | auto |
 | `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | CMake reconstruction default |
+| `volume` | 0–100 percent (linear amplitude) | 100 |
+| `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
 
 A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
 `PAULA_HDMI` cannot start live HDMI audio from this overlay. Use the updated
@@ -135,6 +137,23 @@ Names are lowercase. An omitted or unrecognized reconstruction value retains
 the build default (normally nearest). The overlay selects startup settings;
 PaulaMixer v5 commands may still change the reconstruction mode during
 playback. Runtime commands do not change `config.txt` or the worker core.
+
+For example, `dtoverlay=paula,enabled=on,reconstruction=blep,volume=70,stereo=60`
+starts with 70% linear amplitude and 60% stereo separation. 0% volume is
+mute; 0% stereo mixes both outputs to mono using (L+R)/2; 100% stereo is
+original Paula LRRL panning. Out-of-range or malformed values fall back
+independently to 100. Existing overlays without the fields still work.
+
+Generate AmigaOS commands with `python3 scripts/paula/build_mixer_tools.py OUT`.
+Copy `PaulaVolume` and `PaulaStereo` to C: and set executable protection if
+needed. `PaulaVolume 70` and `PaulaStereo 60` change only the requested field
+on the existing PaulaMixer v5 interface. The commands accept one decimal
+integer 0–100, return 0 on accepted request or 20 on invalid arguments or
+mixer ABI/readback failure, and print nothing. They are intended only for
+Emu68 with the Paula probe enabled. Existing reconstruction commands are
+unchanged. Runtime adjustments use the existing short ramps and survive an
+Amiga reset while the same Emu68 instance runs; they do not persist across
+an Emu68 reboot. No change is made to physical Paula audio.
 
 With live HDMI disabled or its selected core occupied, the capture ring, cache
 service and audio worker remain inactive. Compiled buffers remain reserved.

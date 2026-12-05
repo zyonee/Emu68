@@ -162,8 +162,9 @@ public:
     // ping-pong; 0.0 = mono. anything between cross-blends the LRRL voices
     // toward centre, turning the harsh hard-pan into a natural "cd" image on
     // headphones. default 0.85.
-    void setStereoSeparation(float s) noexcept {
+    void setStereoSeparation(float s, bool immediate = false) noexcept {
         stereoSep_ = s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s);
+        if (immediate) stereoCurrent_ = stereoSep_;
     }
     float stereoSeparation() const noexcept { return stereoSep_; }
 

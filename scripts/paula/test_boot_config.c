@@ -56,6 +56,21 @@ int main(void) {
     assert(paula_boot_resolve(&c,on,absent,cell(51,lb),str("2"))==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
     assert(c.enabled && c.latency_ms==PAULA_REPLAY_LATENCY_MS && c.port_auto);
     assert(paula_boot_resolve(&c,on,absent,(paula_boot_property){0,4,1},(paula_boot_property){"auto",4,1})==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
+    /* Independent percentages, including zero and all valid pairs. */
+    uint8_t vb[4],sb[4];
+    assert(!paula_boot_resolve_mixer(&c,absent,absent));
+    assert(c.volume==100 && c.stereo==100);
+    for (unsigned v=0;v<=100;v++) for (unsigned st=0;st<=100;st++) {
+        assert(!paula_boot_resolve_mixer(&c,cell(v,vb),cell(st,sb)));
+        assert(c.volume==v && c.stereo==st);
+    }
+    assert(paula_boot_resolve_mixer(&c,cell(101,vb),cell(50,sb))==PAULA_BOOT_BAD_VOLUME);
+    assert(c.volume==100 && c.stereo==50);
+    assert(paula_boot_resolve_mixer(&c,cell(0,vb),cell(UINT32_MAX,sb))==PAULA_BOOT_BAD_STEREO);
+    assert(c.volume==0 && c.stereo==100);
+    assert(paula_boot_resolve_mixer(&c,(paula_boot_property){vb,3,1},(paula_boot_property){0,4,1})==
+           (PAULA_BOOT_BAD_VOLUME|PAULA_BOOT_BAD_STEREO));
+    assert(c.volume==100 && c.stereo==100);
     /* Capture-only paths must remain inert until boot arms the mirror.
      * Even a guest diagnostic start command must not arm a disabled trace. */
     assert(paula_probe_init(0,0));

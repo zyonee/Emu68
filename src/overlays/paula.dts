@@ -12,6 +12,8 @@
                     latency = <0xffffffff>;
                     hdmi-port = "auto";
                     reconstruction = "default";
+                    volume = <100>;
+                    stereo = <100>;
                 };
             };
         };
@@ -23,5 +25,7 @@
         latency = <&paula>,"latency:0";
         hdmi_port = <&paula>,"hdmi-port";
         reconstruction = <&paula>,"reconstruction";
+        volume = <&paula>,"volume:0";
+        stereo = <&paula>,"stereo:0";
     };
 };

@@ -196,9 +196,12 @@ extern "C" void paula_live_init(void)
     core->setReloadCallback(block_reload);
     block_reset();
 #endif
-    core->setStereoSeparation(1.0f);
-    core->setInterpolation(mixer_interp(paula_probe_get(PM_DEFAULTS)));
-    master_gain = master_target = 1.0f;
+    const uint32_t defaults=paula_probe_get(PM_DEFAULTS);
+    /* Apply startup levels before rendering the first frame; runtime changes
+     * retain the existing output-only 2 ms ramps. */
+    core->setStereoSeparation((float)((defaults>>7)&127u)*0.01f,true);
+    core->setInterpolation(mixer_interp(defaults));
+    master_gain = master_target = (float)(defaults&127u)*0.01f;
     last_mixer = 0u;
     waiting_for_cache=0u;
     output_gate=1.0f;
