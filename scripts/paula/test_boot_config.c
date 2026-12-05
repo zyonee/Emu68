@@ -32,9 +32,9 @@ int main(void) {
     uint8_t cb[4],lb[4];
     const paula_boot_property def=cell(UINT32_MAX,cb);
     assert(!paula_boot_resolve(&c,absent,absent,absent,absent));
-    assert(!c.enabled && c.core==PAULA_AUDIO_CORE && c.latency_ms==PAULA_REPLAY_LATENCY_MS && c.port==PAULA_HDMI_PORT && c.port_auto);
+    assert(!c.enabled && c.core==PAULA_BOOT_DEFAULT_CORE && c.latency_ms==PAULA_BOOT_DEFAULT_LATENCY_MS && c.port==PAULA_HDMI_PORT && c.port_auto);
     assert(!paula_boot_resolve(&c,on,def,cell(UINT32_MAX,lb),str("auto")));
-    assert(c.enabled && c.core==PAULA_AUDIO_CORE && c.latency_ms==PAULA_REPLAY_LATENCY_MS);
+    assert(c.enabled && c.core==PAULA_BOOT_DEFAULT_CORE && c.latency_ms==PAULA_BOOT_DEFAULT_LATENCY_MS);
     unsigned cases=0;
     for (unsigned enable=0;enable<2;enable++)
     for (unsigned core=1;core<=3;core+=2)
@@ -63,7 +63,7 @@ int main(void) {
     assert(paula_boot_resolve(&c,str("on"),absent,absent,absent)==PAULA_BOOT_BAD_ENABLE && !c.enabled);
     assert(paula_boot_resolve(&c,on,(paula_boot_property){cb,3,1},absent,absent)==PAULA_BOOT_BAD_CORE && !c.enabled);
     assert(paula_boot_resolve(&c,on,absent,cell(51,lb),str("2"))==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
-    assert(c.enabled && c.latency_ms==PAULA_REPLAY_LATENCY_MS && c.port_auto);
+    assert(c.enabled && c.latency_ms==PAULA_BOOT_DEFAULT_LATENCY_MS && c.port_auto);
     assert(paula_boot_resolve(&c,on,absent,(paula_boot_property){0,4,1},(paula_boot_property){"auto",4,1})==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
     /* Independent percentages, including zero and all valid pairs. */
     uint8_t vb[4],sb[4];
@@ -178,6 +178,6 @@ int main(void) {
     assert(allocations==2);
     puts("Heap allocation failure, poisoned baseline, delayed writes across pages, refill generation and full history FIFO passed");
     printf("CIA capture, lane decoding, direction/latch, reset, timestamps and overflow recovery passed\n");
-    printf("%u core-state checks; ports, parser fallbacks, mirror and diagnostic gates passed (defaults %u/%u/%u)\n",cases,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT);
+    printf("%u core-state checks; ports, parser fallbacks, mirror and diagnostic gates passed (defaults %u/%u/%u)\n",cases,PAULA_BOOT_DEFAULT_CORE,PAULA_BOOT_DEFAULT_LATENCY_MS,PAULA_HDMI_PORT);
     return 0;
 }

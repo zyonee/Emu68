@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include <cstring>
+#include <new>
 using namespace amiga;
 static std::vector<uint32_t> reads;
 static std::vector<uint16_t> irqs;
@@ -51,6 +53,22 @@ static Result run(int mode, bool ahi14) {
     r.reads=reads; r.irqs=irqs; r.reloads=reloads; return r;
 }
 int main() {
+    // The constructor must not depend on zeroed storage or a caller-provided
+    // IRQ callback. The live integration installs both callbacks explicitly.
+    alignas(Paula) unsigned char storage[sizeof(Paula)];
+    std::memset(storage,0xa5,sizeof storage);
+    Paula *p=new (storage) Paula;
+    p->writeRegister16(kReg_AUDxLEN(0),1);
+    p->writeRegister16(kReg_AUDxPER(0),160);
+    p->writeRegister16(kReg_AUDxVOL(0),64);
+    p->writeRegister16(kReg_DMACON,0x8201);
+    float l[128],r[128];
+    p->render(l,r,128,48000);
+    for(int i=0;i<128;++i) assert(l[i]==0 && r[i]==0);
+    p->setReadByteCallback(sample);
+    p->render(l,r,128,48000);
+    p->~Paula();
+    puts("Optional callbacks initialized even in non-zero storage");
     for(bool ahi14:{false,true}) {
         auto a=run(0,ahi14),b=run(1,ahi14),c=run(2,ahi14),s=run(3,ahi14),e=run(4,ahi14),d=run(5,ahi14);
         assert(a.reads==b.reads && a.reads==c.reads && a.reads==s.reads && a.reads==e.reads && a.reads==d.reads);

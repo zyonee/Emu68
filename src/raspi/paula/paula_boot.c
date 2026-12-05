@@ -27,7 +27,7 @@ unsigned paula_boot_resolve(paula_boot_config *out, paula_boot_property enabled,
 {
     unsigned errors=0;
     uint32_t v;
-    *out=(paula_boot_config){0,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT,1,100,100,PAULA_LED_AUTO};
+    *out=(paula_boot_config){0,PAULA_BOOT_DEFAULT_CORE,PAULA_BOOT_DEFAULT_LATENCY_MS,PAULA_HDMI_PORT,1,100,100,PAULA_LED_AUTO};
     /* Raspberry Pi boolean override adds/removes a zero-length property. */
     if (enabled.present) {
         if (enabled.length==0) out->enabled=1;

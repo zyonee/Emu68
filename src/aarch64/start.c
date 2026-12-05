@@ -438,7 +438,7 @@ static void paula_configure_boot(void)
     if (errors & PAULA_BOOT_BAD_STEREO) kprintf("[PAULA] Invalid stereo; using 100%%\n");
     if (errors & PAULA_BOOT_BAD_ENABLE) kprintf("[PAULA] Invalid enabled property; disabled\n");
     if (errors & PAULA_BOOT_BAD_CORE) kprintf("[PAULA] Invalid core; disabled (only CPU1/CPU3 supported)\n");
-    if (errors & PAULA_BOOT_BAD_LATENCY) kprintf("[PAULA] Invalid latency; using build default\n");
+    if (errors & PAULA_BOOT_BAD_LATENCY) kprintf("[PAULA] Invalid latency; using 50 ms\n");
     if (errors & PAULA_BOOT_BAD_PORT) kprintf("[PAULA] Invalid HDMI port; using auto\n");
     kprintf("[PAULA] Boot: enabled=%d core=%d latency=%d ms port=%s\n",
             paula_boot.enabled,paula_boot.core,paula_boot.latency_ms,
@@ -1658,13 +1658,13 @@ void boot(void *dtree)
 #ifdef PAULA_CAPTURE
 #ifdef PAULA_HDMI
     /* Resolve the startup mixer before publishing the worker's go flag.
-     * Missing or invalid properties retain the CMake build default. */
+     * Missing or invalid reconstruction properties select nearest. */
     of_property_t *paula_mode = dt_find_property(dt_find_node("/emu68/paula"),
                                                   "reconstruction");
     if (paula_mode) {
         if (!paula_probe_init_mixer(paula_mode->op_value ? paula_mode->op_value : "",
                               paula_mode->op_length,paula_boot.volume,paula_boot.stereo))
-            kprintf("[PAULA] Invalid reconstruction setting; using build default\n");
+            kprintf("[PAULA] Invalid reconstruction setting; using nearest\n");
     } else paula_probe_init_mixer(NULL,0,paula_boot.volume,paula_boot.stereo);
     if (paula_boot.enabled) kprintf("[PAULA] Startup reconstruction: %s volume=%d%% stereo=%d%%\n",
             paula_mixer_reconstruction_name(paula_probe_get(PM_DEFAULTS)),

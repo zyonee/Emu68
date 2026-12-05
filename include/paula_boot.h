@@ -3,6 +3,9 @@
 #define EMU68_PAULA_BOOT_H
 #include <stdint.h>
 
+#define PAULA_BOOT_DEFAULT_CORE 1u
+#define PAULA_BOOT_DEFAULT_LATENCY_MS 50u
+
 /* Boot-only configuration, published before secondary cores are released.
  * No runtime writers. The HDMI worker reads the same resolved values. */
 typedef struct {

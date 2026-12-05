@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run from the source root, passing the Git ref of the unmodified Stage 5G.
+# Run from the source root, passing the Git ref of the unmodified comparison baseline.
 set -eu
 ref=${1:-HEAD}
 work=$(mktemp -d)

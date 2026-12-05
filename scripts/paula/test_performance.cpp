@@ -46,12 +46,15 @@ static Result changes(int m) {
     r.reads=reads; r.irqs=irqs; r.reloads=reloads; return r;
 }
 static uint8_t bench_sample(uint32_t a) { return uint8_t((a*59u)^0x93u); }
+static void bench_irq(uint16_t) {}
 static void bench(int mode, bool active) {
     constexpr unsigned frames=480000;
     double times[3];
     volatile float sink=0;
     for(auto& elapsed:times) {
         Paula p; p.setReadByteCallback(bench_sample);
+        // Also initialize this callback when benchmarking older baselines.
+        p.setInterruptCallback(bench_irq);
         p.setInterpolation(static_cast<Paula::Interp>(mode));
         if(active) {
             for(int ch=0;ch<4;++ch) {
