@@ -1,0 +1,79 @@
+/* Host test of the actual boot configuration parser and mirror/probe gates. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "paula_boot.h"
+#include "paula_probe.h"
+#include "paula_mirror.h"
+#include "paula_capture.h"
+
+static const paula_boot_property absent={0}, on={0,0,1};
+static unsigned reads;
+uint8_t paula_mirror_host_read(uint32_t address) { ++reads; return (uint8_t)address; }
+uint64_t paula_mirror_host_ticks(void) { return 100; }
+static paula_boot_property str(const char *s) {
+    return (paula_boot_property){s,(uint32_t)strlen(s)+1,1};
+}
+static paula_boot_property cell(uint32_t n,uint8_t b[4]) {
+    b[0]=n>>24; b[1]=n>>16; b[2]=n>>8; b[3]=n;
+    return (paula_boot_property){b,4,1};
+}
+int main(void) {
+    paula_boot_config c;
+    uint8_t cb[4],lb[4];
+    const paula_boot_property def=cell(UINT32_MAX,cb);
+    assert(!paula_boot_resolve(&c,absent,absent,absent,absent));
+    assert(!c.enabled && c.core==PAULA_AUDIO_CORE && c.latency_ms==PAULA_REPLAY_LATENCY_MS && c.port==PAULA_HDMI_PORT && c.port_auto);
+    assert(!paula_boot_resolve(&c,on,def,cell(UINT32_MAX,lb),str("auto")));
+    assert(c.enabled && c.core==PAULA_AUDIO_CORE && c.latency_ms==PAULA_REPLAY_LATENCY_MS);
+    unsigned cases=0;
+    for (unsigned enable=0;enable<2;enable++)
+    for (unsigned core=1;core<=3;core+=2)
+    for (unsigned latency=0;latency<=50;latency++)
+    for (unsigned port=0;port<3;port++) {
+        assert(!paula_boot_resolve(&c,enable?on:absent,cell(core,cb),cell(latency,lb),str(port==2?"auto":port?"1":"0")));
+        assert(c.enabled==enable && c.core==core && c.latency_ms==latency && c.port_auto==(port==2));
+        for (int serial=0;serial<2;serial++)
+        for (int ppc=0;ppc<2;ppc++)
+        for (unsigned cpu=0;cpu<4;cpu++) {
+            unsigned expected=(!enable || cpu!=core)?PAULA_CORE_UNAVAILABLE:
+                cpu==1 && serial?PAULA_CORE_SERIAL:cpu==3 && ppc?PAULA_CORE_PPC:PAULA_CORE_READY;
+            assert(paula_boot_core_state(&c,cpu,serial,ppc)==expected);
+            ++cases;
+        }
+        for (int a=0;a<2;a++) for (int b=0;b<2;b++) {
+            unsigned expected=port==2?PAULA_HDMI_PORT:port;
+            if (port==2 && !(expected?b:a) && (expected?a:b)) expected^=1;
+            assert(paula_boot_port(&c,a,b)==expected);
+        }
+    }
+    for (unsigned n=0;n<6;n++) if(n!=1 && n!=3) {
+        assert(paula_boot_resolve(&c,on,cell(n,cb),absent,absent)==PAULA_BOOT_BAD_CORE && !c.enabled);
+        for (unsigned cpu=0;cpu<4;cpu++) assert(paula_boot_core_state(&c,cpu,0,0)==PAULA_CORE_UNAVAILABLE);
+    }
+    assert(paula_boot_resolve(&c,str("on"),absent,absent,absent)==PAULA_BOOT_BAD_ENABLE && !c.enabled);
+    assert(paula_boot_resolve(&c,on,(paula_boot_property){cb,3,1},absent,absent)==PAULA_BOOT_BAD_CORE && !c.enabled);
+    assert(paula_boot_resolve(&c,on,absent,cell(51,lb),str("2"))==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
+    assert(c.enabled && c.latency_ms==PAULA_REPLAY_LATENCY_MS && c.port_auto);
+    assert(paula_boot_resolve(&c,on,absent,(paula_boot_property){0,4,1},(paula_boot_property){"auto",4,1})==(PAULA_BOOT_BAD_LATENCY|PAULA_BOOT_BAD_PORT));
+    /* Capture-only paths must remain inert until boot arms the mirror.
+     * Even a guest diagnostic start command must not arm a disabled trace. */
+    assert(paula_probe_init(0,0));
+    assert(paula_probe_bus_write(1,4,PAULA_PROBE_BASE+PD_CONTROL*4));
+    assert(!paula_diag_active());
+    paula_capture_access(0xdff0a0,0,0,2);
+    paula_capture_access(0x1000,0x1234,0,2);
+    paula_mirror_service();
+    assert(!paula_mirror_captured() && !paula_mirror_pending() && !paula_mirror_service_pending() && !reads);
+    assert(!(paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED));
+    paula_mirror_enable();
+    assert(paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED);
+    assert(paula_probe_bus_write(1,4,PAULA_PROBE_BASE+PD_CONTROL*4));
+    assert(paula_diag_active());
+    paula_capture_access(0xdff0a0,0,0,2);
+    assert(paula_mirror_captured()==1 && paula_mirror_pending()==1);
+    assert(paula_probe_bus_write(0,4,PAULA_PROBE_BASE+PD_CONTROL*4));
+    assert(!paula_diag_active());
+    printf("%u core-state checks; ports, parser fallbacks, mirror and diagnostic gates passed (defaults %u/%u/%u)\n",cases,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT);
+    return 0;
+}

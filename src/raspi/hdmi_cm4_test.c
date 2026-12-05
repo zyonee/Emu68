@@ -82,6 +82,7 @@ static uint32_t subframe(int32_t sample, unsigned frame)
     return v | (frame == 0 ? 15u : 0u);
 }
 #ifdef PAULA_HDMI
+#include "paula_boot.h"
 #include "paula/paula_live.h"
 #include "paula/paula_mirror.h"
 #include "paula/paula_replay.h"
@@ -245,7 +246,7 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     /* Register history is delayed, but Chip RAM cache writes are live.
      * Keep the delay shorter than typical streaming audio buffers.
      * 50 ms remains available for an otherwise identical A/B build. */
-    const uint64_t latency=frequency*PAULA_REPLAY_LATENCY_MS/1000u;
+    const uint64_t latency=frequency*paula_boot.latency_ms/1000u;
     const uint64_t max_lag=frequency/4u;      /* 250 ms */
     paula_replay_clock clock;
     paula_replay_start(&clock,last_report,(uint32_t)frequency,latency);
@@ -387,7 +388,18 @@ static void run_test(int live)
     uintptr_t base = peripheral_base();
     if (!base) { diag("[HDMI-TEST] BCM2711 mapping unavailable\n"); return; }
     unsigned port = PAULA_HDMI_PORT;
-    if (live && !(rd32le(base+0xf00700+port*0x5000+0xbc)&(1u<<16))) port ^= 1u;
+#ifdef PAULA_HDMI
+    if (live) {
+        if (!paula_boot.enabled) return;
+        if (paula_boot.port_auto) {
+            port=paula_boot_port(&paula_boot,
+                !!(rd32le(base+0xf00700+0xbc)&(1u<<16)),
+                !!(rd32le(base+0xf00700+0x5000+0xbc)&(1u<<16)));
+        } else port=paula_boot.port;
+    }
+#else
+    (void)live;
+#endif
     uintptr_t hdmi = base + 0xf00700 + port * 0x5000;
     uintptr_t ram = base + 0xf01b00 + port * 0x5000 + 0x90;
     uintptr_t mai = base + 0xf20010 + port * 0x20;

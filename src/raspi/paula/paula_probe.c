@@ -199,7 +199,11 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         /* Bounded wait: do not reset a stream still being published. */
         unsigned spins=100000;
         while ((__atomic_load_n(&busy[0],__ATOMIC_SEQ_CST) || __atomic_load_n(&busy[1],__ATOMIC_SEQ_CST)) && --spins) {}
-        if (value==1 && spins) {
+        if (value==1 && spins
+#ifdef PAULA_HDMI
+            && (paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED)
+#endif
+        ) {
 #ifdef PAULA_PCM_CAPTURE
             __atomic_store_n(&pcm_count,0,__ATOMIC_RELAXED);
 #endif
