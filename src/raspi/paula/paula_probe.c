@@ -60,12 +60,47 @@ void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
 
 #endif
 
-void paula_probe_init(void)
+/* Keep the configuration vocabulary in one place. Exact matching also
+ * rejects non-NUL-terminated properties and DT string lists. */
+static const char *const reconstruction_names[] = {
+    "nearest", "linear", "cubic", "sinc", "blep", "default"
+};
+
+static int mode_matches(const char *value, uint32_t length, const char *name)
 {
+    if (!value) return 0;
+    uint32_t i=0;
+    while (i<length && name[i] && value[i]==name[i]) ++i;
+    return i<length && i+1u==length && name[i]==0 && value[i]==0;
+}
+
+const char *paula_mixer_reconstruction_name(uint32_t word)
+{
+    switch (word & PM_INTERP_MASK) {
+        case PM_LINEAR: return reconstruction_names[1];
+        case PM_CUBIC: return reconstruction_names[2];
+        case PM_SINC: return reconstruction_names[3];
+        case PM_BLEP: return reconstruction_names[4];
+        default: return reconstruction_names[0];
+    }
+}
+
+int paula_probe_init(const char *mode, uint32_t length)
+{
+    uint32_t startup=PM_DEFAULT;
+    int valid=(!mode && !length); /* overlay absent */
+    for (unsigned i=0;i<6u;++i) {
+        if (!mode_matches(mode,length,reconstruction_names[i])) continue;
+        if (i<5u) startup=(PM_DEFAULT & ~PM_INTERP_MASK) |
+                         (paula_mixer_pack(0,0,i,0) & PM_INTERP_MASK);
+        valid=1;
+        break;
+    }
     for (unsigned i=0;i<PAULA_PROBE_WORDS;++i)
         __atomic_store_n(&metrics[i],0u,__ATOMIC_RELAXED);
-    __atomic_store_n(&metrics[PM_REQUEST],PM_DEFAULT,__ATOMIC_RELEASE);
-    __atomic_store_n(&metrics[PM_APPLIED],0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&metrics[PM_DEFAULTS],startup,__ATOMIC_RELEASE);
+    __atomic_store_n(&metrics[PM_REQUEST],startup,__ATOMIC_RELEASE);
+    return valid;
 }
 
 void paula_probe_set(unsigned index, uint32_t value)
@@ -113,13 +148,12 @@ uint32_t paula_probe_get(unsigned index)
 #endif
     if (index==PM_MAGIC) return PAULA_MIXER_MAGIC;
     if (index==PM_VERSION) return PAULA_MIXER_VERSION;
-    if (index==PM_DEFAULTS) return PM_DEFAULT;
     if (index==PP_MAGIC) return PAULA_PROBE_MAGIC;
     if (index==PP_VERSION) return PAULA_PROBE_VERSION;
     if (index==PP_WORDS) return PAULA_PROBE_WORDS;
     if (index>=PAULA_PROBE_WORDS) return 0;
     return __atomic_load_n(&metrics[index],
-        (index==PM_REQUEST || index==PM_APPLIED) ?
+        (index==PM_REQUEST || index==PM_APPLIED || index==PM_DEFAULTS) ?
         __ATOMIC_ACQUIRE : __ATOMIC_RELAXED);
 }
 

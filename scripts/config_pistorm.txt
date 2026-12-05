@@ -45,6 +45,10 @@ avoid_warnings=2
 # 
 # dtoverlay=unicam,boot,smooth,type=c790
 
+# Optional Paula HDMI startup reconstruction (requires PAULA_HDMI build).
+# Choices: default, nearest, linear, cubic, sinc, blep.
+# dtoverlay=paula,reconstruction=blep
+
 # Force HDMI signal even if nothing is connected
 hdmi_force_hotplug=1
 
