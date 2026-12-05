@@ -63,6 +63,8 @@ void block_observe(uint32_t r, uint16_t value, uint16_t before) {
     const unsigned old=dma_mask(before), now=dma_mask(core->rawDmaCon());
     if (old!=now && old!=0) block_reset();
     if (!now && r==0x096u) { block_reset(); return; }
+    /* Attached channels are not AHI-style independent DMA carriers. */
+    if (now && (core->readRegister16(amiga::kReg_ADKCONR)&0xffu)) { block_reject(); return; }
     if (r>=0xa0u && r<=0xd8u && !(r&1u)) {
         unsigned ch=(r-0xa0u)>>4, reg=(r&15u)>>1;
         if (reg<5) block_seen[ch]|=1u<<reg;

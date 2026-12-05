@@ -54,9 +54,9 @@ int main(){
       p.writeRegister16(kReg_AUDxDAT(0),48); assert(p.channelState(1).volume==16);
       frames(p,10,l,r);assert(p.channelState(1).volume==16);
       frames(p,12,l,r);assert(p.channelState(1).volume==48); }
-    // Channel 3 silences itself without wraparound. Period-only and combined
-    // flags silence source, but must not incorrectly treat words as volume.
-    for(unsigned flags:{8u,128u,136u,16u,17u}){
+    // Channel 3 silences itself without wraparound. Period-only flags do
+    // not treat words as volume (combined attachment tested separately).
+    for(unsigned flags:{8u,128u,136u,16u}){
       Paula p(48000);setup(p,0);int ch=flags&24u?((flags&8u)?3:0):3;
       p.writeRegister16(kReg_ADKCON,0x8000|flags);p.writeRegister16(kReg_AUDxDAT(ch),0x4020);
       frames(p,4096,l,r);assert(l==0&&r==0);assert(p.channelState(0).volume==64 && p.channelState(1).volume==64); }
