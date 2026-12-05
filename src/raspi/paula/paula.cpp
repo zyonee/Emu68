@@ -159,7 +159,7 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
                 c.phase = 0.0;
                 c.prev2Out = c.prevOut;
                 c.prevOut = c.curOut;
-                startManualWord_(c, value);
+                startManualWord_(c, ch, value);
                 c.sincHead = (c.sincHead - 1u) & 31u;
                 c.sincHistory[c.sincHead] = c.curOut;
             }
@@ -205,7 +205,21 @@ uint16_t Paula::readRegister16(uint32_t addr) const noexcept {
 // Direct audio: Hardware Reference Manual, chapter 5 (non-DMA audio and
 // audio state machine). Approximate the holding latch and byte periods on
 // our existing sample timeline; physical Paula supplies real interrupts.
-void Paula::startManualWord_(Channel& c, uint16_t word) noexcept {
+// Hardware Reference Manual ch. 5: attachment routes a complete word to
+// the next channel's volume latch. Never route channel 3 back to channel 0.
+// Period/combined attachment needs its own timing state machine (Stage 7C).
+void Paula::attachVolumeWord_(int chIdx, uint16_t word) noexcept {
+    if (chIdx >= kPaulaChannels - 1) return;
+    if (!(adkCon_ & (1u << chIdx)) || (adkCon_ & (0x10u << chIdx))) return;
+    auto& target = channels_[chIdx + 1];
+    target.volume = word & 0x7fu;
+    // Modulation is intentional amplitude variation, not a mixer adjustment.
+    // Do not low-pass its envelope through the legacy CPU-volume gain glide.
+    target.gainSmoothed = volumeToGain(target.volume);
+}
+
+void Paula::startManualWord_(Channel& c, int chIdx, uint16_t word) noexcept {
+    attachVolumeWord_(chIdx, word);
     c.curOut = int8_t(word >> 8);
     c.nextOut = int8_t(word);
     c.manualRemaining = 2;
@@ -222,7 +236,7 @@ void Paula::advanceManualSample_(Channel& c, int chIdx) noexcept {
         c.manualRemaining = 0;
         if (c.manualPending) {
             c.manualPending = false;
-            startManualWord_(c, c.manualWord);
+            startManualWord_(c, chIdx, c.manualWord);
         } else c.nextOut = c.curOut;
         const uint16_t intBit = uint16_t(0x80u << chIdx);
         intReq_ |= intBit;
@@ -288,6 +302,9 @@ void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
         c.nextOut = int8_t(c.curSampleL);
         c.onLowByte = false;
     } else {
+        // The prefetched word now enters the high-byte playback interval.
+        // Apply attachment exactly once per word, without changing DMA reads.
+        attachVolumeWord_(chIdx, uint16_t((uint16_t(c.curSampleL) << 8) | c.curSampleH));
         c.curOut = c.nextOut;
         c.nextOut = int8_t(c.curSampleH);
         c.onLowByte = true;
@@ -428,7 +445,8 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
 
     // a muted channel ran its full dma + gain state above; only its mix
     // contribution is dropped, so unmuting is glitch-free.
-    if (!channelMuted_[chIdx]) {
+    // Attached voices still advance their DMA, IRQ and reconstruction state.
+    if (!channelMuted_[chIdx] && !(adkCon_ & (0x11u << chIdx))) {
         mixOut += interp * c.gainSmoothed;
     }
 }

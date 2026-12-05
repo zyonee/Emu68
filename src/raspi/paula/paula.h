@@ -28,7 +28,8 @@
 //   * per-channel mute (for stems / soloing) -- the channel keeps running,
 //     only its mix contribution drops
 //   * CPU-fed AUDxDAT words when channel DMA is disabled (frame-timed)
-// left out on purpose: audio modulation (adkcon amod), blitter-fed samples,
+//   * ADKCON volume-only attachment (word-timed, no period attachment yet)
+// left out on purpose: period/combined modulation, blitter-fed samples,
 // cycle-exact DMA/interrupt arbitration and analog circuitry (external mixer).
 //
 // resampling from paula's native rate to your output rate is selectable:
@@ -233,7 +234,8 @@ private:
                          double samplesPerOutFrame,
                          float& mixOut) noexcept;
     void advanceOneSourceSample_(Channel& c, int chIdx) noexcept;
-    void startManualWord_(Channel& c, uint16_t word) noexcept;
+    void startManualWord_(Channel& c, int chIdx, uint16_t word) noexcept;
+    void attachVolumeWord_(int chIdx, uint16_t word) noexcept;
     void advanceManualSample_(Channel& c, int chIdx) noexcept;
     static void blepReset_(Channel& c) noexcept;
     static void blepTransition_(Channel& c, double age) noexcept;
