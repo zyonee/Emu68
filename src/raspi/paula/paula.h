@@ -35,6 +35,7 @@
 //     octave = the bright, authentic amiga character.
 //   * linear -- one-tap interpolation. softer, less aliasing.
 //   * cubic -- four-point Catmull-Rom, delayed by one source sample.
+//   * sinc -- 32-tap Blackman-windowed sinc, delayed by 16 source samples.
 // stereo is the hard amiga ch0+3/1+2 split by default, blendable toward
 // centre with setStereoSeparation() for a natural image on headphones.
 //
@@ -152,7 +153,7 @@ public:
 
     // resampling mode (see the file header). nearest is the default for the
     // authentic bright amiga sound; linear is softer with less aliasing.
-    enum class Interp { Nearest, Linear, Cubic };
+    enum class Interp { Nearest, Linear, Cubic, Sinc };
     void setInterpolation(Interp mode) noexcept { interp_ = mode; }
     Interp interpolation() const noexcept { return interp_; }
 
@@ -211,6 +212,8 @@ private:
         int8_t   curOut   = 0;
         int8_t   nextOut  = 0;
         int8_t   prevOut = 0, prev2Out = 0; // emitted source-sample history
+        int8_t sincHistory[32]{}; // newest at sincHead, updated in every mode
+        unsigned sincHead = 0;
         float    gainSmoothed = 0.0f; // anti-click: ~2 ms glide toward target gain
     };
 

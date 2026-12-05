@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit three reloc-free AmigaOS 68000 HUNK commands for PaulaMixer v3.
+"""Emit four reloc-free AmigaOS 68000 HUNK commands for PaulaMixer v4.
 Run on the host. Output directory defaults to the current directory.
 Only D0/A0 and condition codes are clobbered. Return 0 if request accepted,
 20 if mixer signature/version or readback does not match. No DOS calls.
@@ -27,10 +27,10 @@ def build(mode):
     w(0x0c80); l(0x504d4958)       # CMPI.L #PMIX,D0
     bne_fail()
     w(0x2028, 388)                 # MOVE.L 388(A0),D0 ; PM_VERSION
-    w(0x0c80); l(3)                # CMPI.L #3,D0
+    w(0x0c80); l(4)                # CMPI.L #4,D0
     bne_fail()
     w(0x2028, 392)                 # MOVE.L 392(A0),D0 ; PM_REQUEST
-    w(0x0280); l(0xfff7bfff)       # ANDI.L #~(linear|cubic),D0
+    w(0x0280); l(0xffe7bfff)       # ANDI.L #~(linear|cubic|sinc),D0
     if mode:
         w(0x0080); l(mode)         # ORI.L #selected mode,D0
     w(0x2140, 392)                 # MOVE.L D0,392(A0)
@@ -52,5 +52,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     for name, mode in [('PaulaNearest', 0), ('PaulaLinear', 0x4000),
-                       ('PaulaCubic', 0x80000)]:
+                       ('PaulaCubic', 0x80000), ('PaulaSinc', 0x100000)]:
         (args.output/name).write_bytes(build(mode))

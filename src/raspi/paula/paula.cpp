@@ -2,6 +2,7 @@
 // see paula.h for the design notes.
 
 #include "paula.h"
+#include "paula_sinc_table.h"
 #ifdef PAULA_SAMPLE_AUDIT
 #include "paula_probe.h"
 #endif
@@ -76,6 +77,8 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
                     c.onLowByte = true;
                     c.curSampleL = c.curSampleH = 0;
                     c.curOut = c.nextOut = c.prevOut = c.prev2Out = 0;
+                    for (auto& sample : c.sincHistory) sample = 0;
+                    c.sincHead = 0;
                     c.phase = 0.0;
                     c.dmaWantsRestart = false;
                 }
@@ -265,6 +268,10 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         c.prev2Out = c.prevOut;
         c.prevOut = c.curOut;
         advanceOneSourceSample_(c, chIdx);
+        if (!c.dmaWantsRestart && read_) {
+            c.sincHead = (c.sincHead - 1u) & 31u;
+            c.sincHistory[c.sincHead] = c.curOut;
+        }
     }
 
     // resample. nearest = zero-order hold (bright, the amiga default); linear =
@@ -288,6 +295,18 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         // Do not clamp individual voices: cubic is a linear reconstruction
         // operator, important for paired 14-bit AHI channels. The existing
         // final PCM conversion still clips out-of-range stereo output.
+    } else if (interp_ == Interp::Sinc && read_ && !c.dmaWantsRestart) {
+        // Coefficients reconstruct at current source index - 16 + phase.
+        // Select a conservative cutoff bank for downsampling. No new reads.
+        unsigned bank = 0;
+        while (bank + 1 < sinc::kBanks && step * sinc::kCutoffs[bank] > 1.0)
+            ++bank;
+        const unsigned row = unsigned(c.phase * sinc::kPhases + 0.5);
+        const float* weights = sinc::kCoefficients[bank][row];
+        float sum = 0.0f;
+        for (unsigned j = 0; j < sinc::kTaps; ++j)
+            sum += weights[j] * float(c.sincHistory[(c.sincHead + j) & 31u]);
+        interp = sum * (1.0f / 128.0f);
     } else {
         interp = sampleToFloat(c.curOut);
     }
