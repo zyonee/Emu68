@@ -3,6 +3,7 @@
 
 #include "paula.h"
 #include "paula_sinc_table.h"
+#include "paula_blep_table.h"
 #ifdef PAULA_SAMPLE_AUDIT
 #include "paula_probe.h"
 #endif
@@ -252,6 +253,47 @@ void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
     }
 }
 
+// Initialize from the presently held DAC level when switching in. No need to
+// run the correction filter in other modes. A short warm-up is unavoidable.
+void Paula::blepReset_(Channel& c) noexcept {
+    c.blepHead = 0;
+    c.blepLast = c.curOut;
+    for (auto& v : c.blepCorrection) v = 0.0f;
+    for (auto& v : c.blepDelay) v = c.curOut;
+}
+
+void Paula::setInterpolation(Interp mode) noexcept {
+    if (mode == interp_) return;
+    if (mode == Interp::Blep)
+        for (auto& c : channels_) blepReset_(c);
+    interp_ = mode;
+}
+
+// Superpose finite-duration step corrections at their fractional output-frame
+// times. The underlying 16-frame delayed ZOH avoids accumulating DC error.
+void Paula::blepTransition_(Channel& c, double age) noexcept {
+    const int delta = int(c.curOut) - int(c.blepLast);
+    if (!delta) return;
+    c.blepLast = c.curOut;
+    if (age < 0.0) age = 0.0;
+    if (age > 1.0) age = 1.0;
+    const unsigned row = unsigned(age * blep::kPhases + 0.5);
+    const float* correction = blep::kCorrection[row];
+    const float scale = float(delta) * (1.0f / 128.0f);
+    for (unsigned k = 0; k < blep::kTaps; ++k)
+        c.blepCorrection[(c.blepHead + k) & 31u] += scale * correction[k];
+}
+
+float Paula::blepOutput_(Channel& c) noexcept {
+    const unsigned head = c.blepHead;
+    c.blepDelay[head] = c.curOut;
+    const float out = sampleToFloat(c.blepDelay[(head - blep::kDelay) & 31u])
+                    + c.blepCorrection[head];
+    c.blepCorrection[head] = 0.0f;
+    c.blepHead = (head + 1u) & 31u;
+    return out;
+}
+
 void Paula::serviceChannel_(Channel& c, int chIdx,
                             double samplesPerOutFrame,
                             float& mixOut) noexcept {
@@ -262,12 +304,21 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     // 1/outSr, so step = src_hz / outSr.
     const double step = srcSrHz * samplesPerOutFrame;
 
+    const bool useBlep = interp_ == Interp::Blep;
+    // Register replay may have reset curOut between output frames. Account for
+    // that step at the beginning of the interval (register timing is quantized
+    // to the existing replay frame). Do not clear the pending filter tail.
+    if (useBlep) blepTransition_(c, 1.0);
     c.phase += step;
     while (c.phase >= 1.0) {
         c.phase -= 1.0;
         c.prev2Out = c.prevOut;
         c.prevOut = c.curOut;
         advanceOneSourceSample_(c, chIdx);
+        // Remaining fractional source phase / step is the age in output frames.
+        // This also handles multiple transitions in one output frame.
+        if (useBlep && c.curOut != c.blepLast)
+            blepTransition_(c, c.phase / step);
         if (!c.dmaWantsRestart && read_) {
             c.sincHead = (c.sincHead - 1u) & 31u;
             c.sincHistory[c.sincHead] = c.curOut;
@@ -277,7 +328,9 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     // resample. nearest = zero-order hold (bright, the amiga default); linear =
     // one-tap interp between the current and next source sample (softer).
     float interp;
-    if (interp_ == Interp::Linear) {
+    if (useBlep) {
+        interp = blepOutput_(c);
+    } else if (interp_ == Interp::Linear) {
         const float a = sampleToFloat(c.curOut);
         const float b = sampleToFloat(c.nextOut);
         interp = a + float(c.phase) * (b - a);
