@@ -23,7 +23,7 @@ static void setup(Paula& p, int ch, int mode, bool callback = true) {
     p.setInterpolation(static_cast<Paula::Interp>(mode));
     p.writeRegister16(kReg_AUDxPER(ch),10);
     p.writeRegister16(kReg_AUDxVOL(ch),64);
-    // Settle volume smoothing with no audio. Exact 0.1 sample/frame.
+    // Prime the renderer with no audio. Exact 0.1 sample/frame.
     float l[4096],r[4096]; p.render(l,r,4096,48000);
 }
 static float tick(Paula& p,int ch) {

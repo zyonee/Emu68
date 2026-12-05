@@ -22,8 +22,8 @@
 //     reloads on its NEXT block-wrap WITHOUT disturbing the live playhead,
 //     so a one-shot intro plays once and the body loops after (the amiga
 //     audxlc+audxlen-rewrite-while-playing trick)
-//   * volume 0..64 -> linear gain, with a ~2 ms anti-click glide so note-ons
-//     and envelope steps don't zipper
+//   * volume 0..64 -> averaged linear gain, applied on the replay frame
+//     (no artificial channel gain glide or cycle-exact PWM counter)
 //   * dmacon master bit (dmaen) + per-channel audxen bits
 //   * per-channel mute (for stems / soloing) -- the channel keeps running,
 //     only its mix contribution drops
@@ -43,7 +43,7 @@
 // centre with setStereoSeparation() for a natural image on headphones.
 //
 // MIT. see LICENSE.
-// Bare-metal adaptation: raw callbacks, built-in arrays, fixed 48 kHz smoothing.
+// Bare-metal adaptation: raw callbacks, built-in arrays, output mixer ramps.
 // The original upstream files are preserved in the milestone archive.
 
 #pragma once
@@ -168,7 +168,7 @@ public:
     float stereoSeparation() const noexcept { return stereoSep_; }
 
     // per-channel mute (stems / solo). default all-audible = a strict no-op.
-    // a muted channel keeps its full dma + gain state running; only its
+    // a muted channel keeps its full dma + reconstruction state running; only its
     // contribution to the mix is dropped, so unmuting is glitch-free.
     void setChannelMuted(int ch, bool muted) noexcept {
         if (ch >= 0 && ch < kPaulaChannels) channelMuted_[ch] = muted;
@@ -228,7 +228,6 @@ private:
         int8_t blepDelay[32]{};
         unsigned blepHead = 0;
         int8_t blepLast = 0;
-        float    gainSmoothed = 0.0f; // anti-click: ~2 ms glide toward target gain
     };
 
     void serviceChannel_(Channel& c, int chIdx,
@@ -250,7 +249,6 @@ private:
     double      secondsPerOutFrame_ = 0.0;
     Interp      interp_ = Interp::Nearest;  // bright amiga sound by default
     float       stereoSep_ = 0.85f;         // see setStereoSeparation()
-    float       gainSmoothCoeff_ = 0.02f;   // anti-click 1-pole, set per render()
     ReadByteFn  read_ = nullptr;
     InterruptFn onInterrupt_ = nullptr;
 #ifdef PAULA_DMA_BLOCK_QUEUE

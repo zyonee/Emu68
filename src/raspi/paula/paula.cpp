@@ -13,9 +13,8 @@ namespace amiga {
 
 namespace {
 
-// paula's 6-bit volume (0..64) -> linear gain. the real dac is quasi-linear;
-// we take it exactly linear. >64 is clamped (some replayers write past it and
-// lean on hardware clipping).
+// AUDxVOL bits 0..5 select 0..63; bit 6 forces maximum (64).
+// Model the averaged PWM gain, not the physical volume counter waveform.
 inline float volumeToGain(uint16_t vol) noexcept {
     const uint16_t v = (vol < 64u ? vol : 64u);
     return float(v) / 64.0f;
@@ -214,9 +213,6 @@ void Paula::attachVolumeWord_(int chIdx, uint16_t word) noexcept {
     if (!(adkCon_ & (1u << chIdx))) return;
     auto& target = channels_[chIdx + 1];
     target.volume = word & 0x7fu;
-    // Modulation is intentional amplitude variation, not a mixer adjustment.
-    // Do not low-pass its envelope through the legacy CPU-volume gain glide.
-    target.gainSmoothed = volumeToGain(target.volume);
 }
 
 void Paula::attachPeriodWord_(int chIdx, uint16_t word) noexcept {
@@ -500,17 +496,12 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         interp = sampleToFloat(c.curOut);
     }
 
-    // anti-click: glide the channel gain toward its target over ~2 ms instead
-    // of stepping. paula volume writes are otherwise instantaneous, so every
-    // note-on / envelope step / setvolume produced a zipper click.
-    const float targetGain = volumeToGain(c.volume);
-    c.gainSmoothed += (targetGain - c.gainSmoothed) * gainSmoothCoeff_;
-
-    // a muted channel ran its full dma + gain state above; only its mix
-    // contribution is dropped, so unmuting is glitch-free.
+    // AUDxVOL and volume attachment share the same latch semantics. Apply
+    // its averaged gain at the current replay frame, without an artificial
+    // envelope glide. User stereo/master controls remain separate.
     // Attached voices still advance their DMA, IRQ and reconstruction state.
     if (!channelMuted_[chIdx] && !(adkCon_ & (0x11u << chIdx))) {
-        mixOut += interp * c.gainSmoothed;
+        mixOut += interp * volumeToGain(c.volume);
     }
 }
 
@@ -525,9 +516,6 @@ void Paula::render(float* outL, float* outR, int frames, double outSr) noexcept 
         for (auto& c : channels_) c.cachedPeriod = 0;
     }
     const double secondsPerOutFrame = secondsPerOutFrame_;
-    // anti-click 1-pole coefficient for a ~2 ms gain glide at this rate.
-    /* Fixed 48 kHz POC: original 2 ms exponential gain coefficient. */
-    gainSmoothCoeff_ = 0.0103626011f;
 
     // stereo-separation cross-blend: a hard-panned LRRL voice bleeds (1-sep)/2
     // into the opposite side. sep=1.0 -> exact hard-pan; sep<1 -> natural image.

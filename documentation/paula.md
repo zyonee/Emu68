@@ -85,7 +85,7 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 
 Hardware testing to date has primarily used an A1200 with PiStorm32-Lite and a 2 GiB CM4. Native MOD playback, selected demos, AHI streaming, mixer controls and software-controlled LED filtering have been tested by the fork maintainer. This is not a cycle-exact replacement for Paula, and other hardware configurations and software still need compatibility testing.
 
-CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Modulated gain changes are immediate; ordinary CPU volume writes retain the existing glide. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Both ordinary AUDxVOL writes and volume attachment apply the averaged gain immediately on the modeled replay frame (bits 0–5 select 0–63; bit 6 forces 64). The former per-channel anti-click glide has been removed. This is not a cycle-exact model of the hardware PWM volume counter; sub-frame writes are not individually timed. Reconstruction operates on the sample waveform before gain is applied, so gain transitions are not individually band-limited by BLEP and are not delayed by the sample reconstruction latency. User-controlled master volume and stereo ramps remain independent. Intentional guest volume steps can now produce audible transients. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
 
 ## Direct audio hardware smoke test
 
@@ -170,3 +170,33 @@ done
 ```
 
 For the last command, pass the Git ref of the unmodified baseline (before applying the patch, if already committed). The host checks do not replace the target build and hardware tests. The earlier stage patches are development history, not separate options that users must enable.
+
+## Hardware volume behaviour (Stage 7D)
+
+The [AUDxVOL register description](https://amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0017.html)
+uses bits 0–5 for volume 0–63 and bit 6 to force maximum volume. The
+renderer now applies this averaged gain directly on each output frame,
+for both CPU writes and attachment. The physical counter/PWM switching
+waveform and exact latch-update time are not reproduced. The previous
+artificial channel glide is removed; the user-facing mixer ramps remain.
+
+Run `sh scripts/paula/test_hardware_volume.sh` for host verification of all
+128 latch values, all channels and reconstruction modes, both sample
+polarities, instant steps and mute, modulation override, paired 64:1 gain,
+and unchanged DMA read/IRQ/reload streams. When comparing against Stage 7C,
+use `sh scripts/paula/test_performance.sh HEAD --timing-only` (before the
+7D commit): the PCM is expected to differ because the gain envelope changed.
+
+For an audible hardware smoke test, build:
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/hardware_volume_test.c -o PaulaHardwareVolumeTest
+```
+
+Stop other audio programs, use low listening volume, nearest reconstruction
+and full stereo separation. The test allocates channels 0/1 and plays a
+right-channel DMA carrier with a sequence of CPU volume writes. Volume 64
+and 127 should match; 0x80 should be silent and 0x90 should match 16. The
+final rapid gating uses DOS ticks, so the audible test does not establish
+sub-frame timing or the physical PWM waveform. The program was not compiled
+with an AmigaOS compiler during patch generation.
