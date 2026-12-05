@@ -507,7 +507,8 @@ void secondary_boot(void)
     if (paula_selected) {
         while (!__atomic_load_n(&paula_worker_go, __ATOMIC_ACQUIRE))
             __asm__ volatile("wfe");
-        hdmi_cm4_live();
+        if (__atomic_load_n(&paula_worker_go, __ATOMIC_ACQUIRE)==1u)
+            hdmi_cm4_live();
     }
 #endif
     if (cpu_id == 3 && globals.ppc_enable) {
@@ -1672,36 +1673,47 @@ void boot(void *dtree)
     paula_probe_init(NULL,0);
 #endif
 #ifdef PAULA_HDMI
+    int paula_capture_ok = 0;
     const unsigned paula_state = __atomic_load_n(&paula_worker_state, __ATOMIC_ACQUIRE);
     /* Do not arm the capture ring when no audio worker can drain it. */
     if (paula_state == PAULA_CORE_READY)
 #endif
     {
-        paula_mirror_enable();
+        const int capture_ok = paula_mirror_enable(my_malloc);
 #ifdef PAULA_HDMI
-        /* CPU0, before guest execution and before releasing the audio worker.
-         * PRA/DDRA reads have no interrupt-acknowledge side effects. If PA1
-         * is an input its unobservable latch is assumed reset-low until a write. */
-        unsigned cia_ddra=ps_read_8(0xbfe201u);
-        unsigned cia_pra=ps_read_8(0xbfe001u);
-        paula_mirror_cia_seed((cia_ddra&2u)?cia_pra:0u,cia_ddra);
-        kprintf("[PAULA] LED filter: %s\n",paula_boot.filter==2 ? "on" : paula_boot.filter==1 ? "off" : "auto");
+        paula_capture_ok = capture_ok;
 #endif
-        kprintf("[PAULA] Capture diagnostics enabled\n");
+        if (!capture_ok) {
+            kprintf("[PAULA] Sample cache allocation failed; Paula disabled\n");
+        } else {
+#ifdef PAULA_HDMI
+            /* CPU0, before guest execution and before releasing the audio worker.
+             * PRA/DDRA reads have no interrupt-acknowledge side effects. If PA1
+             * is an input its unobservable latch is assumed reset-low until a write. */
+            unsigned cia_ddra=ps_read_8(0xbfe201u);
+            unsigned cia_pra=ps_read_8(0xbfe001u);
+            paula_mirror_cia_seed((cia_ddra&2u)?cia_pra:0u,cia_ddra);
+            kprintf("[PAULA] LED filter: %s\n",paula_boot.filter==2 ? "on" : paula_boot.filter==1 ? "off" : "auto");
+#endif
+            kprintf("[PAULA] Capture diagnostics enabled; heap %d KiB\n",
+                    paula_probe_get(PP_MIRROR_HEAP_BYTES)/1024u);
+        }
     }
 #endif
 #ifdef PAULA_HDMI_TEST
     extern void hdmi_cm4_test(void);
 
 #ifdef PAULA_HDMI
-    if (paula_state == PAULA_CORE_READY)
+    if (paula_state == PAULA_CORE_READY && paula_capture_ok)
 #endif
         hdmi_cm4_test();
 #endif
 #ifdef PAULA_HDMI
     if (paula_state == PAULA_CORE_READY) {
-        kprintf("[PAULA] Starting audio on CPU%d\n", paula_boot.core);
-        __atomic_store_n(&paula_worker_go, 1, __ATOMIC_RELEASE);
+        if (paula_capture_ok)
+            kprintf("[PAULA] Starting audio on CPU%d\n", paula_boot.core);
+        /* Wake the waiting secondary on failure too, but do not touch HDMI. */
+        __atomic_store_n(&paula_worker_go, paula_capture_ok ? 1u : 2u, __ATOMIC_RELEASE);
         __asm__ volatile("sev" ::: "memory");
     } else if (paula_state == PAULA_CORE_SERIAL) {
         kprintf("[PAULA] CPU1 reserved for asynchronous serial logging; Paula disabled\n");

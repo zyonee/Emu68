@@ -280,8 +280,12 @@ void Paula::blepTransition_(Channel& c, double age) noexcept {
     const unsigned row = unsigned(age * blep::kPhases + 0.5);
     const float* correction = blep::kCorrection[row];
     const float scale = float(delta) * (1.0f / 128.0f);
-    for (unsigned k = 0; k < blep::kTaps; ++k)
-        c.blepCorrection[(c.blepHead + k) & 31u] += scale * correction[k];
+    // Two contiguous spans instead of a masked ring index for every tap.
+    const unsigned first = blep::kTaps - c.blepHead;
+    for (unsigned k = 0; k < first; ++k)
+        c.blepCorrection[c.blepHead + k] += scale * correction[k];
+    for (unsigned k = first; k < blep::kTaps; ++k)
+        c.blepCorrection[k - first] += scale * correction[k];
 }
 
 float Paula::blepOutput_(Channel& c) noexcept {
@@ -297,12 +301,14 @@ float Paula::blepOutput_(Channel& c) noexcept {
 void Paula::serviceChannel_(Channel& c, int chIdx,
                             double samplesPerOutFrame,
                             float& mixOut) noexcept {
-    // paula period -> source rate in hz: src_hz = clock / period.
-    const double srcSrHz = clockHz_ / double((c.period ? c.period : 1u));
-
-    // source samples to advance per output frame. the caller hands us
-    // 1/outSr, so step = src_hz / outSr.
-    const double step = srcSrHz * samplesPerOutFrame;
+    // Preserve the original operation order (division followed by multiply).
+    // Period, input clock and output rate are constant for most frames.
+    if (c.cachedPeriod != c.period) {
+        const double srcSrHz = clockHz_ / double(c.period ? c.period : 1u);
+        c.cachedStep = srcSrHz * samplesPerOutFrame;
+        c.cachedPeriod = c.period;
+    }
+    const double step = c.cachedStep;
 
     const bool useBlep = interp_ == Interp::Blep;
     // Register replay may have reset curOut between output frames. Account for
@@ -310,7 +316,16 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     // to the existing replay frame). Do not clear the pending filter tail.
     if (useBlep) blepTransition_(c, 1.0);
     c.phase += step;
-    while (c.phase >= 1.0) {
+    // A stopped, fully drained voice has no sample or history changes left.
+    // Within this bounded range, subtracting integer ones is exact in
+    // binary64: the exponent can only decrease. Removing the integer part
+    // in one subtraction gives exactly the same residual phase. Retain the
+    // old loop for rates outside the representable uint32_t range.
+    if (c.dmaWantsRestart && !c.curOut && !c.nextOut && !c.prevOut && !c.prev2Out) {
+        if (c.phase >= 1.0 && c.phase < 4294967296.0)
+            c.phase -= double(uint32_t(c.phase));
+        else while (c.phase >= 1.0) c.phase -= 1.0;
+    } else while (c.phase >= 1.0) {
         c.phase -= 1.0;
         c.prev2Out = c.prevOut;
         c.prevOut = c.curOut;
@@ -381,7 +396,13 @@ void Paula::render(float* outL, float* outR, int frames, double outSr) noexcept 
     if (frames <= 0 || outSr <= 0.0) {
         return;
     }
-    const double secondsPerOutFrame = 1.0 / outSr;
+    if (cachedOutSr_ != outSr || cachedClockHz_ != clockHz_) {
+        cachedOutSr_ = outSr;
+        cachedClockHz_ = clockHz_;
+        secondsPerOutFrame_ = 1.0 / outSr;
+        for (auto& c : channels_) c.cachedPeriod = 0;
+    }
+    const double secondsPerOutFrame = secondsPerOutFrame_;
     // anti-click 1-pole coefficient for a ~2 ms gain glide at this rate.
     /* Fixed 48 kHz POC: original 2 ms exponential gain coefficient. */
     gainSmoothCoeff_ = 0.0103626011f;

@@ -82,4 +82,5 @@ int main() {
         assert(!paula_mixer_valid(PM_VALID | invalid));
     assert(paula_mixer_valid(PM_DEFAULT));
     puts("Mixer ABI checks passed");
+    return 0;
 }

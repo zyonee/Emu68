@@ -165,12 +165,36 @@ Amiga reset while the same Emu68 instance runs; they do not persist across
 an Emu68 reboot. No change is made to physical Paula audio.
 
 With live HDMI disabled or its selected core occupied, the capture ring, cache
-service and audio worker remain inactive. Compiled buffers remain reserved.
-An independent capture-only or boot-tone-only developer build retains its
-original behaviour. In a combined live-HDMI/boot-tone build, the tone is also
-skipped when live HDMI is disabled or its core is unavailable. The tone uses the
-compile-time HDMI port. Diagnostic features and correctness experiments remain
-compile-time options for now.
+service and audio worker remain inactive. The large sample and history arrays
+are allocated from the Emu68 kernel heap only when capture is armed (7.25 MiB
+with sample history, 2 MiB without). The same capacity remains available when
+active. Metadata, coefficient tables and compiled diagnostic storage remain
+reserved; this does not change the fixed kernel/guest memory partition.
+Allocation failure leaves capture and live HDMI disabled and does not migrate
+the worker to another core. An independent capture-only or boot-tone-only
+developer build retains its original behaviour except for allocation failure.
+In a combined live-HDMI/boot-tone build, the tone is also skipped when live
+HDMI is disabled, its core is unavailable or capture allocation fails. The tone
+uses the compile-time HDMI port. Diagnostic features and correctness experiments
+remain compile-time options for now.
+
+For performance testing, build with `-DPAULA_PROFILE=ON` (default OFF). Generate
+`PaulaPerf` with `python3 scripts/paula/build_performance_tool.py PaulaPerf` and
+copy it to C:. It reads the 128-word Paula probe bank without arming the trace.
+Wait for at least two reporting intervals after a mode change, then run e.g.
+`PaulaPerf > RAM:blep.txt`. Transfer the snapshots to the host and use
+`python3 scripts/paula/read_performance.py blep.txt nearest.txt`.
+The profile fields report the previous roughly one-second interval: total work
+in architectural timer ticks, peak per-frame work, frames, and frames over
+budget (words 123–126). Word 127 gives allocated mirror heap bytes even without
+profiling. Work includes mixer, recovery, register/sample history replay,
+rendering and PCM conversion, but excludes clock pacing and MAI FIFO waits,
+FIFO writes and reporting. It is not whole-core utilization or CPU0 bus cost.
+The profiling clock reads add overhead; disable profiling for a normal build.
+The snapshot can straddle a reporting boundary; take repeated samples for a
+stable result. The host regression/benchmark harness can be run with
+`sh scripts/paula/test_performance.sh <stage-5G-commit>`.
+
 
 ### diagnostic.dtbo
 This overlay controls several diagnostic features of Emu68 with following parameters:

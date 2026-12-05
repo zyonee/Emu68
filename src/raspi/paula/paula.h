@@ -204,6 +204,8 @@ private:
         uint32_t lenWordsLatched = 0;
         uint16_t period   = 1;        // never zero
         uint16_t volume   = 0;
+        uint16_t cachedPeriod = 0; // zero invalidates the cached source step
+        double cachedStep = 0.0;
         uint32_t curPtr   = 0;        // live byte ptr into the sample
         uint32_t curWordsLeft = 0;    // words left until reload
         uint8_t  curSampleL = 0;      // 2 bytes per word
@@ -233,6 +235,8 @@ private:
     static float blepOutput_(Channel& c) noexcept;
 
     double      clockHz_;
+    double      cachedClockHz_ = 0.0, cachedOutSr_ = 0.0;
+    double      secondsPerOutFrame_ = 0.0;
     Interp      interp_ = Interp::Nearest;  // bright amiga sound by default
     float       stereoSep_ = 0.85f;         // see setStereoSeparation()
     float       gainSmoothCoeff_ = 0.02f;   // anti-click 1-pole, set per render()

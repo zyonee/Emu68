@@ -135,6 +135,13 @@ enum {
 #define PP_FILTER_MODE 120u
 #define PP_FILTER_HARDWARE 121u
 #define PP_FILTER_ACTIVE 122u
+/* Stage 6A: previous reporting interval, in architectural counter ticks.
+ * Work excludes clock pacing and MAI FIFO waits. Zero when not compiled. */
+#define PP_PROFILE_WORK_TICKS 123u
+#define PP_PROFILE_MAX_TICKS 124u
+#define PP_PROFILE_FRAMES 125u
+#define PP_PROFILE_OVER_BUDGET 126u
+#define PP_MIRROR_HEAP_BYTES 127u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

@@ -55,7 +55,9 @@ extern uint8_t paula_mirror_host_read(uint32_t address);
 #define AUDIT_PHYSICAL_READ(a) ps_read_8_int(a)
 #endif
 #endif
-static uint8_t shadow[PAULA_MIRROR_CHIP_LIMIT];
+/* Large buffers live in one boot-time allocation; no allocation in either
+ * audio rendering or CPU0 dispatch. Small metadata stays in static BSS. */
+static uint8_t *shadow;
 /* 0 = missing, 1 = queued, 2 = loading, 3 = ready */
 /* Low two bits are state, upper bits are the invalidation generation.
  * A single atomic CAS prevents a stale DMA snapshot becoming ready. */
@@ -117,9 +119,8 @@ typedef struct {
     uint32_t address;
     uint8_t count, bytes[16];
 } history_write;
-static history_write history_queue[HISTORY_CAPACITY];
-static uint8_t history_base[PAULA_MIRROR_CHIP_LIMIT];
-static uint8_t replay_shadow[PAULA_MIRROR_CHIP_LIMIT];
+static history_write *history_queue;
+static uint8_t *history_base, *replay_shadow;
 static uint64_t replay_meta[PAGE_COUNT];
 static uint32_t history_head, history_tail, history_failed;
 #ifdef PAULA_EARLY_PREFETCH
@@ -239,9 +240,26 @@ static int is_audio_register(uint32_t address)
            (r >= 0x9au && r <= 0x9fu);
 }
 
-void paula_mirror_enable(void)
+int paula_mirror_enable(void *(*allocate)(size_t))
 {
-    /* Called once before 68k execution, after CPU1 initialization. */
+    /* Called once on CPU0 before 68k execution and worker release. The
+     * allocation is retained for this boot. Do not clear the large byte
+     * arrays: metadata prevents access until each page/record is written. */
+    size_t bytes = PAULA_MIRROR_CHIP_LIMIT;
+#ifdef PAULA_SAMPLE_HISTORY
+    bytes += 2u * PAULA_MIRROR_CHIP_LIMIT + sizeof(history_write)*HISTORY_CAPACITY;
+#endif
+    if (!shadow) {
+        uint8_t *storage = allocate ? allocate(bytes) : 0;
+        if (!storage) return 0;
+        shadow = storage;
+#ifdef PAULA_SAMPLE_HISTORY
+        history_base = storage + PAULA_MIRROR_CHIP_LIMIT;
+        replay_shadow = history_base + PAULA_MIRROR_CHIP_LIMIT;
+        history_queue = (history_write *)(replay_shadow + PAULA_MIRROR_CHIP_LIMIT);
+#endif
+    }
+    paula_probe_set(PP_MIRROR_HEAP_BYTES,(uint32_t)bytes);
     __atomic_store_n(&enabled, 0u, __ATOMIC_RELEASE);
     event_head = event_tail = event_lock = 0;
     __atomic_store_n(&cia_state,0u,__ATOMIC_RELAXED);
@@ -263,6 +281,7 @@ void paula_mirror_enable(void)
     }
     __atomic_store_n(&enabled, 1u, __ATOMIC_RELEASE);
     paula_probe_flag(PP_FLAG_ARMED,1);
+    return 1;
 }
 
 /* Caller holds event_lock. All events use the same replay timeline. */
@@ -502,6 +521,7 @@ static void early_prefetch(uint32_t reg,uint16_t before_dma)
 
 uint8_t paula_mirror_read_byte(uint32_t address)
 {
+    if (!shadow) return 0; /* unavailable until boot allocation */
     paula_probe_add(PP_SAMPLE_READS,1);
     if (address >= PAULA_MIRROR_CHIP_LIMIT) {
         ++invalid_addresses;
@@ -560,7 +580,7 @@ uint8_t paula_mirror_read_byte(uint32_t address)
 
 void paula_mirror_prefetch(uint32_t address, uint32_t length)
 {
-    if (address >= PAULA_MIRROR_CHIP_LIMIT || length == 0)
+    if (!shadow || address >= PAULA_MIRROR_CHIP_LIMIT || length == 0)
         return;
     if (length > PAULA_MIRROR_CHIP_LIMIT - address)
         length = PAULA_MIRROR_CHIP_LIMIT - address;
