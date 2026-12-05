@@ -146,6 +146,8 @@ void paula_diag_pcm(int32_t left, int32_t right);
  * string including its terminating NUL. NULL/0 means no overlay. Invalid
  * values fall back to PM_DEFAULT and return zero. */
 int paula_probe_init(const char *mode, uint32_t length);
+int paula_probe_init_mixer(const char *mode, uint32_t length,
+                           unsigned volume, unsigned stereo);
 const char *paula_mixer_reconstruction_name(uint32_t word);
 void paula_probe_set(unsigned index, uint32_t value);
 void paula_probe_add(unsigned index, uint32_t value);

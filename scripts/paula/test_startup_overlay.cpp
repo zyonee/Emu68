@@ -100,6 +100,62 @@ int main() {
         assert(paula_probe_get(PM_REQUEST)==runtime);
         assert(paula_probe_get(PM_DEFAULTS)==expected);
     }
+    // Actual PCM at boot and after runtime changes, not just bit fields.
+    for (unsigned mode=0;mode<5;mode++) {
+        const unsigned settings[][2]={{0,100},{100,0},{37,60},{100,100}};
+        for (auto &pair:settings) {
+            unsigned vol=pair[0], stereo=pair[1];
+            uint32_t expected=paula_mixer_pack(vol,stereo,mode,0);
+            assert(paula_probe_init_mixer(names[mode],std::strlen(names[mode])+1,vol,stereo));
+            assert(paula_probe_get(PM_DEFAULTS)==expected);
+            paula_live_init(); configure(paula_live_write);
+            constexpr unsigned frames=4096;
+            float l[frames],r[frames],rl[frames],rr[frames];
+            reads.clear(); paula_live_render(l,r,frames);
+            auto live_reads=reads;
+            unsigned live_irqs=paula_probe_get(PP_VIRTUAL_IRQS);
+            Paula ref; reference=&ref;
+            ref.setReadByteCallback(sample); ref.setInterruptCallback(ref_irq);
+            ref.setInterpolation(static_cast<Paula::Interp>(mode));
+            ref.setStereoSeparation(float(stereo)*0.01f,true);
+            configure(ref_write); reads.clear(); irq_count=0;
+            ref.render(rl,rr,frames,48000);
+            for (unsigned i=0;i<frames;i++) {
+                assert(l[i]==rl[i]*(float(vol)*0.01f));
+                assert(r[i]==rr[i]*(float(vol)*0.01f));
+                if (!stereo) assert(l[i]==r[i]);
+                if (!vol) assert(l[i]==0 && r[i]==0);
+            }
+            assert(reads==live_reads && irq_count==live_irqs);
+            // Runtime mono at full volume, then mute: verify actual PCM and DMA.
+            uint32_t mono=(expected & ~0x3fffu)|100u;
+            assert(paula_probe_bus_write(mono,4,PAULA_PROBE_BASE+4*PM_REQUEST));
+            reads.clear(); paula_live_render(l,r,frames);
+            live_reads=reads;
+            unsigned next_irqs=paula_probe_get(PP_VIRTUAL_IRQS);
+            reads.clear(); irq_count=0; ref.render(rl,rr,frames,48000);
+            assert(reads==live_reads && irq_count==next_irqs-live_irqs);
+            bool audible=false;
+            for(unsigned i=97;i<frames;i++) { assert(l[i]==r[i]); audible|=l[i]!=0; }
+            assert(audible);
+            assert(paula_probe_get(PM_APPLIED)==mono);
+            assert(paula_probe_get(PM_DEFAULTS)==expected);
+            live_irqs=next_irqs;
+            uint32_t runtime=expected & ~0x3fffu;
+            assert(paula_probe_bus_write(runtime,4,PAULA_PROBE_BASE+4*PM_REQUEST));
+            reads.clear(); paula_live_render(l,r,frames);
+            live_reads=reads; live_irqs=paula_probe_get(PP_VIRTUAL_IRQS)-live_irqs;
+            reads.clear(); irq_count=0; ref.render(rl,rr,frames,48000);
+            assert(reads==live_reads && irq_count==live_irqs);
+            for(unsigned i=97;i<frames;i++) assert(l[i]==0 && r[i]==0);
+            assert(paula_probe_get(PM_APPLIED)==runtime);
+            assert(paula_probe_get(PM_DEFAULTS)==expected);
+            assert(paula_probe_bus_write(runtime|127u,4,PAULA_PROBE_BASE+4*PM_REQUEST));
+            assert(paula_probe_get(PM_REQUEST)==runtime);
+        }
+    }
+    assert(!paula_probe_init_mixer("invalid",8,42,101));
+    assert(paula_probe_get(PM_DEFAULTS)==((PM_DEFAULT & ~0x3fffu)|42u|(100u<<7)));
     printf("Build default %s: all startup modes, malformed properties, PCM/read/IRQ equivalence and runtime overrides passed\n",
            paula_mixer_reconstruction_name(PM_DEFAULT));
 }

@@ -87,6 +87,12 @@ const char *paula_mixer_reconstruction_name(uint32_t word)
 
 int paula_probe_init(const char *mode, uint32_t length)
 {
+    return paula_probe_init_mixer(mode,length,100,100);
+}
+
+int paula_probe_init_mixer(const char *mode, uint32_t length,
+                           unsigned volume, unsigned stereo)
+{
     uint32_t startup=PM_DEFAULT;
     int valid=(!mode && !length); /* overlay absent */
     for (unsigned i=0;i<6u;++i) {
@@ -96,6 +102,10 @@ int paula_probe_init(const char *mode, uint32_t length)
         valid=1;
         break;
     }
+    /* Independent fallback for malformed percentages. Keep the resolved
+     * reconstruction selection and all other bits unchanged. */
+    startup=(startup & ~0x3fffu) | (volume<=100 ? volume : 100u) |
+            ((stereo<=100 ? stereo : 100u)<<7);
     for (unsigned i=0;i<PAULA_PROBE_WORDS;++i)
         __atomic_store_n(&metrics[i],0u,__ATOMIC_RELAXED);
     __atomic_store_n(&metrics[PM_DEFAULTS],startup,__ATOMIC_RELEASE);
