@@ -148,9 +148,6 @@ public:
     // 0 = the full 64k words). a tracker that toggles dma per row doesn't need
     // this; sustained/looped synth voices do.
     void setLoop(int ch, uint32_t loc, uint16_t lenWords) noexcept;
-#ifdef PAULA_DMA_SYNC
-    void syncBlock(int ch, uint32_t loc, uint32_t words) noexcept;
-#endif
 
     // resampling mode (see the file header). nearest is the default for the
     // authentic bright amiga sound; linear is softer with less aliasing.
@@ -240,8 +237,8 @@ private:
     Interp      interp_ = Interp::Nearest;  // bright amiga sound by default
     float       stereoSep_ = 0.85f;         // see setStereoSeparation()
     float       gainSmoothCoeff_ = 0.02f;   // anti-click 1-pole, set per render()
-    ReadByteFn  read_;
-    InterruptFn onInterrupt_;
+    ReadByteFn  read_ = nullptr;
+    InterruptFn onInterrupt_ = nullptr;
 #ifdef PAULA_DMA_BLOCK_QUEUE
     ReloadFn onReload_ = nullptr;
 #endif

@@ -30,7 +30,9 @@ enum {
     PP_REPLAY_LAG_US, PP_REPLAY_SILENT_FRAMES, PP_SNAPSHOT_RETRIES,
     PP_CACHE_ZERO_RETURNS, PP_CACHE_MISS_READY,
     PP_CACHE_WAIT_FRAMES, PP_CACHE_WAIT_RECOVERIES, PP_CACHE_PREFETCH_PAGES,
-    PP_CACHE_WRITE_BYTES, PP_DMA_SYNC_GROUPS, PP_DMA_SYNC_CHANNELS,
+    PP_CACHE_WRITE_BYTES,
+    /* Retired stage 4F counters: retain slots 51/52 for the probe ABI. */
+    PP_DMA_SYNC_GROUPS, PP_DMA_SYNC_CHANNELS,
     PP_AUDIT_WRITES, PP_AUDIT_BYTES, PP_AUDIT_PHYS_MISMATCH,
     PP_AUDIT_CACHE_MISMATCH, PP_AUDIT_READS, PP_AUDIT_PCM,
     PP_AUDIT_CLIPPED, PP_AUDIT_CORE_WORDS,
@@ -55,17 +57,7 @@ enum {
 #define PM_SINC (1u << 20)
 #define PM_BLEP (1u << 21)
 #define PM_INTERP_MASK (PM_LINEAR | PM_CUBIC | PM_SINC | PM_BLEP)
-#if defined(PAULA_DEFAULT_BLEP)
-#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_BLEP)
-#elif defined(PAULA_DEFAULT_SINC)
-#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_SINC)
-#elif defined(PAULA_DEFAULT_CUBIC)
-#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_CUBIC)
-#elif defined(PAULA_DEFAULT_LINEAR)
-#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_LINEAR)
-#else
 #define PM_DEFAULT (PM_VALID | 100u | (100u << 7))
-#endif
 static inline uint32_t paula_mixer_pack(unsigned master, unsigned stereo,
                                          unsigned interpolation, unsigned mute)
 {
