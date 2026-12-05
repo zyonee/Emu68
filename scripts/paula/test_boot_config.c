@@ -1,6 +1,7 @@
 /* Host test of the actual boot configuration parser and mirror/probe gates. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "paula_boot.h"
 #include "paula_probe.h"
@@ -8,7 +9,14 @@
 #include "paula_capture.h"
 
 static const paula_boot_property absent={0}, on={0,0,1};
-static unsigned reads;
+static unsigned reads, allocations;
+static void *fail_alloc(size_t bytes) { assert(bytes>0); ++allocations; return NULL; }
+static void *poison_alloc(size_t bytes) {
+    ++allocations;
+    void *p=malloc(bytes);
+    if(p) memset(p,0xa5,bytes);
+    return p;
+}
 uint8_t paula_mirror_host_read(uint32_t address) { ++reads; return (uint8_t)address; }
 static uint64_t ticks=100;
 uint64_t paula_mirror_host_ticks(void) { return ticks; }
@@ -90,7 +98,15 @@ int main(void) {
     paula_mirror_service();
     assert(!paula_mirror_captured() && !paula_mirror_pending() && !paula_mirror_service_pending() && !reads);
     assert(!(paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED));
-    paula_mirror_enable();
+    assert(!allocations);
+    assert(!paula_mirror_enable(fail_alloc) && allocations==1);
+    assert(!paula_probe_get(PP_MIRROR_HEAP_BYTES));
+    assert(!(paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED));
+    assert(!paula_mirror_read_byte(0));
+    paula_mirror_prefetch(0,256);
+    assert(!paula_mirror_pending_hint());
+    assert(paula_mirror_enable(poison_alloc) && allocations==2);
+    assert(paula_probe_get(PP_MIRROR_HEAP_BYTES)==(6u*1024u*1024u+32768u*40u));
     assert(paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED);
     assert(paula_probe_bus_write(1,4,PAULA_PROBE_BASE+PD_CONTROL*4));
     assert(paula_diag_active());
@@ -131,6 +147,36 @@ int main(void) {
     paula_mirror_snapshot snap;
     assert(paula_mirror_snapshot_take(&snap) && !snap.led_on && snap.skipped==PAULA_MIRROR_EVENT_CAPACITY);
     assert(!paula_mirror_pending() && !reads);
+    // Exercise every large heap buffer with deliberately non-zero initial data.
+    ticks=500;
+    paula_mirror_prefetch(0x1000,512);
+    paula_mirror_service(); paula_mirror_service();
+    assert(reads==512);
+    assert(paula_history_advance(500));
+    for (unsigned i=0;i<512;++i) assert(paula_mirror_read_byte(0x1000+i)==(uint8_t)i);
+    ticks=600;
+    paula_mirror_write(0x10fc,0x1122334455667788ull,0,8);
+    assert(paula_history_advance(599));
+    for (unsigned i=0;i<8;++i) assert(paula_mirror_read_byte(0x10fc+i)==(uint8_t)(0xfc+i));
+    assert(paula_history_advance(600));
+    for (unsigned i=0;i<8;++i) assert(paula_mirror_read_byte(0x10fc+i)==(uint8_t)(0x11u*(i+1)));
+    assert(paula_probe_get(PP_HISTORY_APPLIED_BYTES)==8);
+    // Invalidation/refill must not reuse stale replay bytes from the old generation.
+    ticks=700;
+    paula_mirror_invalidate(0x1000,256);
+    paula_mirror_prefetch(0x1000,256);
+    for (unsigned i=0;i<4 && paula_mirror_service_pending();++i)
+        paula_mirror_service();
+    assert(!paula_mirror_service_pending());
+    assert(paula_history_advance(700));
+    assert(paula_mirror_read_byte(0x10fc)==0xfcu);
+    // The full-size FIFO still fails closed to the live cache on overflow.
+    ticks=800;
+    for(unsigned i=0;i<32769u;++i) paula_mirror_write(0x1000,i,0,1);
+    assert(paula_probe_get(PP_HISTORY_FAILURES)==1);
+    assert(paula_mirror_read_byte(0x1000)==0);
+    assert(allocations==2);
+    puts("Heap allocation failure, poisoned baseline, delayed writes across pages, refill generation and full history FIFO passed");
     printf("CIA capture, lane decoding, direction/latch, reset, timestamps and overflow recovery passed\n");
     printf("%u core-state checks; ports, parser fallbacks, mirror and diagnostic gates passed (defaults %u/%u/%u)\n",cases,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT);
     return 0;

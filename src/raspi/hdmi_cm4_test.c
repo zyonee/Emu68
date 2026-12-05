@@ -90,6 +90,15 @@ static uint32_t subframe(int32_t sample, unsigned frame)
 static uint64_t virtual_ticks(void) {
     uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;
 }
+#ifdef PAULA_PROFILE
+/* Serialize instruction execution around the sampled work intervals. This
+ * adds overhead only to the explicitly profiled build. */
+static uint64_t profile_ticks(void) {
+    uint64_t v;
+    __asm__ volatile("isb; mrs %0, cntvct_el0; isb" : "=r"(v) :: "memory");
+    return v;
+}
+#endif
 static int32_t poc_float_to_s24(float sample)
 {
     if (sample > 1.0f) sample = 1.0f;
@@ -254,8 +263,16 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     paula_replay_clock clock;
     paula_replay_start(&clock,last_report,(uint32_t)frequency,latency);
     float left,right;
+#ifdef PAULA_PROFILE
+    uint64_t work_ticks=0, max_ticks=0;
+    uint32_t prof_frames=0, over_budget=0;
+    const uint64_t budget=frequency/48000u;
+#endif
 
     for (;;) {
+#ifdef PAULA_PROFILE
+        const uint64_t work_start=profile_ticks();
+#endif
         /* CPU1 owns the mixer. Adopt controls even while replay is recovering
          * or waiting for an audio frame; never perform bus I/O here. */
         paula_live_mixer_apply();
@@ -287,9 +304,15 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
 
         /* Do not run the renderer faster than its 48 kHz audio clock.
          * MAI FIFO backpressure remains the final output pacing source. */
+#ifdef PAULA_PROFILE
+        const uint64_t before_wait=profile_ticks();
+#endif
         while (!recovering &&
                !paula_replay_due(virtual_ticks(),clock.tick+latency))
             __asm__ volatile("yield");
+#ifdef PAULA_PROFILE
+        const uint64_t after_wait=profile_ticks();
+#endif
 
         /* Apply events in timestamp order at the corresponding audio frame.
          * A bounded burst never monopolizes CPU1 indefinitely. If more
@@ -347,6 +370,13 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
         if (abs_r>paula_probe_get(PP_PEAK_RIGHT))
             paula_probe_set(PP_PEAK_RIGHT,abs_r);
 
+#ifdef PAULA_PROFILE
+        const uint64_t work=before_wait-work_start+profile_ticks()-after_wait;
+        work_ticks+=work;
+        if (work>max_ticks) max_ticks=work;
+        ++prof_frames;
+        if (work>budget) ++over_budget;
+#endif
         /* Preserve the validated POC5 HDMI FIFO and IEC958 write sequence. */
         if (!wait_bit(mai,1u<<11,0,hz/4)) {
             paula_probe_set(PP_MAI_ERROR,2u);
@@ -379,6 +409,14 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
             paula_probe_set(PP_REPLAY_LAG_US,
                 (uint32_t)((lag*1000000u)/frequency));
             paula_probe_set(PP_MAI_CTL,rd32le(mai));
+#ifdef PAULA_PROFILE
+            paula_probe_set(PP_PROFILE_WORK_TICKS,(uint32_t)(work_ticks>UINT32_MAX?UINT32_MAX:work_ticks));
+            paula_probe_set(PP_PROFILE_MAX_TICKS,(uint32_t)(max_ticks>UINT32_MAX?UINT32_MAX:max_ticks));
+            paula_probe_set(PP_PROFILE_FRAMES,prof_frames);
+            paula_probe_set(PP_PROFILE_OVER_BUDGET,over_budget);
+            work_ticks=max_ticks=0;
+            prof_frames=over_budget=0;
+#endif
             last_report=now;
         }
     }

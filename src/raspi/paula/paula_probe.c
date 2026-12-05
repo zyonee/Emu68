@@ -116,7 +116,7 @@ int paula_probe_init_mixer(const char *mode, uint32_t length,
 void paula_probe_set(unsigned index, uint32_t value)
 {
     if ((index>=3u && index<PM_MAGIC) || index==PM_APPLIED ||
-        (index>=PP_EARLY_REQUESTS && index<=PP_FILTER_ACTIVE))
+        (index>=PP_EARLY_REQUESTS && index<=PP_MIRROR_HEAP_BYTES))
         __atomic_store_n(&metrics[index],value,
                          index==PM_APPLIED ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);
 }
