@@ -85,7 +85,7 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 
 Hardware testing to date has primarily used an A1200 with PiStorm32-Lite and a 2 GiB CM4. Native MOD playback, selected demos, AHI streaming, mixer controls and software-controlled LED filtering have been tested by the fork maintainer. This is not a cycle-exact replacement for Paula, and other hardware configurations and software still need compatibility testing.
 
-CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only and combined attachment silence the source but do not yet apply period or combined modulation. These paths remain frame-timed, not cycle-exact. Modulated gain changes are immediate; ordinary CPU volume writes retain the existing glide. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Modulated gain changes are immediate; ordinary CPU volume writes retain the existing glide. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
 
 ## Direct audio hardware smoke test
 
@@ -124,6 +124,26 @@ attachment. Channel 0 should not be audible. Hardware test source is uncompiled
 in the integration environment. The test follows the Hardware Reference Manual,
 chapter 5, Modulating Sound and the Audio State Machine; timing is approximate.
 
+## Period and combined attachment hardware smoke test
+
+`sh scripts/paula/test_period_attach.sh` covers all three source/target pairs,
+all five modes, manual latch timing, combined DMA word cadence, dynamic flags,
+odd-length reloads, channel 3, and actual carrier DMA rate changes.
+Build `scripts/paula/amiga/period_attach_test.c` with the AmigaOS NDK:
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/period_attach_test.c -o PaulaPeriodAttachTest
+```
+
+Stop other audio programs before running. Use nearest reconstruction, stereo
+100%, and a low listening volume. All tones should be on the right. Expect
+manual pitch steps, repeating DMA pitch steps, repeating combined volume/pitch
+steps, then a steady middle pitch. CPU-fed combined is tested on the host,
+not by this smoke test. The hardware reference is the Amiga Hardware Reference
+Manual chapter 5 (Modulating Sound and the Audio State Machine): combined
+attachment alternates volume/period with requests at both transitions.
+The implementation models that cadence, not exact Agnus bus request timing.
+
 ## Host checks
 
 From the source root, with CMake, a host C/C++ compiler and Python 3:
@@ -135,6 +155,7 @@ sh scripts/paula/test_startup_overlay.sh
 python3 scripts/paula/test_mixer_tools.py
 sh scripts/paula/test_manual_audio.sh
 sh scripts/paula/test_volume_attach.sh
+sh scripts/paula/test_period_attach.sh
 sh scripts/paula/test_performance.sh HEAD
 ```
 

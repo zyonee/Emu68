@@ -28,8 +28,8 @@
 //   * per-channel mute (for stems / soloing) -- the channel keeps running,
 //     only its mix contribution drops
 //   * CPU-fed AUDxDAT words when channel DMA is disabled (frame-timed)
-//   * ADKCON volume-only attachment (word-timed, no period attachment yet)
-// left out on purpose: period/combined modulation, blitter-fed samples,
+//   * ADKCON volume, period and alternating combined attachment (frame-timed)
+// left out on purpose: blitter-fed samples,
 // cycle-exact DMA/interrupt arbitration and analog circuitry (external mixer).
 //
 // resampling from paula's native rate to your output rate is selectable:
@@ -210,13 +210,14 @@ private:
         uint8_t  curSampleL = 0;      // 2 bytes per word
         uint8_t  curSampleH = 0;
         bool     onLowByte = true;
+        bool dmaWordPending = false, dmaWordPlaying = false;
         double   phase    = 0.0;      // 0..1 sub-sample accumulator
         bool     dmaWantsRestart = true;
         // CPU-fed data uses a one-word holding latch, not a software FIFO.
         // manualMode persists while the final DAC byte is held in idle.
         bool manualMode = false, manualPending = false;
         uint8_t manualRemaining = 0;
-        uint16_t manualWord = 0;
+        uint16_t manualWord = 0, manualPlayingWord = 0;
         int8_t   curOut   = 0;
         int8_t   nextOut  = 0;
         int8_t   prevOut = 0, prev2Out = 0; // emitted source-sample history
@@ -236,6 +237,9 @@ private:
     void advanceOneSourceSample_(Channel& c, int chIdx) noexcept;
     void startManualWord_(Channel& c, int chIdx, uint16_t word) noexcept;
     void attachVolumeWord_(int chIdx, uint16_t word) noexcept;
+    void attachPeriodWord_(int chIdx, uint16_t word) noexcept;
+    void fetchDmaWord_(Channel& c, int chIdx) noexcept;
+    void manualIrq_(int chIdx) noexcept;
     void advanceManualSample_(Channel& c, int chIdx) noexcept;
     static void blepReset_(Channel& c) noexcept;
     static void blepTransition_(Channel& c, double age) noexcept;

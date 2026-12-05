@@ -78,6 +78,7 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
                     c.curPtr = c.locPtrLatched;
                     c.curWordsLeft = c.lenWordsLatched;
                     c.onLowByte = true;
+                    c.dmaWordPending = c.dmaWordPlaying = false;
                     c.curSampleL = c.curSampleH = 0;
                     c.curOut = c.nextOut = c.prevOut = c.prev2Out = 0;
                     for (auto& sample : c.sincHistory) sample = 0;
@@ -207,10 +208,10 @@ uint16_t Paula::readRegister16(uint32_t addr) const noexcept {
 // our existing sample timeline; physical Paula supplies real interrupts.
 // Hardware Reference Manual ch. 5: attachment routes a complete word to
 // the next channel's volume latch. Never route channel 3 back to channel 0.
-// Period/combined attachment needs its own timing state machine (Stage 7C).
+// In combined mode the high interval attaches volume, the low interval period.
 void Paula::attachVolumeWord_(int chIdx, uint16_t word) noexcept {
     if (chIdx >= kPaulaChannels - 1) return;
-    if (!(adkCon_ & (1u << chIdx)) || (adkCon_ & (0x10u << chIdx))) return;
+    if (!(adkCon_ & (1u << chIdx))) return;
     auto& target = channels_[chIdx + 1];
     target.volume = word & 0x7fu;
     // Modulation is intentional amplitude variation, not a mixer adjustment.
@@ -218,8 +219,22 @@ void Paula::attachVolumeWord_(int chIdx, uint16_t word) noexcept {
     target.gainSmoothed = volumeToGain(target.volume);
 }
 
+void Paula::attachPeriodWord_(int chIdx, uint16_t word) noexcept {
+    if (chIdx >= kPaulaChannels - 1 || !(adkCon_ & (0x10u << chIdx))) return;
+    // Same nonzero period convention as CPU writes. The target's cached
+    // source step is recomputed when it is serviced later in this frame.
+    channels_[chIdx + 1].period = word ? word : 1u;
+}
+
+void Paula::manualIrq_(int chIdx) noexcept {
+    const uint16_t bit = uint16_t(0x80u << chIdx);
+    intReq_ |= bit;
+    if (onInterrupt_) onInterrupt_(bit);
+}
+
 void Paula::startManualWord_(Channel& c, int chIdx, uint16_t word) noexcept {
     attachVolumeWord_(chIdx, word);
+    c.manualPlayingWord = word;
     c.curOut = int8_t(word >> 8);
     c.nextOut = int8_t(word);
     c.manualRemaining = 2;
@@ -227,6 +242,27 @@ void Paula::startManualWord_(Channel& c, int chIdx, uint16_t word) noexcept {
 
 void Paula::advanceManualSample_(Channel& c, int chIdx) noexcept {
     if (c.manualRemaining == 2) {
+        const unsigned flags = (adkCon_ >> chIdx) & 0x11u;
+        if (flags == 0x11u) {
+            // Combined attachment consumes a new word at each period. A
+            // missing CPU word ends this modeled stream rather than replaying
+            // a stale volume word as a period. Physical latch/IRQ arbitration
+            // is not cycle-exact. A subsequent idle write starts with volume.
+            if (c.manualPending) {
+                c.manualPending = false;
+                c.manualPlayingWord = c.manualWord;
+                attachPeriodWord_(chIdx, c.manualWord);
+                c.curOut = int8_t(c.manualWord >> 8);
+                c.nextOut = int8_t(c.manualWord);
+                c.manualRemaining = 1;
+            } else {
+                c.manualRemaining = 0;
+                c.nextOut = c.curOut;
+            }
+            manualIrq_(chIdx);
+            return;
+        }
+        if (flags == 0x10u) attachPeriodWord_(chIdx, c.manualPlayingWord);
         c.curOut = c.nextOut;
         c.manualRemaining = 1;
         c.nextOut = c.manualPending ? int8_t(c.manualWord >> 8) : c.curOut;
@@ -238,9 +274,7 @@ void Paula::advanceManualSample_(Channel& c, int chIdx) noexcept {
             c.manualPending = false;
             startManualWord_(c, chIdx, c.manualWord);
         } else c.nextOut = c.curOut;
-        const uint16_t intBit = uint16_t(0x80u << chIdx);
-        intReq_ |= intBit;
-        if (onInterrupt_) onInterrupt_(intBit);
+        manualIrq_(chIdx);
     }
 }
 
@@ -265,49 +299,78 @@ void Paula::advanceOneSourceSample_(Channel& c, int chIdx) noexcept {
         return;
     }
 
+    const unsigned flags = (adkCon_ >> chIdx) & 0x11u;
     if (c.onLowByte) {
-        // at a word boundary: check exhaustion first -- paula raises the irq
-        // on the start-of-word that would have been the new pointer load.
-        if (c.curWordsLeft == 0) {
-            // reload from latched values = the loop point.
-            c.curPtr = c.locPtrLatched;
-            c.curWordsLeft = c.lenWordsLatched;
-#ifdef PAULA_DMA_BLOCK_QUEUE
-            if (onReload_) onReload_(chIdx,c.curPtr,c.curWordsLeft);
-#endif
-            // set the intreq bit regardless of intena (the request flag is
-            // independent of enable). the host's callback decides what to do
-            // with it.
-            const uint16_t intBit = uint16_t(uint16_t(0x80u) << chIdx);
-            intReq_ |= intBit;
-            if (onInterrupt_) {
-                onInterrupt_(intBit);
+        if (c.dmaWordPlaying && (flags & 0x10u)) {
+            if (flags == 0x11u) {
+                // Combined attachment: the low transition consumes its own
+                // period word, not the low byte of the preceding volume word.
+                fetchDmaWord_(c, chIdx);
+                attachPeriodWord_(chIdx, uint16_t((uint16_t(c.curSampleL) << 8) | c.curSampleH));
+                c.dmaWordPending = c.dmaWordPlaying = false;
+                c.curOut = int8_t(c.curSampleL);
+                c.nextOut = int8_t(c.curSampleH);
+                c.onLowByte = false;
+                return;
             }
+            // Period-only attachment uses the current word at the high-to-low
+            // transition. The existing prefetch and reload cadence is kept.
+            attachPeriodWord_(chIdx, uint16_t((uint16_t(c.curSampleL) << 8) | c.curSampleH));
         }
-        // fetch the next word: 2 bytes from chip ram.
-        c.curSampleL = read_(c.curPtr);
-        c.curSampleH = read_(c.curPtr + 1);
-#ifdef PAULA_SAMPLE_AUDIT
-        if (paula_diag_active() && paula_probe_get(PP_AUDIT_CORE_WORDS)<512u) {
-            paula_probe_add(PP_AUDIT_CORE_WORDS,1);
-            paula_diag_event(1,PD_AUDIT_WORD+(unsigned)chIdx,c.curPtr,
-                (uint32_t(c.curSampleL)<<8)|uint32_t(c.curSampleH));
-        }
-#endif
-        c.curPtr += 2;
-        if (c.curWordsLeft > 0) {
-            --c.curWordsLeft;
-        }
+        c.dmaWordPlaying = false;
+        fetchDmaWord_(c, chIdx);
+        c.dmaWordPending = true;
         c.curOut = c.nextOut;
         c.nextOut = int8_t(c.curSampleL);
         c.onLowByte = false;
     } else {
-        // The prefetched word now enters the high-byte playback interval.
-        // Apply attachment exactly once per word, without changing DMA reads.
+        // After a combined period word, the next high transition needs a
+        // fresh volume word. Ordinary DMA uses the existing prefetched word.
+        if (!c.dmaWordPending) {
+            fetchDmaWord_(c, chIdx);
+            c.nextOut = int8_t(c.curSampleL);
+        }
+        c.dmaWordPending = false;
+        c.dmaWordPlaying = true;
         attachVolumeWord_(chIdx, uint16_t((uint16_t(c.curSampleL) << 8) | c.curSampleH));
         c.curOut = c.nextOut;
         c.nextOut = int8_t(c.curSampleH);
         c.onLowByte = true;
+    }
+}
+
+void Paula::fetchDmaWord_(Channel& c, int chIdx) noexcept {
+    // at a word boundary: check exhaustion first -- paula raises the irq
+    // on the start-of-word that would have been the new pointer load.
+    if (c.curWordsLeft == 0) {
+        // reload from latched values = the loop point.
+        c.curPtr = c.locPtrLatched;
+        c.curWordsLeft = c.lenWordsLatched;
+#ifdef PAULA_DMA_BLOCK_QUEUE
+        if (onReload_) onReload_(chIdx,c.curPtr,c.curWordsLeft);
+#endif
+        // set the intreq bit regardless of intena (the request flag is
+        // independent of enable). the host's callback decides what to do
+        // with it.
+        const uint16_t intBit = uint16_t(uint16_t(0x80u) << chIdx);
+        intReq_ |= intBit;
+        if (onInterrupt_) {
+            onInterrupt_(intBit);
+        }
+    }
+    // fetch the next word: 2 bytes from chip ram.
+    c.curSampleL = read_(c.curPtr);
+    c.curSampleH = read_(c.curPtr + 1);
+#ifdef PAULA_SAMPLE_AUDIT
+    if (paula_diag_active() && paula_probe_get(PP_AUDIT_CORE_WORDS)<512u) {
+        paula_probe_add(PP_AUDIT_CORE_WORDS,1);
+        paula_diag_event(1,PD_AUDIT_WORD+(unsigned)chIdx,c.curPtr,
+            (uint32_t(c.curSampleL)<<8)|uint32_t(c.curSampleH));
+    }
+#endif
+    c.curPtr += 2;
+    if (c.curWordsLeft > 0) {
+        --c.curWordsLeft;
     }
 }
 
