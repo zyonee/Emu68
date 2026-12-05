@@ -34,6 +34,7 @@
 //   * nearest (default) -- zero-order hold. keeps (and aliases) the top
 //     octave = the bright, authentic amiga character.
 //   * linear -- one-tap interpolation. softer, less aliasing.
+//   * cubic -- four-point Catmull-Rom, delayed by one source sample.
 // stereo is the hard amiga ch0+3/1+2 split by default, blendable toward
 // centre with setStereoSeparation() for a natural image on headphones.
 //
@@ -151,7 +152,7 @@ public:
 
     // resampling mode (see the file header). nearest is the default for the
     // authentic bright amiga sound; linear is softer with less aliasing.
-    enum class Interp { Nearest, Linear };
+    enum class Interp { Nearest, Linear, Cubic };
     void setInterpolation(Interp mode) noexcept { interp_ = mode; }
     Interp interpolation() const noexcept { return interp_; }
 
@@ -209,6 +210,7 @@ private:
         bool     dmaWantsRestart = true;
         int8_t   curOut   = 0;
         int8_t   nextOut  = 0;
+        int8_t   prevOut = 0, prev2Out = 0; // emitted source-sample history
         float    gainSmoothed = 0.0f; // anti-click: ~2 ms glide toward target gain
     };
 

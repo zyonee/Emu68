@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit two reloc-free AmigaOS 68000 HUNK commands for PaulaMixer v2.
+"""Emit three reloc-free AmigaOS 68000 HUNK commands for PaulaMixer v3.
 Run on the host. Output directory defaults to the current directory.
 Only D0/A0 and condition codes are clobbered. Return 0 if request accepted,
 20 if mixer signature/version or readback does not match. No DOS calls.
@@ -10,7 +10,7 @@ import struct
 from pathlib import Path
 
 
-def build(linear):
+def build(mode):
     code = bytearray()
     fixups = []
     def w(*values):
@@ -27,11 +27,12 @@ def build(linear):
     w(0x0c80); l(0x504d4958)       # CMPI.L #PMIX,D0
     bne_fail()
     w(0x2028, 388)                 # MOVE.L 388(A0),D0 ; PM_VERSION
-    w(0x0c80); l(2)                # CMPI.L #2,D0
+    w(0x0c80); l(3)                # CMPI.L #3,D0
     bne_fail()
     w(0x2028, 392)                 # MOVE.L 392(A0),D0 ; PM_REQUEST
-    w(0x0080 if linear else 0x0280) # ORI.L / ANDI.L #mask,D0
-    l(0x4000 if linear else 0xffffbfff)
+    w(0x0280); l(0xfff7bfff)       # ANDI.L #~(linear|cubic),D0
+    if mode:
+        w(0x0080); l(mode)         # ORI.L #selected mode,D0
     w(0x2140, 392)                 # MOVE.L D0,392(A0)
     w(0xb0a8, 392)                 # CMP.L 392(A0),D0 ; request readback
     bne_fail()
@@ -50,5 +51,6 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path, nargs='?', default=Path('.'))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, linear in [('PaulaNearest', False), ('PaulaLinear', True)]:
-        (args.output/name).write_bytes(build(linear))
+    for name, mode in [('PaulaNearest', 0), ('PaulaLinear', 0x4000),
+                       ('PaulaCubic', 0x80000)]:
+        (args.output/name).write_bytes(build(mode))

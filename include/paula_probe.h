@@ -36,35 +36,42 @@ enum {
     PP_AUDIT_CLIPPED, PP_AUDIT_CORE_WORDS,
     PP_HISTORY_QUEUED_BYTES, PP_HISTORY_APPLIED_BYTES, PP_HISTORY_FAILURES
 };
-/* Mixer v2: atomic complete settings word.
- * bit31 valid, 0..6 master, 7..13 stereo, 14 linear, 15..18 mute mask.
+/* Mixer v3: atomic complete settings word.
+ * bit31 valid, 0..6 master, 7..13 stereo, 14 linear, 15..18 mute mask, 19 cubic.
+ * Linear and cubic are mutually exclusive. Nearest is neither bit set.
  * The original diagnostic ABI remains unchanged.
  */
 #define PAULA_MIXER_MAGIC 0x504d4958u
-#define PAULA_MIXER_VERSION 2u
+#define PAULA_MIXER_VERSION 3u
 #define PM_MAGIC 96u
 #define PM_VERSION 97u
 #define PM_REQUEST 98u
 #define PM_APPLIED 99u
 #define PM_DEFAULTS 100u
 #define PM_VALID 0x80000000u
-#define PM_ALLOWED 0x8007ffffu
+#define PM_ALLOWED 0x800fffffu
 #define PM_LINEAR (1u << 14)
-#ifdef PAULA_DEFAULT_LINEAR
+#define PM_CUBIC (1u << 19)
+#define PM_INTERP_MASK (PM_LINEAR | PM_CUBIC)
+#if defined(PAULA_DEFAULT_CUBIC)
+#define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_CUBIC)
+#elif defined(PAULA_DEFAULT_LINEAR)
 #define PM_DEFAULT (PM_VALID | 100u | (100u << 7) | PM_LINEAR)
 #else
 #define PM_DEFAULT (PM_VALID | 100u | (100u << 7))
 #endif
 static inline uint32_t paula_mixer_pack(unsigned master, unsigned stereo,
-                                         unsigned linear, unsigned mute)
+                                         unsigned interpolation, unsigned mute)
 {
     return PM_VALID | (master & 127u) | ((stereo & 127u) << 7) |
-           ((linear & 1u) << 14) | ((mute & 15u) << 15);
+           ((interpolation & 1u) << 14) | ((interpolation & 2u) << 18) |
+           ((mute & 15u) << 15);
 }
 static inline int paula_mixer_valid(uint32_t word)
 {
     return (word & ~PM_ALLOWED) == 0u &&
            (word & PM_VALID) != 0u &&
+           (word & PM_INTERP_MASK) != PM_INTERP_MASK &&
            (word & 127u) <= 100u &&
            ((word >> 7) & 127u) <= 100u;
 }
