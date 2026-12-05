@@ -36,6 +36,7 @@
 //   * linear -- one-tap interpolation. softer, less aliasing.
 //   * cubic -- four-point Catmull-Rom, delayed by one source sample.
 //   * sinc -- 32-tap Blackman-windowed sinc, delayed by 16 source samples.
+//   * BLEP -- fractional-time band-limited DAC steps, delayed 16 output frames.
 // stereo is the hard amiga ch0+3/1+2 split by default, blendable toward
 // centre with setStereoSeparation() for a natural image on headphones.
 //
@@ -153,8 +154,8 @@ public:
 
     // resampling mode (see the file header). nearest is the default for the
     // authentic bright amiga sound; linear is softer with less aliasing.
-    enum class Interp { Nearest, Linear, Cubic, Sinc };
-    void setInterpolation(Interp mode) noexcept { interp_ = mode; }
+    enum class Interp { Nearest, Linear, Cubic, Sinc, Blep };
+    void setInterpolation(Interp mode) noexcept;
     Interp interpolation() const noexcept { return interp_; }
 
     // stereo separation 0..1. 1.0 = the hard amiga ch0+3-left / ch1+2-right
@@ -214,6 +215,11 @@ private:
         int8_t   prevOut = 0, prev2Out = 0; // emitted source-sample history
         int8_t sincHistory[32]{}; // newest at sincHead, updated in every mode
         unsigned sincHead = 0;
+        // BLEP state lives on the output timeline; no speculative DMA reads.
+        float blepCorrection[32]{};
+        int8_t blepDelay[32]{};
+        unsigned blepHead = 0;
+        int8_t blepLast = 0;
         float    gainSmoothed = 0.0f; // anti-click: ~2 ms glide toward target gain
     };
 
@@ -221,6 +227,9 @@ private:
                          double samplesPerOutFrame,
                          float& mixOut) noexcept;
     void advanceOneSourceSample_(Channel& c, int chIdx) noexcept;
+    static void blepReset_(Channel& c) noexcept;
+    static void blepTransition_(Channel& c, double age) noexcept;
+    static float blepOutput_(Channel& c) noexcept;
 
     double      clockHz_;
     Interp      interp_ = Interp::Nearest;  // bright amiga sound by default

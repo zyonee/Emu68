@@ -22,6 +22,7 @@ unsigned prefetch_countdown = 0u;
 
 amiga::Paula::Interp mixer_interp(uint32_t word) noexcept
 {
+    if (word & PM_BLEP) return amiga::Paula::Interp::Blep;
     if (word & PM_SINC) return amiga::Paula::Interp::Sinc;
     if (word & PM_CUBIC) return amiga::Paula::Interp::Cubic;
     if (word & PM_LINEAR) return amiga::Paula::Interp::Linear;

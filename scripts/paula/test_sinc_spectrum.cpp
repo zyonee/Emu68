@@ -31,9 +31,9 @@ static double amplitude(const std::vector<float>& y,int f) {
     return 2*std::hypot(re,im)/(y.size()-4800);
 }
 int main(){
-    double image[4],pass[4],alias[4];
-    const char* names[]={"Nearest","Linear","Cubic","Sinc"};
-    for(int m=0;m<4;++m){
+    double image[5],pass[5],alias[5];
+    const char* names[]={"Nearest","Linear","Cubic","Sinc","BLEP"};
+    for(int m=0;m<5;++m){
         auto y=render(m,160,6000);
         pass[m]=amplitude(y,6000); image[m]=20*std::log10(amplitude(y,16050)/pass[m]);
         y=render(m,50,30000); alias[m]=20*std::log10(amplitude(y,18000)/0.75);
@@ -42,4 +42,7 @@ int main(){
     assert(pass[3]>.70 && pass[3]<.80);
     assert(image[3]<image[2]-15 && image[3]<-35);
     assert(alias[3]<alias[2]-15 && alias[3]<-35);
+    // BLEP preserves the DAC hold response, not ideal source-band interpolation.
+    assert(pass[4]>.60 && pass[4]<.70);
+    assert(alias[4]<alias[0]-25 && alias[4]<-35);
 }

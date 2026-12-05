@@ -29,7 +29,7 @@ static Result run(int mode, bool ahi14) {
     for(auto& n:blocks) n=0;
     if(ahi14) p.setReloadCallback(reload);
 #endif
-    p.setInterpolation(static_cast<Paula::Interp>(mode%4));
+    p.setInterpolation(static_cast<Paula::Interp>(mode%5));
     reads.clear();irqs.clear();reloads.clear();
     for(int ch=0;ch<4;++ch) {
         p.writeRegister16(kReg_AUDxLCH(ch),0);
@@ -41,7 +41,7 @@ static Result run(int mode, bool ahi14) {
     p.writeRegister16(kReg_DMACON,0x820f);
     Result r; r.l.resize(24000); r.r.resize(24000);
     for(int i=0;i<24000;++i) {
-        if(mode==4 && (i==6000 || i==12000 || i==18000)) p.setInterpolation(static_cast<Paula::Interp>(i/6000));
+        if(mode==5 && (i==4800 || i==9600 || i==14400 || i==19200)) p.setInterpolation(static_cast<Paula::Interp>(i/4800));
         if(i==10000) p.writeRegister16(kReg_DMACON,0x000f);
         if(i==10100) p.writeRegister16(kReg_DMACON,0x820f);
         if(i==15000) p.setLoop(0,0x1800,242);
@@ -52,30 +52,33 @@ static Result run(int mode, bool ahi14) {
 }
 int main() {
     for(bool ahi14:{false,true}) {
-        auto a=run(0,ahi14),b=run(1,ahi14),c=run(2,ahi14),s=run(3,ahi14),d=run(4,ahi14);
-        assert(a.reads==b.reads && a.reads==c.reads && a.reads==s.reads && a.reads==d.reads);
-        assert(a.irqs==b.irqs && a.irqs==c.irqs && a.irqs==s.irqs && a.irqs==d.irqs);
-        assert(a.reloads==b.reloads && a.reloads==c.reloads && a.reloads==s.reloads && a.reloads==d.reloads);
-        unsigned changes=0, sincChanges=0;
+        auto a=run(0,ahi14),b=run(1,ahi14),c=run(2,ahi14),s=run(3,ahi14),e=run(4,ahi14),d=run(5,ahi14);
+        assert(a.reads==b.reads && a.reads==c.reads && a.reads==s.reads && a.reads==e.reads && a.reads==d.reads);
+        assert(a.irqs==b.irqs && a.irqs==c.irqs && a.irqs==s.irqs && a.irqs==e.irqs && a.irqs==d.irqs);
+        assert(a.reloads==b.reloads && a.reloads==c.reloads && a.reloads==s.reloads && a.reloads==e.reloads && a.reloads==d.reloads);
+        unsigned changes=0, sincChanges=0, blepChanges=0;
         for(unsigned i=0;i<a.l.size();++i) {
             assert(std::isfinite(c.l[i]) && std::isfinite(c.r[i]));
             if(b.l[i]!=c.l[i] || b.r[i]!=c.r[i]) ++changes;
             assert(std::isfinite(s.l[i]) && std::isfinite(s.r[i]));
             if(c.l[i]!=s.l[i] || c.r[i]!=s.r[i]) ++sincChanges;
-            const auto& expected=i<6000?a:i<12000?b:i<18000?c:s;
-            assert(d.l[i]==expected.l[i] && d.r[i]==expected.r[i]);
+            assert(std::isfinite(e.l[i]) && std::isfinite(e.r[i]));
+            if(a.l[i]!=e.l[i] || a.r[i]!=e.r[i]) ++blepChanges;
+            const auto& expected=i<4800?a:i<9600?b:i<14400?c:i<19200?s:e;
+            // BLEP state warms up for 32 output frames when selected.
+            if(i<19200 || i>=19232) assert(d.l[i]==expected.l[i] && d.r[i]==expected.r[i]);
         }
-        assert(changes>10000 && sincChanges>10000);
-        printf("%s: %zu byte reads, %zu IRQs, %zu reload callbacks identical; %u changed cubic PCM frames; live switching exact\n",ahi14?"AHI-like 14-bit":"native-like",a.reads.size(),a.irqs.size(),a.reloads.size(),changes);
+        assert(changes>10000 && sincChanges>10000 && blepChanges>10000);
+        printf("%s: %zu byte reads, %zu IRQs, %zu reload callbacks identical; %u changed cubic PCM frames; live switching exact after BLEP warm-up\n",ahi14?"AHI-like 14-bit":"native-like",a.reads.size(),a.irqs.size(),a.reloads.size(),changes);
     }
-    for(unsigned mode=0;mode<4;++mode) {
+    for(unsigned mode=0;mode<5;++mode) {
         auto w=paula_mixer_pack(73,81,mode,5);
         assert(paula_mixer_valid(w));
-        assert((w&PM_INTERP_MASK)==(mode==0?0u:mode==1?PM_LINEAR:mode==2?PM_CUBIC:PM_SINC));
+        assert((w&PM_INTERP_MASK)==(mode==0?0u:mode==1?PM_LINEAR:mode==2?PM_CUBIC:mode==3?PM_SINC:PM_BLEP));
         assert((w&127u)==73u && ((w>>7)&127u)==81u && ((w>>15)&15u)==5u);
     }
     assert(!paula_mixer_valid(PM_DEFAULT | PM_INTERP_MASK));
-    for(auto invalid:{PM_LINEAR|PM_CUBIC, PM_LINEAR|PM_SINC, PM_CUBIC|PM_SINC})
+    for(auto invalid:{PM_LINEAR|PM_CUBIC, PM_LINEAR|PM_SINC, PM_CUBIC|PM_SINC, PM_LINEAR|PM_BLEP, PM_CUBIC|PM_BLEP, PM_SINC|PM_BLEP})
         assert(!paula_mixer_valid(PM_VALID | invalid));
     assert(paula_mixer_valid(PM_DEFAULT));
     puts("Mixer ABI checks passed");
