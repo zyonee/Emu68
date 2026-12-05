@@ -1,6 +1,6 @@
 // Host-only integration test for startup configuration and the live renderer.
 // The only mocked parts are Chip RAM reads, cache lookahead and cache misses.
-// See test_startup_overlay.sh for a five-default build matrix.
+// See test_startup_overlay.sh for all five explicit startup modes.
 #include "paula.h"
 #include "paula_live.h"
 #include "paula_probe.h"

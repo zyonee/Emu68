@@ -104,10 +104,10 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | Parameter | Values | Default |
 | --- | --- | --- |
 | `enabled` | `on`, `off` (or bare `enabled` to enable) | off |
-| `core` | 1 or 3 | CMake `PAULA_AUDIO_CORE` (normally 1) |
-| `latency` | 0–50 milliseconds | CMake `PAULA_REPLAY_LATENCY_MS` (normally 50) |
+| `core` | 1 or 3 | 1 |
+| `latency` | 0–50 milliseconds | 50 |
 | `hdmi_port` | `auto`, `0`, `1` | auto |
-| `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | CMake reconstruction default |
+| `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | nearest |
 | `volume` | 0–100 percent (linear amplitude) | 100 |
 | `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
 | `filter` | `auto`, `on`, `off` (A1200 switchable LED filter) | auto |
@@ -119,7 +119,7 @@ A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
 CPU1 belongs to asynchronous serial logging if enabled; CPU3 belongs to PPC
 emulation if enabled. CPU0 and CPU2 are not supported. An invalid core or a
 conflict disables Paula instead of moving it to another core. Invalid latency
-and HDMI port values fall back to the build default and auto, respectively.
+and HDMI port values fall back to 50 ms and auto, respectively.
 Auto prefers the CMake `PAULA_HDMI_PORT` (normally 0), using the other port if
 its HDMI packet RAM is enabled and the preferred port is not. An explicit port
 never falls back to the other port. HDMI firmware setup and clock requirements
@@ -127,7 +127,7 @@ are unchanged; a busy or unavailable selected port is not driven.
 
 | `reconstruction` | Description |
 | --- | --- |
-| `default` | Retain the CMake build default |
+| `default` | Nearest (the standard default) |
 | `nearest` | Original sample-and-hold reconstruction |
 | `linear` | Two-point linear interpolation |
 | `cubic` | Four-point cubic interpolation |
@@ -135,7 +135,7 @@ are unchanged; a busy or unavailable selected port is not driven.
 | `blep` | Band-limited step reconstruction |
 
 Names are lowercase. An omitted or unrecognized reconstruction value retains
-the build default (normally nearest). The overlay selects startup settings;
+nearest. The overlay selects startup settings;
 PaulaMixer v5 commands may still change the reconstruction mode during
 playback. Runtime commands do not change `config.txt` or the worker core.
 

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Exercise the actual Paula CMake module without firmware or cross tools."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+STANDARD = {'PAULA_SAMPLE_HISTORY=1', 'PAULA_EARLY_PREFETCH=1', 'PAULA_DMA_BLOCK_QUEUE=1'}
+
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    (work / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.14)
+project(PaulaConfigTest NONE)
+set(TARGET raspi64 CACHE STRING "target")
+set(VARIANT pistorm CACHE STRING "variant")
+include("${PAULA_MODULE}")
+get_directory_property(defs COMPILE_DEFINITIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
+''')
+    def configure(name, options, success=True):
+        build = work / name
+        result = subprocess.run(['cmake', '-S', str(work), '-B', str(build),
+                                 f'-DPAULA_MODULE={ROOT / "cmake/paula.cmake"}',
+                                 *[f'-D{k}={v}' for k, v in options.items()]],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert (result.returncode == 0) == success, result.stdout
+        if not success:
+            return set(), set(), result.stdout
+        defs, sources = (build / 'result').read_text().splitlines()
+        return set(defs.split(';')) - {''}, set(sources.split(';')) - {''}, result.stdout
+
+    defs, sources, _ = configure('off', {})
+    assert not defs and not sources
+    normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
+    assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
+    assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal
+    assert {'src/raspi/paula/paula.cpp', 'src/raspi/paula/paula_live.cpp',
+            'src/raspi/paula/paula_boot.c', 'src/raspi/paula/paula_mirror.c',
+            'src/raspi/paula/paula_probe.c', 'src/raspi/hdmi_cm4_test.c'} == sources
+    stale, stale_sources, log = configure('stale', {'PAULA_HDMI': 'ON',
+        'PAULA_SAMPLE_HISTORY': 'OFF', 'PAULA_EARLY_PREFETCH': 'OFF',
+        'PAULA_DMA_BLOCK_QUEUE': 'OFF', 'PAULA_DMA_SYNC': 'ON',
+        'PAULA_AUDIO_CORE': '3', 'PAULA_REPLAY_LATENCY_MS': '2', 'PAULA_DEFAULT_BLEP': 'ON'})
+    assert stale == normal and stale_sources == sources and 'Retired Paula CMake settings ignored' in log
+    capture, sources, _ = configure('capture', {'PAULA_CAPTURE': 'ON'})
+    assert capture == {'PAULA_CAPTURE=1'} and len(sources) == 2
+    tone, sources, _ = configure('tone', {'PAULA_HDMI_TEST': 'ON'})
+    assert 'PAULA_HDMI_TEST=1' in tone and not (STANDARD & tone) and sources == {'src/raspi/hdmi_cm4_test.c'}
+    for name, flag in [('audit', 'PAULA_SAMPLE_AUDIT'), ('pcm', 'PAULA_PCM_CAPTURE'), ('profile', 'PAULA_PROFILE')]:
+        defs, _, _ = configure(name, {'PAULA_HDMI': 'ON', 'PAULA_DIAGNOSTICS': 'ON', flag: 'ON'})
+        assert normal | {'PAULA_DIAGNOSTICS=1', flag + '=1'} == defs
+        configure(name + '_no_hdmi', {flag: 'ON'}, False)
+    configure('audit_pcm', {'PAULA_HDMI': 'ON', 'PAULA_DIAGNOSTICS': 'ON',
+                            'PAULA_SAMPLE_AUDIT': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}, False)
+    configure('classic', {'PAULA_HDMI': 'ON', 'VARIANT': 'pistorm-classic'}, False)
+    configure('wrong_target', {'PAULA_HDMI': 'ON', 'TARGET': 'virt'}, False)
+    configure('bad_port', {'PAULA_HDMI': 'ON', 'PAULA_HDMI_PORT': '2'}, False)
+    print('15 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')

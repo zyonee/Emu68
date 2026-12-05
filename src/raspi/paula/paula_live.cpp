@@ -1,6 +1,8 @@
 /*
  * Register-level live mirror of the original Akustikrausch Paula core.
- * MIT license in LICENSE. No Amiga hardware is driven from this file.
+ * Original renderer: Akustikrausch; MIT license in LICENSE.
+ * Fork integration: AI-generated with OpenAI ChatGPT, directed and tested
+ * by zyonee. See documentation/paula.md. No Amiga hardware is driven here.
  */
 #include "paula.h"
 #include "paula_live.h"
@@ -31,46 +33,6 @@ amiga::Paula::Interp mixer_interp(uint32_t word) noexcept
     return amiga::Paula::Interp::Nearest;
 }
 
-#ifdef PAULA_DMA_SYNC
-/* AHI programs the next block before acknowledging AUD0. The previous
- * acknowledgement's programmed block is our candidate for the active one.
- * Require two successive alternating, matched stereo/multichannel blocks.
- * This is an opt-in heuristic, not a physical DMA pointer measurement. */
-amiga::Paula::ChannelState previous[4]{};
-unsigned previous_mask=0, alternating=0;
-void reset_sync() { previous_mask=alternating=0; }
-void sync_ack(uint16_t value) {
-    if ((value & 0x8780u)!=0x0080u) return;
-    amiga::Paula::ChannelState current[4];
-    unsigned mask=0;
-    for (unsigned ch=0;ch<4;++ch) {
-        current[ch]=core->channelState(ch);
-        if (current[ch].dmaEnabled) mask|=1u<<ch;
-    }
-    bool match=(mask==3u || mask==15u) && mask==previous_mask;
-    for (unsigned ch=0;ch<4;++ch) if (mask & (1u<<ch)) {
-        const auto &a=current[ch], &b=previous[ch];
-        match=match && a.lenWords>=32 && a.lenWords<=2048 &&
-            a.lenWords==current[0].lenWords && a.periodTicks==current[0].periodTicks &&
-            a.periodTicks>=124 && a.periodTicks==b.periodTicks &&
-            a.lenWords==b.lenWords && a.locPtr!=b.locPtr &&
-            !(a.locPtr&1u) && a.locPtr<PAULA_MIRROR_CHIP_LIMIT &&
-            b.locPtr<PAULA_MIRROR_CHIP_LIMIT &&
-            b.locPtr+2u*b.lenWords<=PAULA_MIRROR_CHIP_LIMIT;
-    }
-    alternating=match ? (alternating<2u ? alternating+1u : 2u) : 0u;
-    if (alternating>=2u) {
-        for (unsigned ch=0;ch<4;++ch) if (mask & (1u<<ch)) {
-            core->syncBlock(ch,previous[ch].locPtr,previous[ch].lenWords);
-            paula_probe_add(PP_DMA_SYNC_CHANNELS,1);
-        }
-        paula_probe_add(PP_DMA_SYNC_GROUPS,1);
-        prefetch_countdown=0;
-    }
-    for (unsigned ch=0;ch<4;++ch) previous[ch]=current[ch];
-    previous_mask=mask;
-}
-#endif
 
 #ifdef PAULA_DMA_BLOCK_QUEUE
 /* AHI-like streaming protocol: complete LC/PER/VOL/LEN writes, AUD0 ack,
@@ -230,9 +192,6 @@ extern "C" void paula_live_init(void)
     output_gate=1.0f;
     last_left=last_right=0.0f;
     prefetch_countdown=0u;
-#ifdef PAULA_DMA_SYNC
-    reset_sync();
-#endif
     for (unsigned ch=0;ch<4;++ch)
         paula_probe_set(PP_CHANNEL_BASE+ch*PP_CHANNEL_STRIDE+PP_CH_PER,1);
 }
@@ -248,9 +207,6 @@ extern "C" void paula_live_reset(void)
     output_gate=1.0f;
     last_left=last_right=0.0f;
     prefetch_countdown=0u;
-#ifdef PAULA_DMA_SYNC
-    reset_sync();
-#endif
     paula_probe_set(PP_DMACON,0);
     paula_probe_set(PP_INTENA,0);
     paula_probe_set(PP_INTREQ,0);
@@ -277,16 +233,12 @@ static void shadow_setclr(unsigned index, uint16_t value)
 extern "C" void paula_live_write(uint32_t address, uint16_t value)
 {
     if (!core) return;
-#if defined(PAULA_DMA_SYNC) || defined(PAULA_DMA_BLOCK_QUEUE)
+#ifdef PAULA_DMA_BLOCK_QUEUE
     const uint16_t old_dma=core->rawDmaCon();
 #endif
     core->writeRegister16(address,value);
 #ifdef PAULA_DMA_BLOCK_QUEUE
     block_observe(address&0xfffu,value,old_dma);
-#endif
-#ifdef PAULA_DMA_SYNC
-    if (((old_dma ^ core->rawDmaCon()) & 0x020fu)!=0) reset_sync();
-    if ((address & 0xfffu)==0x09cu) sync_ack(value);
 #endif
     paula_probe_add(PP_APPLIED,1);
     const uint32_t r=address & 0xfffu;
