@@ -261,3 +261,58 @@ compiled with an AmigaOS compiler here. No hardware observation is claimed
 until these results have been obtained. A future complete solution needs
 an actual internal bus observation mechanism or a separately validated
 Copper timing model. Do not read write-only custom registers to poll them.
+
+## Non-CPU sample-memory observation (Stage 7F)
+
+The live cache observes completed CPU writes and obtains new page baselines
+from physical Chip RAM. Blitter and other chipset bus-master writes can
+change already-cached memory without passing through the CPU write hook.
+Consequently a ready page can remain stale. This is separate from the
+Copper write-only register limitation. A later CPU read is not a timestamp
+of the original memory change, so it cannot safely reconstruct the delayed
+sample history. In particular, invalidating a ready page after a blit would
+replace the historical baseline and could reintroduce the streaming audio
+problems addressed in Stage 4I. General-purpose periodic page polling or
+speculative blitter destination inference is not enabled by this stage.
+
+With normal diagnostics armed, completed guest physical Chip RAM reads
+(1, 2, 4, 8 or 16 bytes) are now compared byte-for-byte against ready pages
+of the **live** sample cache, not the intentionally delayed replay view.
+Uncached/queued/loading pages and out-of-range accesses are excluded.
+Normal trace stream 0 kind `$C0000003` records `a=byte address`,
+`b=(cached byte << 8) | physical byte`. Each record describes an observation,
+not a proven blitter write or its original timing. The observer never
+changes page contents, history, validity, requests or guest read values.
+It performs no additional physical reads, and is omitted entirely from
+normal release, sample-audit and PCM-capture builds. The diagnostic trace
+is bounded; a missing discrepancy is not proof of cache coherence.
+
+Run `sh scripts/paula/test_chip_observation.sh` for host validation.
+The following AmigaOS test allocates a page-aligned looping waveform in
+Chip RAM and owns the graphics blitter while clearing only that waveform
+with a D-only zero-minterm blit. It calls WaitBlit before and after the
+operation, checks that blitter DMA is already enabled, and verifies the
+physical waveform before/after. The test deliberately preserves the
+known cache limitation: phase 2 should silence physical analog output
+while the stale HDMI tone can continue. Phase 3 restores the waveform
+with CPU stores. The test stops its allocated audio channels before
+freeing the buffer. The program was not compiled with an AmigaOS compiler
+when generating this patch.
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/blitter_audio_test.c -o PaulaBlitterTest
+```
+
+Stop other audio programs and use low volume, nearest reconstruction and
+full stereo separation. Run `PaulaBlitterTest` for the audible check.
+`PaulaBlitterTest PROBE` is for this fork only, with ordinary diagnostics
+compiled in (not PCM capture or sample audit) and no trace already active.
+Do not use the PROBE option on unrelated firmware or a physical CPU.
+Expected physical verification: zero incorrect bytes in all phases.
+Expected cache discrepancies: 0 before, 30 after the blitter clear (two
+original sample bytes were already zero), 0 after CPU restoration, assuming
+the entire waveform page remains ready and trace records are not lost.
+An absent or different discrepancy count is inconclusive, not proof of
+blitter coherence. Return code 20 signals failure or an inconclusive test.
+This stage does not implement blitter cache coherence or bus-master write
+capture; those require a separate, validated timing/observation design.
