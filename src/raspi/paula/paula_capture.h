@@ -23,7 +23,12 @@ static inline void paula_capture_access(uint32_t address, uint64_t hi,
     }
 #endif
     if (address < 0xdff000u || address >= 0xdff200u) return;
-    if (size == 1 || (address & 1u)) return;
+    if (size == 1 || (address & 1u)) {
+#if defined(PAULA_HDMI) && defined(PAULA_DIAGNOSTICS)
+        paula_mirror_ambiguous_write(address,size);
+#endif
+        return;
+    }
     for (unsigned i=0; i<size; i+=2) {
         unsigned shift = (size == 16 ? 8u : size) - 2u - (i & 7u);
         uint64_t part = i >= 8 ? lo : hi;
