@@ -75,7 +75,7 @@ void Paula::writeRegister16(uint32_t addr, uint16_t value) noexcept {
                     c.curWordsLeft = c.lenWordsLatched;
                     c.onLowByte = true;
                     c.curSampleL = c.curSampleH = 0;
-                    c.curOut = c.nextOut = 0;
+                    c.curOut = c.nextOut = c.prevOut = c.prev2Out = 0;
                     c.phase = 0.0;
                     c.dmaWantsRestart = false;
                 }
@@ -262,6 +262,8 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     c.phase += step;
     while (c.phase >= 1.0) {
         c.phase -= 1.0;
+        c.prev2Out = c.prevOut;
+        c.prevOut = c.curOut;
         advanceOneSourceSample_(c, chIdx);
     }
 
@@ -272,6 +274,20 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         const float a = sampleToFloat(c.curOut);
         const float b = sampleToFloat(c.nextOut);
         interp = a + float(c.phase) * (b - a);
+    } else if (interp_ == Interp::Cubic && read_ && !c.dmaWantsRestart) {
+        // Four actual samples, with one source-sample output delay. Using
+        // only already-fetched samples avoids speculative DMA reads, including
+        // at block boundaries. Keep history in all modes for live switching.
+        const float p0 = sampleToFloat(c.prev2Out);
+        const float p1 = sampleToFloat(c.prevOut);
+        const float p2 = sampleToFloat(c.curOut);
+        const float p3 = sampleToFloat(c.nextOut);
+        const float t = float(c.phase);
+        interp = p1 + 0.5f*t*((p2-p0) + t*((2.0f*p0-5.0f*p1+4.0f*p2-p3)
+                         + t*(3.0f*(p1-p2)+p3-p0)));
+        // Do not clamp individual voices: cubic is a linear reconstruction
+        // operator, important for paired 14-bit AHI channels. The existing
+        // final PCM conversion still clips out-of-range stereo output.
     } else {
         interp = sampleToFloat(c.curOut);
     }
