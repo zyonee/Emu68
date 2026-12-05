@@ -1,0 +1,27 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                paula: paula {
+                    // enabled is a boolean, absent by default
+                    core = <0xffffffff>;
+                    latency = <0xffffffff>;
+                    hdmi-port = "auto";
+                    reconstruction = "default";
+                };
+            };
+        };
+    };
+
+    __overrides__ {
+        enabled = <&paula>,"enabled?";
+        core = <&paula>,"core:0";
+        latency = <&paula>,"latency:0";
+        hdmi_port = <&paula>,"hdmi-port";
+        reconstruction = <&paula>,"reconstruction";
+    };
+};

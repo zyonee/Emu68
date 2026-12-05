@@ -1,6 +1,6 @@
 #ifdef PAULA_HDMI
 static unsigned paula_worker_go;
-enum { PAULA_CORE_UNAVAILABLE, PAULA_CORE_READY, PAULA_CORE_SERIAL, PAULA_CORE_PPC };
+#include "paula_boot.h"
 static unsigned paula_worker_state;
 extern void hdmi_cm4_live(void);
 #endif
@@ -417,6 +417,29 @@ volatile uint8_t boot_lock;
 
 void serial_writer();
 
+#ifdef PAULA_HDMI
+static paula_boot_property paula_dt_property(of_node_t *node, const char *name)
+{
+    of_property_t *p=dt_find_property(node,name);
+    if (!p) return (paula_boot_property){0};
+    return (paula_boot_property){p->op_value,p->op_length,1};
+}
+static void paula_configure_boot(void)
+{
+    of_node_t *node=dt_find_node("/emu68/paula");
+    unsigned errors=paula_boot_resolve(&paula_boot,
+        paula_dt_property(node,"enabled"),paula_dt_property(node,"core"),
+        paula_dt_property(node,"latency"),paula_dt_property(node,"hdmi-port"));
+    if (errors & PAULA_BOOT_BAD_ENABLE) kprintf("[PAULA] Invalid enabled property; disabled\n");
+    if (errors & PAULA_BOOT_BAD_CORE) kprintf("[PAULA] Invalid core; disabled (only CPU1/CPU3 supported)\n");
+    if (errors & PAULA_BOOT_BAD_LATENCY) kprintf("[PAULA] Invalid latency; using build default\n");
+    if (errors & PAULA_BOOT_BAD_PORT) kprintf("[PAULA] Invalid HDMI port; using auto\n");
+    kprintf("[PAULA] Boot: enabled=%d core=%d latency=%d ms port=%s\n",
+            paula_boot.enabled,paula_boot.core,paula_boot.latency_ms,
+            paula_boot.port_auto ? "auto" : paula_boot.port ? "1" : "0");
+}
+#endif
+
 void secondary_boot(void)
 {
     uint64_t cpu_id;
@@ -466,12 +489,8 @@ void secondary_boot(void)
 
 #ifdef PAULA_HDMI
     int paula_selected = 0;
-    if (cpu_id == PAULA_AUDIO_CORE) {
-        unsigned state = PAULA_CORE_READY;
-        if (cpu_id == 1 && async_log)
-            state = PAULA_CORE_SERIAL;
-        else if (cpu_id == 3 && globals.ppc_enable)
-            state = PAULA_CORE_PPC;
+    if (paula_boot.enabled && cpu_id == paula_boot.core) {
+        unsigned state = paula_boot_core_state(&paula_boot, cpu_id, async_log, globals.ppc_enable);
         paula_selected = (state == PAULA_CORE_READY);
         __atomic_store_n(&paula_worker_state, state, __ATOMIC_RELEASE);
     }
@@ -1242,6 +1261,11 @@ void boot(void *dtree)
 
     intc_global_init();
 
+#ifdef PAULA_HDMI
+    /* The resolved configuration must be visible before any secondary core starts. */
+    paula_configure_boot();
+#endif
+
     while(__atomic_test_and_set(&boot_lock, __ATOMIC_ACQUIRE)) __asm__ volatile("yield");
     kprintf("[BOOT] Waking up CPU 1\n");
     temp_stack = (uintptr_t)tlsf_malloc(tlsf, 65536) + 65536;
@@ -1635,7 +1659,7 @@ void boot(void *dtree)
                               paula_mode->op_length))
             kprintf("[PAULA] Invalid reconstruction setting; using build default\n");
     } else paula_probe_init(NULL,0);
-    kprintf("[PAULA] Startup reconstruction: %s\n",
+    if (paula_boot.enabled) kprintf("[PAULA] Startup reconstruction: %s\n",
             paula_mixer_reconstruction_name(paula_probe_get(PM_DEFAULTS)));
 #else
     paula_probe_init(NULL,0);
@@ -1652,19 +1676,25 @@ void boot(void *dtree)
 #endif
 #ifdef PAULA_HDMI_TEST
     extern void hdmi_cm4_test(void);
-    hdmi_cm4_test();
+
+#ifdef PAULA_HDMI
+    if (paula_state == PAULA_CORE_READY)
+#endif
+        hdmi_cm4_test();
 #endif
 #ifdef PAULA_HDMI
     if (paula_state == PAULA_CORE_READY) {
-        kprintf("[PAULA] Starting audio on CPU%d\n", PAULA_AUDIO_CORE);
+        kprintf("[PAULA] Starting audio on CPU%d\n", paula_boot.core);
         __atomic_store_n(&paula_worker_go, 1, __ATOMIC_RELEASE);
         __asm__ volatile("sev" ::: "memory");
     } else if (paula_state == PAULA_CORE_SERIAL) {
         kprintf("[PAULA] CPU1 reserved for asynchronous serial logging; Paula disabled\n");
     } else if (paula_state == PAULA_CORE_PPC) {
         kprintf("[PAULA] CPU3 reserved for PPC emulation; Paula disabled\n");
+    } else if (paula_boot.enabled) {
+        kprintf("[PAULA] CPU%d unavailable; Paula disabled\n", paula_boot.core);
     } else {
-        kprintf("[PAULA] CPU%d unavailable; Paula disabled\n", PAULA_AUDIO_CORE);
+        kprintf("[PAULA] Disabled by boot configuration\n");
     }
 #endif
     M68K_StartEmu(0, NULL);

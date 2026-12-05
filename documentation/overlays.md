@@ -91,13 +91,36 @@ Main overlay controlling behavior of Emu68 with following parameters:
 
 ### paula.dtbo
 
-Startup waveform reconstruction for builds with `PAULA_HDMI=ON`. Load this
-separate overlay in `config.txt` (do not replace your existing `emu68` overlay).
-For example:
+Boot configuration for builds with `PAULA_HDMI=ON`. Load this separate
+`paula.dtbo` overlay in `config.txt` (do not replace your existing `emu68`
+overlay). Live HDMI audio is **disabled by default**, including when the overlay
+is missing or an older reconstruction-only overlay is installed. Enable it
+explicitly, for example:
 
 ```
-dtoverlay=paula,reconstruction=blep
+dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 ```
+
+| Parameter | Values | Default |
+| --- | --- | --- |
+| `enabled` | `on`, `off` (or bare `enabled` to enable) | off |
+| `core` | 1 or 3 | CMake `PAULA_AUDIO_CORE` (normally 1) |
+| `latency` | 0–50 milliseconds | CMake `PAULA_REPLAY_LATENCY_MS` (normally 50) |
+| `hdmi_port` | `auto`, `0`, `1` | auto |
+| `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | CMake reconstruction default |
+
+A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
+`PAULA_HDMI` cannot start live HDMI audio from this overlay. Use the updated
+`paula.dtbo` with the updated kernel, and reboot the Pi to reload `config.txt`.
+
+CPU1 belongs to asynchronous serial logging if enabled; CPU3 belongs to PPC
+emulation if enabled. CPU0 and CPU2 are not supported. An invalid core or a
+conflict disables Paula instead of moving it to another core. Invalid latency
+and HDMI port values fall back to the build default and auto, respectively.
+Auto prefers the CMake `PAULA_HDMI_PORT` (normally 0), using the other port if
+its HDMI packet RAM is enabled and the preferred port is not. An explicit port
+never falls back to the other port. HDMI firmware setup and clock requirements
+are unchanged; a busy or unavailable selected port is not driven.
 
 | `reconstruction` | Description |
 | --- | --- |
@@ -108,13 +131,18 @@ dtoverlay=paula,reconstruction=blep
 | `sinc` | Windowed-sinc reconstruction |
 | `blep` | Band-limited step reconstruction |
 
-Names are lowercase. An omitted or unrecognized value retains the build default
-(nearest unless one of the `PAULA_DEFAULT_*` options was enabled). An explicit
-`nearest` overrides even a non-nearest build default. The overlay selects the
-startup mode only: the existing PaulaMixer v5 commands may still change it during
-playback. Runtime changes do not modify `config.txt`. The overlay does not enable
-Paula HDMI or override audio-core conflict handling. Reboot the Pi to reload
-`config.txt`.
+Names are lowercase. An omitted or unrecognized reconstruction value retains
+the build default (normally nearest). The overlay selects startup settings;
+PaulaMixer v5 commands may still change the reconstruction mode during
+playback. Runtime commands do not change `config.txt` or the worker core.
+
+With live HDMI disabled or its selected core occupied, the capture ring, cache
+service and audio worker remain inactive. Compiled buffers remain reserved.
+An independent capture-only or boot-tone-only developer build retains its
+original behaviour. In a combined live-HDMI/boot-tone build, the tone is also
+skipped when live HDMI is disabled or its core is unavailable. The tone uses the
+compile-time HDMI port. Diagnostic features and correctness experiments remain
+compile-time options for now.
 
 ### diagnostic.dtbo
 This overlay controls several diagnostic features of Emu68 with following parameters:
