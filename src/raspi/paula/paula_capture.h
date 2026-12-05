@@ -10,6 +10,18 @@ static inline void paula_capture_access(uint32_t address, uint64_t hi,
 {
     if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) return;
     if (address < PAULA_MIRROR_CHIP_LIMIT) paula_mirror_write(address,hi,lo,size);
+#ifdef PAULA_HDMI
+    if (address >= 0xbfe000u && address < 0xbff000u) {
+        for (unsigned i=0;i<size;++i) {
+            const uint32_t a=(address+i)&0xffff01u;
+            if (a!=PAULA_CIA_PRA && a!=PAULA_CIA_DDRA) continue;
+            const unsigned shift=(size==16?8u:size)-1u-(i&7u);
+            const uint64_t part=i>=8?lo:hi;
+            paula_mirror_cia_write(a,(unsigned)(part>>(shift*8u))&255u);
+        }
+        return;
+    }
+#endif
     if (address < 0xdff000u || address >= 0xdff200u) return;
     if (size == 1 || (address & 1u)) return;
     for (unsigned i=0; i<size; i+=2) {

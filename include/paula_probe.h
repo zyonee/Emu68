@@ -132,6 +132,9 @@ enum {
 #define PP_BLOCK_RELOADS 117u
 #define PP_BLOCK_DIFFERENT 118u
 #define PP_BLOCK_FALLBACKS 119u
+#define PP_FILTER_MODE 120u
+#define PP_FILTER_HARDWARE 121u
+#define PP_FILTER_ACTIVE 122u
 #define PD_SIGNATURE 0x50444934u
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);

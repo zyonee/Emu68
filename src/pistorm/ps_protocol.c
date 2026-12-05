@@ -18,6 +18,9 @@
 #include "M68k.h"
 #include "cache.h"
 #include "intc.h"
+#ifdef PAULA_HDMI
+#include "../raspi/paula/paula_mirror.h"
+#endif
 
 extern struct M68KState *__m68k_state;
 
@@ -2350,6 +2353,9 @@ void ps_send_reset()
 
     kprintf("[PS] CPU sending RESET\n");
     ps_set_control(CONTROL_DRIVE_RESET);
+#ifdef PAULA_HDMI
+    paula_mirror_cia_seed(0,0);
+#endif
     usleep(150000);
 
     kprintf("[PS] CPU clearing \n");

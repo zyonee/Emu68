@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "paula_boot.h"
+#include "paula_led.h"
 
 #define BOOT_DEFAULT_CELL UINT32_MAX
 paula_boot_config paula_boot;
@@ -26,7 +27,7 @@ unsigned paula_boot_resolve(paula_boot_config *out, paula_boot_property enabled,
 {
     unsigned errors=0;
     uint32_t v;
-    *out=(paula_boot_config){0,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT,1,100,100};
+    *out=(paula_boot_config){0,PAULA_AUDIO_CORE,PAULA_REPLAY_LATENCY_MS,PAULA_HDMI_PORT,1,100,100,PAULA_LED_AUTO};
     /* Raspberry Pi boolean override adds/removes a zero-length property. */
     if (enabled.present) {
         if (enabled.length==0) out->enabled=1;
@@ -62,6 +63,15 @@ unsigned paula_boot_resolve_mixer(paula_boot_config *out, paula_boot_property vo
 {
     return percent(volume,&out->volume,PAULA_BOOT_BAD_VOLUME) |
            percent(stereo,&out->stereo,PAULA_BOOT_BAD_STEREO);
+}
+unsigned paula_boot_resolve_filter(paula_boot_config *out, paula_boot_property filter)
+{
+    out->filter=PAULA_LED_AUTO;
+    if (!filter.present || matches(filter,"auto")) return 0;
+    if (matches(filter,"off")) out->filter=PAULA_LED_OFF;
+    else if (matches(filter,"on")) out->filter=PAULA_LED_ON;
+    else return PAULA_BOOT_BAD_FILTER;
+    return 0;
 }
 unsigned paula_boot_core_state(const paula_boot_config *cfg, unsigned cpu,
                                int async_log, int ppc_enabled)

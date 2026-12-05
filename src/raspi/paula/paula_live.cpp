@@ -6,6 +6,7 @@
 #include "paula_live.h"
 #include "paula_mirror.h"
 #include "paula_probe.h"
+#include "paula_led_filter.h"
 
 inline void *operator new(__SIZE_TYPE__, void *p) noexcept { return p; }
 
@@ -19,6 +20,7 @@ unsigned waiting_for_cache = 0u;
 float output_gate = 1.0f;
 float last_left = 0.0f, last_right = 0.0f;
 unsigned prefetch_countdown = 0u;
+PaulaLedFilter led_filter;
 
 amiga::Paula::Interp mixer_interp(uint32_t word) noexcept
 {
@@ -187,8 +189,29 @@ void virtual_irq(uint16_t mask)
 }
 }
 
+extern "C" void paula_live_filter_configure(unsigned mode)
+{
+    led_filter.configure(mode);
+    paula_probe_set(PP_FILTER_MODE,led_filter.mode);
+    paula_probe_set(PP_FILTER_HARDWARE,0);
+    paula_probe_set(PP_FILTER_ACTIVE,led_filter.target());
+}
+extern "C" void paula_live_filter_hardware(unsigned on)
+{
+    led_filter.setHardware(on);
+    paula_probe_set(PP_FILTER_HARDWARE,led_filter.hardware);
+    paula_probe_set(PP_FILTER_ACTIVE,led_filter.target());
+}
+extern "C" int paula_live_filter_event(uint32_t address,uint16_t value,unsigned width)
+{
+    if (address!=PAULA_LED_EVENT) return 0;
+    if (width==1 && value<=1) paula_live_filter_hardware(value);
+    else paula_probe_add(PP_IGNORED,1);
+    return 1;
+}
 extern "C" void paula_live_init(void)
 {
+    paula_live_filter_configure(PAULA_LED_AUTO);
     core = new (storage) amiga::Paula(amiga::kPalColorClockHz);
     core->setReadByteCallback(read_sample);
     core->setInterruptCallback(virtual_irq);
@@ -217,6 +240,7 @@ extern "C" void paula_live_init(void)
 extern "C" void paula_live_reset(void)
 {
     if (core) core->reset();
+    led_filter.reset();
 #ifdef PAULA_DMA_BLOCK_QUEUE
     block_reset();
 #endif
@@ -357,6 +381,7 @@ extern "C" void paula_live_render(float *left, float *right, unsigned frames)
         float l=0.0f, r=0.0f;
         paula_mirror_render_begin();
         core->render(&l,&r,1,48000.0);
+        led_filter.process(l,r);
         if (paula_mirror_render_missed()) {
             if (!waiting_for_cache) {
                 waiting_for_cache=1u;
