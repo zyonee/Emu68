@@ -12,8 +12,9 @@ template<typename T> static void emit(const std::vector<T>& v) {
     fwrite(&n,sizeof(n),1,stdout);
     fwrite(v.data(),sizeof(T),v.size(),stdout);
 }
-static void dump(const Result& r) {
-    emit(r.l); emit(r.r); emit(r.reads); emit(r.irqs); emit(r.reloads);
+static void dump(const Result& r, bool timingOnly) {
+    if (!timingOnly) { emit(r.l); emit(r.r); }
+    emit(r.reads); emit(r.irqs); emit(r.reloads);
 }
 static Result changes(int m) {
     Paula p;
@@ -85,6 +86,7 @@ int main(int argc,char** argv) {
         for(int m=0;m<5;++m) bench(m,true);
         return 0;
     }
-    for(bool ahi:{false,true}) for(int m=0;m<6;++m) dump(run(m,ahi));
-    for(int m=0;m<5;++m) dump(changes(m));
+    const bool timingOnly=argc==2 && !strcmp(argv[1],"--timing-only");
+    for(bool ahi:{false,true}) for(int m=0;m<6;++m) dump(run(m,ahi),timingOnly);
+    for(int m=0;m<5;++m) dump(changes(m),timingOnly);
 }
