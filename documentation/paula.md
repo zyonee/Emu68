@@ -85,7 +85,25 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 
 Hardware testing to date has primarily used an A1200 with PiStorm32-Lite and a 2 GiB CM4. Native MOD playback, selected demos, AHI streaming, mixer controls and software-controlled LED filtering have been tested by the fork maintainer. This is not a cycle-exact replacement for Paula, and other hardware configurations and software still need compatibility testing.
 
-Direct AUDxDAT playback and audio modulation are not implemented faithfully. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. Audio modulation is not implemented. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+
+## Direct audio hardware smoke test
+
+`sh scripts/paula/test_manual_audio.sh` tests the manual renderer on the host.
+For a physical Amiga, `scripts/paula/amiga/manual_audio_test.c` is a small
+NDK-based CLI test (build with an AmigaOS C compiler, e.g.
+`m68k-amigaos-gcc -O2 manual_audio_test.c -o PaulaManualTest`). Stop all
+other audio software first, because it requests channels 0 and 1 at maximum
+allocation precedence. Use a low listening volume. It writes one CPU-fed
+word every two DOS ticks with DMA disabled, first left then right, and resets and
+frees its channels when done. Expect two low buzzing pulse trains separated
+by silence. The test source is provided for hardware validation; it is not
+part of the Emu68 target build. No AmigaOS compiler was used to validate it.
+
+Manual playback is based on the Amiga Hardware Reference Manual, chapter 5,
+[Using direct (non-DMA) audio output and the audio state machine](https://www.amigarealm.com/computing/knowledge/hardref/ch5.htm).
+The renderer deliberately approximates this state machine at its existing
+48 kHz replay granularity; it does not replace physical interrupt delivery.
 
 ## Host checks
 
@@ -96,6 +114,7 @@ python3 scripts/paula/test_build_config.py
 sh scripts/paula/test_boot_config.sh
 sh scripts/paula/test_startup_overlay.sh
 python3 scripts/paula/test_mixer_tools.py
+sh scripts/paula/test_manual_audio.sh
 sh scripts/paula/test_performance.sh HEAD
 ```
 
