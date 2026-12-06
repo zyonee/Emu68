@@ -910,6 +910,7 @@ void boot(void *dtree)
     __asm__ volatile("msr SCTLR_EL1, %0"::"r"(tmp));
 
     globals.debug_port_addr = 0xdeadbeef;
+    globals.putmsg_port_addr = 0xbfff04;
 
     /* Initialize tlsf */
     tlsf = tlsf_init_with_memory(&__bootstrap_end, pool_size);
@@ -1177,6 +1178,7 @@ void boot(void *dtree)
         }
 
         dt_add_property(e, "debug-port", &globals.debug_port_addr, 4);
+        dt_add_property(e, "putmsg-addr", &globals.putmsg_port_addr, 4);
 
         if ((p = dt_find_property(dt_find_node("/emu68"), "vc4-mem"))) {
             uint32_t *reg = p->op_value;
