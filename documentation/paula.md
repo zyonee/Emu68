@@ -467,17 +467,34 @@ sh scripts/paula/amiga/build_mixer.sh
 Or compile explicitly:
 
 ```sh
-m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra -Iinclude scripts/paula/amiga/paula_mixer.c -o PaulaMixer
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -fomit-frame-pointer -Wall -Wextra -Iinclude scripts/paula/amiga/paula_mixer.c -o PaulaMixer
 ```
 
-Copy `PaulaMixer` to the Amiga, `Protect PaulaMixer +e` if needed, and run
-it from Shell on the supported Paula HDMI fork only. It opens a small
-window on the default public screen (420 x 158 client pixels plus borders,
-Topaz 8). The startup confirmation precedes all probe access: the magic
-address is fork-specific, and attempting to read it on an unsupported
-machine or firmware is not guaranteed to be safe. A mismatch after access
-is reported, not used as a control interface. A v5 probe is required;
-ordinary diagnostic tracing is not required.
+Copy `PaulaMixer` and `PaulaMixer.info` to the same Amiga directory,
+`Protect PaulaMixer +e` if needed, and launch from Shell or double-click
+its Workbench tool icon. The build script copies a palette-bearing 32-colour ColorIcon (GlowIcon-style),
+with normal/selected images, a classic four-colour fallback and a 32 KiB
+stack, beside the executable. The
+manual compiler command above requires copying the icon separately from
+`scripts/paula/amiga/PaulaMixer.info`. The icon can be regenerated with
+`python3 scripts/paula/amiga/build_mixer_icon.py`.
+
+Stage 8C.1 removes the startup confirmation. Before accessing any private
+probe address, the GUI uses Exec `OpenResource("devicetree.resource")`
+and the resource's public vectors to look up `/emu68` and its kernel-added
+`zyonee,paula-mixer` property. All six big-endian cells (probe magic, address,
+version, size, mixer magic and version) must match. This property is published
+by a firmware compiled with PAULA_HDMI, not by the overlay. It describes
+ABI availability even when the audio worker is disabled. A stock Amiga,
+ordinary Emu68, missing resource (e.g. unavailable Zorro ROM board), or
+pre-8C.1 fork is rejected without private address access. Only then are the
+probe magic/version checks performed. This is safe discovery on normal
+systems, not authentication against deliberately forged resources or
+modified device trees. No exception handler or arbitrary memory scanning.
+The legacy CLI tools still use their original direct probe access.
+
+The GUI opens a small window on the default public screen (420 x 158 client
+pixels plus borders, Topaz 8). Ordinary diagnostic tracing is not required.
 
 The two sliders send updates on release. The reconstruction cycle selects
 nearest, linear, cubic, sinc or BLEP. The four mute checkboxes label physical
@@ -508,3 +525,7 @@ Stage 8C also changes the default replay timing to `subframe` following the
 maintainer's successful 8B listening tests. Explicit `timing=frame` remains
 available. Install the matching overlay and power-cycle after kernel/overlay
 changes. If an old overlay explicitly supplies `frame`, it remains selected.
+
+Stage 8C.1 host tests: `sh scripts/paula/test_mixer_discovery.sh` checks
+capability validation and the reproducible icon's binary layout. The
+resource vector calls and actual Workbench launch still need native testing.

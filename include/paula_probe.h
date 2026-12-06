@@ -45,6 +45,11 @@ enum {
  */
 #define PAULA_MIXER_MAGIC 0x504d4958u
 #define PAULA_MIXER_VERSION 5u
+/* Kernel-published capability, NOT an overlay parameter. Six big-endian
+ * cells on /emu68, present only in a Paula HDMI-capable firmware build. */
+#define PAULA_MIXER_CAP_PROPERTY "zyonee,paula-mixer"
+#define PAULA_MIXER_CAP_VALUES { PAULA_PROBE_MAGIC, PAULA_PROBE_BASE, \
+    PAULA_PROBE_VERSION, PAULA_PROBE_WORDS, PAULA_MIXER_MAGIC, PAULA_MIXER_VERSION }
 #define PM_MAGIC 96u
 #define PM_VERSION 97u
 #define PM_REQUEST 98u
