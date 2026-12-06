@@ -139,6 +139,12 @@ public:
     // that.
     void render(float* outL, float* outR, int frames, double outSr) noexcept;
 
+    // Experimental event-split frame: advance consecutive normalized intervals
+    // [begin,end] without consuming an output sample, then finish exactly once.
+    // Register writes may occur between segments. Never interleave with render().
+    void advanceFrameSegment(double begin, double end, double outSr) noexcept;
+    void finishFrame(float* outL, float* outR) noexcept;
+
     void setClockHz(double hz) noexcept { clockHz_ = hz; }
     double clockHz() const noexcept { return clockHz_; }
 
@@ -230,6 +236,12 @@ private:
         int8_t blepLast = 0;
     };
 
+    void prepareRate_(double outSr) noexcept;
+    double advanceChannel_(Channel& c, int chIdx, double secondsPerOutFrame,
+                           double begin, double end) noexcept;
+    void mixChannel_(Channel& c, int chIdx, double step, float& mixOut) noexcept;
+    template<bool alreadyAdvanced>
+    void mixFrame_(float* outL, float* outR) noexcept;
     void serviceChannel_(Channel& c, int chIdx,
                          double samplesPerOutFrame,
                          float& mixOut) noexcept;

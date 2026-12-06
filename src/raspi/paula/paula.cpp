@@ -415,9 +415,9 @@ float Paula::blepOutput_(Channel& c) noexcept {
     return out;
 }
 
-void Paula::serviceChannel_(Channel& c, int chIdx,
-                            double samplesPerOutFrame,
-                            float& mixOut) noexcept {
+inline double Paula::advanceChannel_(Channel& c, int chIdx,
+                              double samplesPerOutFrame,
+                              double begin, double end) noexcept {
     // Preserve the original operation order (division followed by multiply).
     // Period, input clock and output rate are constant for most frames.
     if (c.cachedPeriod != c.period) {
@@ -428,11 +428,10 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     const double step = c.cachedStep;
 
     const bool useBlep = interp_ == Interp::Blep;
-    // Register replay may have reset curOut between output frames. Account for
-    // that step at the beginning of the interval (register timing is quantized
-    // to the existing replay frame). Do not clear the pending filter tail.
-    if (useBlep) blepTransition_(c, 1.0);
-    c.phase += step;
+    // A CPU write may have changed the DAC at the segment's beginning.
+    // BLEP age is relative to the final output sample, not the segment end.
+    if (useBlep) blepTransition_(c, 1.0 - begin);
+    c.phase += step * (end - begin);
     // A stopped, fully drained voice has no sample or history changes left.
     // Within this bounded range, subtracting integer ones is exact in
     // binary64: the exponent can only decrease. Removing the integer part
@@ -450,13 +449,18 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
         // Remaining fractional source phase / step is the age in output frames.
         // This also handles multiple transitions in one output frame.
         if (useBlep && c.curOut != c.blepLast)
-            blepTransition_(c, c.phase / step);
+            blepTransition_(c, (1.0 - end) + c.phase / step);
         if (c.manualMode || (!c.dmaWantsRestart && read_)) {
             c.sincHead = (c.sincHead - 1u) & 31u;
             c.sincHistory[c.sincHead] = c.curOut;
         }
     }
 
+    return step;
+}
+
+inline void Paula::mixChannel_(Channel& c, int chIdx, double step, float& mixOut) noexcept {
+    const bool useBlep = interp_ == Interp::Blep;
     // resample. nearest = zero-order hold (bright, the amiga default); linear =
     // one-tap interp between the current and next source sample (softer).
     float interp;
@@ -505,46 +509,70 @@ void Paula::serviceChannel_(Channel& c, int chIdx,
     }
 }
 
-void Paula::render(float* outL, float* outR, int frames, double outSr) noexcept {
-    if (frames <= 0 || outSr <= 0.0) {
-        return;
-    }
+inline void Paula::serviceChannel_(Channel& c, int chIdx, double secondsPerOutFrame,
+                            float& mixOut) noexcept {
+    const double step = advanceChannel_(c, chIdx, secondsPerOutFrame, 0.0, 1.0);
+    mixChannel_(c, chIdx, step, mixOut);
+}
+
+void Paula::prepareRate_(double outSr) noexcept {
     if (cachedOutSr_ != outSr || cachedClockHz_ != clockHz_) {
         cachedOutSr_ = outSr;
         cachedClockHz_ = clockHz_;
         secondsPerOutFrame_ = 1.0 / outSr;
         for (auto& c : channels_) c.cachedPeriod = 0;
     }
-    const double secondsPerOutFrame = secondsPerOutFrame_;
+}
 
+void Paula::advanceFrameSegment(double begin, double end, double outSr) noexcept {
+    if (!(begin >= 0.0 && end <= 1.0 && end > begin && outSr > 0.0)) return;
+    prepareRate_(outSr);
+    for (int ch = 0; ch < kPaulaChannels; ++ch)
+        advanceChannel_(channels_[ch], ch, secondsPerOutFrame_, begin, end);
+}
+
+void Paula::finishFrame(float* outL, float* outR) noexcept {
+    mixFrame_<true>(outL, outR);
+}
+
+template<bool alreadyAdvanced>
+void Paula::mixFrame_(float* outL, float* outR) noexcept {
     // stereo-separation cross-blend: a hard-panned LRRL voice bleeds (1-sep)/2
     // into the opposite side. sep=1.0 -> exact hard-pan; sep<1 -> natural image.
     /* 2 ms linear output-only transitions. DMA, sample pointers and
      * the physical Paula are never affected by the mixer mute state. */
     const float step = 1.0f / 96.0f;
-    for (int f = 0; f < frames; ++f) {
-        float delta = stereoSep_ - stereoCurrent_;
-        if (delta > step) delta=step;
-        if (delta < -step) delta=-step;
-        stereoCurrent_ += delta;
-        const float toOpp = (1.0f - stereoCurrent_) * 0.5f;
-        const float toSame = 1.0f - toOpp;
-        float l = 0.0f, r = 0.0f;
-        for (int ch = 0; ch < kPaulaChannels; ++ch) {
-            float mono = 0.0f;
-            serviceChannel_(channels_[ch], ch, secondsPerOutFrame, mono);
-            const float target = channelMuted_[ch] ? 0.0f : 1.0f;
-            float d = target - channelMixGain_[ch];
-            if (d > step) d=step;
-            if (d < -step) d=-step;
-            channelMixGain_[ch] += d;
-            mono *= channelMixGain_[ch];
-            if (channelStereoSide(ch) < 0) { l += mono * toSame; r += mono * toOpp; }
-            else                           { r += mono * toSame; l += mono * toOpp; }
-        }
-        outL[f] = l;
-        outR[f] = r;
+    float delta = stereoSep_ - stereoCurrent_;
+    if (delta > step) delta=step;
+    if (delta < -step) delta=-step;
+    stereoCurrent_ += delta;
+    const float toOpp = (1.0f - stereoCurrent_) * 0.5f;
+    const float toSame = 1.0f - toOpp;
+    float l = 0.0f, r = 0.0f;
+    for (int ch = 0; ch < kPaulaChannels; ++ch) {
+        float mono = 0.0f;
+        if constexpr (alreadyAdvanced)
+            mixChannel_(channels_[ch], ch, channels_[ch].cachedStep, mono);
+        else
+            serviceChannel_(channels_[ch], ch, secondsPerOutFrame_, mono);
+        const float target = channelMuted_[ch] ? 0.0f : 1.0f;
+        float d = target - channelMixGain_[ch];
+        if (d > step) d=step;
+        if (d < -step) d=-step;
+        channelMixGain_[ch] += d;
+        mono *= channelMixGain_[ch];
+        if (channelStereoSide(ch) < 0) { l += mono * toSame; r += mono * toOpp; }
+        else                           { r += mono * toSame; l += mono * toOpp; }
     }
+    *outL = l;
+    *outR = r;
+}
+
+void Paula::render(float* outL, float* outR, int frames, double outSr) noexcept {
+    if (frames <= 0 || outSr <= 0.0) return;
+    prepareRate_(outSr);
+    for (int f = 0; f < frames; ++f)
+        mixFrame_<false>(&outL[f], &outR[f]);
 }
 
 Paula::FetchState Paula::fetchState(int ch) const noexcept {

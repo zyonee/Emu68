@@ -112,6 +112,7 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
 | `filter` | `auto`, `on`, `off` (A1200 switchable LED filter) | auto |
 | `analog` | `a1200`, `raw` (fixed analog response) | a1200 |
+| `timing` | `frame`, `subframe` (experimental CPU register event timing) | frame |
 
 A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
 `PAULA_HDMI` cannot start live HDMI audio from this overlay. Use the updated
@@ -159,6 +160,13 @@ only those new fixed sections, retaining the selected `filter` policy. Invalid
 or omitted analog values select `a1200`. Both are boot-only settings. See
 [fixed analog output response](paula.md#fixed-analog-output-response-stage-8a)
 for component values and limitations.
+
+`timing=frame` preserves the established replay model. `timing=subframe`
+optionally splits the 48 kHz frame at observed CPU register-write timestamps;
+output filters, BLEP rings and mixer controls still advance once per frame.
+This experimental mode is not cycle-exact and is opt-in pending hardware
+validation. Invalid or absent values select `frame`. See
+[CPU register event sub-frame timing](paula.md#cpu-register-event-sub-frame-timing-stage-8b).
 
 Generate AmigaOS commands with `python3 scripts/paula/build_mixer_tools.py OUT`.
 Copy `PaulaVolume` and `PaulaStereo` to C: and set executable protection if

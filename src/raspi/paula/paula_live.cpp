@@ -323,62 +323,88 @@ extern "C" void paula_live_prefetch(void)
     }
 }
 
+/* Start cache-miss tracking and periodic prefetch once per output frame,
+ * never once per register event. The worker owns all of this state. */
+extern "C" void paula_live_frame_begin(void)
+{
+    if (!core) return;
+    paula_live_mixer_apply();
+    if (!prefetch_countdown) {
+        paula_live_prefetch();
+        prefetch_countdown=32u;
+    }
+    --prefetch_countdown;
+    paula_mirror_render_begin();
+}
+
+extern "C" void paula_live_frame_advance(double begin, double end)
+{
+    if (core) core->advanceFrameSegment(begin,end,48000.0);
+}
+
+static void finish_output(float l,float r,float *left,float *right)
+{
+    analog_filter.pre(l,r);
+    led_filter.process(l,r);
+    analog_filter.post(l,r);
+    /* DMA time advances even on cache misses; conceal the output only. */
+    if (paula_mirror_render_missed()) {
+        if (!waiting_for_cache) {
+            waiting_for_cache=1u;
+            prefetch_countdown=0u;
+        }
+        paula_probe_add(PP_CACHE_WAIT_FRAMES,1u);
+        output_gate-=1.0f/96.0f;
+        if (output_gate<0.0f) output_gate=0.0f;
+        *left=last_left*output_gate;
+        *right=last_right*output_gate;
+        return;
+    }
+    if (waiting_for_cache) {
+        waiting_for_cache=0u;
+        paula_probe_add(PP_CACHE_WAIT_RECOVERIES,1u);
+    }
+    float delta=master_target-master_gain;
+    const float step=1.0f/96.0f;
+    if(delta>step) delta=step;
+    if(delta< -step) delta= -step;
+    master_gain+=delta;
+    l*=master_gain;
+    r*=master_gain;
+    last_left=l;
+    last_right=r;
+    if (output_gate<1.0f) {
+        output_gate+=1.0f/96.0f;
+        if (output_gate>1.0f) output_gate=1.0f;
+    }
+    *left=l*output_gate;
+    *right=r*output_gate;
+}
+
+extern "C" void paula_live_frame_finish(float *left, float *right)
+{
+    if (!core) return;
+    float l=0.0f,r=0.0f;
+    core->finishFrame(&l,&r);
+    finish_output(l,r,left,right);
+    paula_probe_add(PP_RENDER_FRAMES,1u);
+}
+
 extern "C" void paula_live_render(float *left, float *right, unsigned frames)
 {
     if (!core) return;
     paula_live_mixer_apply();
     for (unsigned i=0;i<frames;++i) {
-        /* Refresh ahead of the live cursor, including during recovery.
-         * One full request sweep every 32 output frames; no busy waiting. */
+        // Preserve the established full-frame path and channel order.
         if (!prefetch_countdown) {
             paula_live_prefetch();
             prefetch_countdown=32u;
         }
         --prefetch_countdown;
-
-        /* DMA time must advance even when sample data is unavailable.
-         * The replay clock and physical Paula do not pause for cache misses.
-         * Missing bytes are zero-filled by the cache; conceal the affected
-         * output frame, but commit the DMA cursor, phase and virtual IRQs. */
-        float l=0.0f, r=0.0f;
+        float l=0.0f,r=0.0f;
         paula_mirror_render_begin();
         core->render(&l,&r,1,48000.0);
-        analog_filter.pre(l,r);
-        led_filter.process(l,r);
-        analog_filter.post(l,r);
-        if (paula_mirror_render_missed()) {
-            if (!waiting_for_cache) {
-                waiting_for_cache=1u;
-                prefetch_countdown=0u;
-            }
-            paula_probe_add(PP_CACHE_WAIT_FRAMES,1u);
-            /* Fade the last valid output to silence while DMA advances. */
-            output_gate-=1.0f/96.0f;
-            if (output_gate<0.0f) output_gate=0.0f;
-            left[i]=last_left*output_gate;
-            right[i]=last_right*output_gate;
-            continue;
-        }
-
-        if (waiting_for_cache) {
-            waiting_for_cache=0u;
-            paula_probe_add(PP_CACHE_WAIT_RECOVERIES,1u);
-        }
-        float delta=master_target-master_gain;
-        const float step=1.0f/96.0f;
-        if(delta>step) delta=step;
-        if(delta< -step) delta= -step;
-        master_gain+=delta;
-        l*=master_gain;
-        r*=master_gain;
-        last_left=l;
-        last_right=r;
-        if (output_gate<1.0f) {
-            output_gate+=1.0f/96.0f;
-            if (output_gate>1.0f) output_gate=1.0f;
-        }
-        left[i]=l*output_gate;
-        right[i]=r*output_gate;
+        finish_output(l,r,&left[i],&right[i]);
     }
     paula_probe_add(PP_RENDER_FRAMES,frames);
 }
