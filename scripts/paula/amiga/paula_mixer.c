@@ -18,10 +18,11 @@
 #include <proto/gadtools.h>
 #include <stdio.h>
 #include "mixer_control.h"
+#include "mixer_discovery.h"
 
 struct IntuitionBase *IntuitionBase;
 struct Library *GadToolsBase;
-static const char version[] __attribute__((used)) = "\0$VER: PaulaMixer 1.0 (6.12.2026)";
+static const char version[] __attribute__((used)) = "\0$VER: PaulaMixer 1.1 (6.12.2026)";
 #define PROBE ((volatile uint32_t *)PAULA_PROBE_BASE)
 #define CLIENT_W 420
 #define CLIENT_H 158
@@ -44,6 +45,38 @@ static LONG requester(STRPTR text, STRPTR buttons)
     struct EasyStruct e={sizeof(struct EasyStruct),0,"PaulaMixer",text,buttons};
     return EasyRequestArgs(NULL,&e,NULL,NULL);
 }
+/* The resource's public SFD declares A0/A1 arguments and six-byte vectors:
+ * OpenKey -6, CloseKey -12, FindProperty -24, GetPropLen -36,
+ * GetPropValue -48. Use the existing ROM resource without requiring its SDK.
+ * GCC's Amiga register ABI returns values in D0; A0/A1/D1 are scratch.
+ */
+#define DT_CALL(offset, base, arg0, arg1) ({ \
+    register APTR dt_a6 __asm__("a6")=(base); \
+    register APTR dt_a0 __asm__("a0")=(APTR)(arg0); \
+    register APTR dt_a1 __asm__("a1")=(APTR)(arg1); \
+    register ULONG dt_d0 __asm__("d0"); \
+    __asm__ volatile("jsr %%a6@(" #offset ":W)" \
+        : "=r"(dt_d0), "+r"(dt_a0), "+r"(dt_a1) \
+        : "r"(dt_a6) : "d1", "cc", "memory"); \
+    dt_d0; \
+})
+static int host_advertises_mixer(void)
+{
+    APTR base=OpenResource("devicetree.resource");
+    if (!base) return 0;
+    APTR key=(APTR)DT_CALL(-6,base,"/emu68",NULL);
+    if (!key) return 0;
+    APTR property=(APTR)DT_CALL(-24,base,key,PAULA_MIXER_CAP_PROPERTY);
+    int supported=0;
+    if (property) {
+        ULONG length=DT_CALL(-36,base,property,NULL);
+        const void *value=(const void *)DT_CALL(-48,base,property,NULL);
+        supported=mixer_capability_matches(value,length);
+    }
+    (void)DT_CALL(-12,base,key,NULL);
+    return supported;
+}
+/* Only called once the kernel capability has been validated. */
 static int compatible(void)
 {
     return PROBE[PP_MAGIC]==PAULA_PROBE_MAGIC &&
@@ -157,11 +190,13 @@ int main(void)
     if (!IntuitionBase) { puts("PaulaMixer requires AmigaOS 3.x (Intuition v39)."); return rc; }
     GadToolsBase=OpenLibrary("gadtools.library",39);
     if (!GadToolsBase) { requester("GadTools v39 is required.","OK"); goto cleanup; }
-    /* The magic address is fork-specific; reading it is NOT a safe universal
-     * hardware detection mechanism. Obtain explicit consent before probing. */
-    if (requester("Only run PaulaMixer on the Paula HDMI Emu68 fork.\n"
-                   "Other machines/builds may fault at the probe address.\n"
-                   "Continue on the supported fork?","Continue|Cancel")!=1) { rc=0; goto cleanup; }
+    /* Fail closed before any private MMIO access. A stock kernel or an old
+     * Paula fork, even with paula.dtbo installed, will not advertise this ABI. */
+    if (!host_advertises_mixer()) {
+        requester("Compatible Paula HDMI firmware not detected.\n"
+                  "Install an Emu68 build with PaulaMixer discovery support.","OK");
+        goto cleanup;
+    }
     if (!compatible()) { requester("PaulaMixer v5 probe not found or incompatible.","OK"); goto cleanup; }
     screen=LockPubScreen(NULL);
     if (!screen) { requester("Cannot lock the default public screen.","OK"); goto cleanup; }

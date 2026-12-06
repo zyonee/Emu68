@@ -669,6 +669,14 @@ void make_emu68_node()
     dt_add_property(e, "contributors", contributors, contributors_size);
     dt_add_property(e, "supporters", supporters, supporters_size);
 
+#ifdef PAULA_HDMI
+    /* Advertise the actual compiled-in ABI, even if audio is disabled at boot.
+     * Published before the guest device-tree resource is constructed. */
+    const uint32_t paula_mixer_capability[] = PAULA_MIXER_CAP_VALUES;
+    dt_add_property(e, PAULA_MIXER_CAP_PROPERTY, paula_mixer_capability,
+                    sizeof(paula_mixer_capability));
+#endif
+
     if (!dt_find_property(e, "logo-color"))
     {
         uint32_t color = 0;
