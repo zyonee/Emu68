@@ -16,7 +16,7 @@
                     stereo = <100>;
                     filter = "auto";
                     analog = "a1200";
-                    timing = "frame";
+                    timing = "subframe";
                 };
             };
         };

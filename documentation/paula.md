@@ -21,12 +21,12 @@ dtoverlay=paula,enabled=on
 Or configure the worker and output explicitly:
 
 ```ini
-dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto,analog=a1200,timing=frame
+dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto,analog=a1200,timing=subframe
 ```
 
 See the [overlay reference](overlays.md#pauladtbo) for the complete parameter table. With no overlay, or `enabled=off`, live capture, allocation and the worker are not activated. The optional boot tone is a separate developer feature: a tone-only build (`PAULA_HDMI_TEST=ON`, `PAULA_HDMI=OFF`) can still use HDMI independently of the overlay. In live builds the tone is gated by successful live capture startup.
 
-The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and the established frame-timed replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
+The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and sub-frame replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
 
 ### Migration from development stages
 
@@ -387,12 +387,13 @@ fixed response is mild and a large audible difference is not expected.
 
 ## CPU register event sub-frame timing (Stage 8B)
 
-`timing=frame` (default, including old overlays) retains the established
-48 kHz frame-quantized replay, with its original channel ordering. The
-experimental boot-only `timing=subframe` splits frames at observed register
-event timestamps. Install the matching `paula.dtbo`; malformed values fall
-back to `frame`. This mode is opt-in until hardware compatibility and CPU
-budget have been measured.
+`timing=frame` retains the established 48 kHz frame-quantized replay,
+with its original channel ordering. Boot-only `timing=subframe` splits
+frames at observed register event timestamps. Following the maintainer’s
+successful hardware listening tests, subframe is the default from Stage 8C
+(including absent or malformed properties). Install the matching `paula.dtbo`;
+an older overlay with an explicit `frame` property still selects frame.
+The full CM4 processing budget has not been measured.
 
 For an interval `[start,end)`, the worker waits until `end+latency` (one extra
 output frame versus the legacy path). It applies overdue and start-boundary
@@ -452,3 +453,58 @@ Also test native tracker/demo playback, 8/14-bit AHI (especially startup),
 manual playback, modulation, and all reconstruction modes. A profile-enabled
 build can be used to compare `PaulaPerf` frame processing times. If there is a
 regression, select `timing=frame` and retain the working configuration.
+
+## PaulaMixer graphical control (Stage 8C)
+
+The native AmigaOS 3.x application uses Intuition and GadTools v39, with
+no MUI, ReAction, AHI or audio.device dependency. Build from the repository
+root with the Amiga GCC toolchain (not the ARM toolchain):
+
+```sh
+sh scripts/paula/amiga/build_mixer.sh
+```
+
+Or compile explicitly:
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra -Iinclude scripts/paula/amiga/paula_mixer.c -o PaulaMixer
+```
+
+Copy `PaulaMixer` to the Amiga, `Protect PaulaMixer +e` if needed, and run
+it from Shell on the supported Paula HDMI fork only. It opens a small
+window on the default public screen (420 x 158 client pixels plus borders,
+Topaz 8). The startup confirmation precedes all probe access: the magic
+address is fork-specific, and attempting to read it on an unsupported
+machine or firmware is not guaranteed to be safe. A mismatch after access
+is reported, not used as a control interface. A v5 probe is required;
+ordinary diagnostic tracing is not required.
+
+The two sliders send updates on release. The reconstruction cycle selects
+nearest, linear, cubic, sinc or BLEP. The four mute checkboxes label physical
+Paula channels (0/3 left, 1/2 right) and mute only their HDMI contribution;
+DMA, interrupts and modulation continue. Boot defaults restores the exact
+mixer word from the overlay, not hardcoded volume/stereo values. Refresh
+reads the current request, including changes by the existing CLI commands.
+Closing the window leaves the last settings active. Neither the window nor
+its controls write `config.txt` or persist settings across a Pi restart.
+
+Each edit changes one field of a fresh validated mixer request, using the
+existing v5 register layout. Task switching is briefly forbidden during the
+read/modify/write to avoid lost updates from other normal AmigaOS tasks;
+the ARM worker is not paused. The status shows disabled/failure conditions,
+external requests, and requested versus worker-adopted settings (adoption
+is not completion of the gain ramps). No blocking acknowledgement wait.
+The LED indicator reports the effective replay state, not the physical LED
+or a new runtime filter override. Filter policy, fixed analog mode, replay
+timing, worker core, latency and HDMI port remain boot-only. No new firmware
+control registers are introduced. The old CLI tools remain compatible.
+
+Host control tests: `sh scripts/paula/test_mixer_control.sh`. They exercise
+field edits, invalid requests, renderer flag combinations, real firmware
+probe read/write behavior, boot defaults and worker acknowledgement. Native
+GUI compilation and behavior on AmigaOS still require target validation.
+
+Stage 8C also changes the default replay timing to `subframe` following the
+maintainer's successful 8B listening tests. Explicit `timing=frame` remains
+available. Install the matching overlay and power-cycle after kernel/overlay
+changes. If an old overlay explicitly supplies `frame`, it remains selected.
