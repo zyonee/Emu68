@@ -15,6 +15,7 @@
                     volume = <100>;
                     stereo = <100>;
                     filter = "auto";
+                    analog = "a1200";
                 };
             };
         };
@@ -29,5 +30,6 @@
         volume = <&paula>,"volume:0";
         stereo = <&paula>,"stereo:0";
         filter = <&paula>,"filter";
+        analog = <&paula>,"analog";
     };
 };

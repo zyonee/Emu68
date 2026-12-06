@@ -21,12 +21,12 @@ dtoverlay=paula,enabled=on
 Or configure the worker and output explicitly:
 
 ```ini
-dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto
+dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto,analog=a1200
 ```
 
 See the [overlay reference](overlays.md#pauladtbo) for the complete parameter table. With no overlay, or `enabled=off`, live capture, allocation and the worker are not activated. The optional boot tone is a separate developer feature: a tone-only build (`PAULA_HDMI_TEST=ON`, `PAULA_HDMI=OFF`) can still use HDMI independently of the overlay. In live builds the tone is gated by successful live capture startup.
 
-The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port and automatic LED filter. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
+The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter and the fixed A1200 analog response. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
 
 ### Migration from development stages
 
@@ -69,7 +69,7 @@ python3 scripts/paula/build_mixer_tools.py /tmp/paula-tools
 python3 scripts/paula/build_performance_tool.py /tmp/paula-tools/PaulaPerf
 ```
 
-Copy the commands to `C:` on the Amiga and set executable protection if necessary (`Protect C:PaulaBlep +e`, etc.). PaulaMixer v5 supports `PaulaNearest`, `PaulaLinear`, `PaulaCubic`, `PaulaSinc`, `PaulaBlep`, `PaulaVolume 0..100`, `PaulaStereo 0..100`. These commands change the active settings only; they do not edit the overlay. Filter overrides are boot configuration. `PaulaPerf` takes a read-only counter snapshot; enable `PAULA_PROFILE` to obtain meaningful processing-time measurements. Decode the snapshot with `scripts/paula/read_performance.py`.
+Copy the commands to `C:` on the Amiga and set executable protection if necessary (`Protect C:PaulaBlep +e`, etc.). PaulaMixer v5 supports `PaulaNearest`, `PaulaLinear`, `PaulaCubic`, `PaulaSinc`, `PaulaBlep`, `PaulaVolume 0..100`, `PaulaStereo 0..100`. These commands change the active settings only; they do not edit the overlay. LED filter and fixed analog response overrides are boot configuration. `PaulaPerf` takes a read-only counter snapshot; enable `PAULA_PROFILE` to obtain meaningful processing-time measurements. Decode the snapshot with `scripts/paula/read_performance.py`.
 
 ## Implementation overview
 
@@ -77,7 +77,7 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 - An 8192-entry bounded timestamped event queue feeds the selected secondary audio core. CPU0 alone services physical Chip RAM sample reads. The worker never accesses the physical bus directly.
 - The 2 MiB page cache (256-byte pages) uses generation tracking, bounded lookahead and write-through. The delayed sample view and 32768-entry write-history FIFO preserve observed CPU writes at the corresponding replay time. Early prefetch warms pages before the renderer needs them. On history overflow the worker falls back to the live cache; this is a recovery path, not a guarantee of correct historical data.
 - For recognized alternating AHI-style DMA programming, complete ordered descriptors are consumed at natural block reloads; unexpected sequences fall back to ordinary latched reload behaviour. No forced cursor re-anchoring is used.
-- All five waveform reconstruction modes share DMA timing. Cubic and sinc use sample history and introduce reconstruction delays; BLEP applies fractional-time DAC step corrections with a fixed 16-output-frame delay. The A1200 LED filter is modeled separately, follows observed CIA-A PA1 changes on the replay timeline, and supports forced on/off. Master gain and stereo width are independent output controls.
+- All five waveform reconstruction modes share DMA timing. Cubic and sinc use sample history and introduce reconstruction delays; BLEP applies fractional-time DAC step corrections with a fixed 16-output-frame delay. The A1200 LED filter is modeled separately, follows observed CIA-A PA1 changes on the replay timeline, and supports forced on/off. The fixed Rev.2 analog response is applied around the switched section, independently of LED state. Master gain and stereo width are independent output controls.
 - HDMI receives 48 kHz stereo PCM through the BCM2711 MAI audio path. Firmware must already have configured the HDMI port with compatible clocks. The code does not configure video modes or the HDMI clock tree.
 - 7.25 MiB of sample/history buffers are allocated from the kernel heap when capture is activated; disabled live audio does not reserve those large buffers. Smaller static metadata and optional diagnostic allocations remain.
 
@@ -85,7 +85,7 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 
 Hardware testing to date has primarily used an A1200 with PiStorm32-Lite and a 2 GiB CM4. Native MOD playback, selected demos, AHI streaming, mixer controls and software-controlled LED filtering have been tested by the fork maintainer. This is not a cycle-exact replacement for Paula, and other hardware configurations and software still need compatibility testing.
 
-CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Both ordinary AUDxVOL writes and volume attachment apply the averaged gain immediately on the modeled replay frame (bits 0–5 select 0–63; bit 6 forces 64). The former per-channel anti-click glide has been removed. This is not a cycle-exact model of the hardware PWM volume counter; sub-frame writes are not individually timed. Reconstruction operates on the sample waveform before gain is applied, so gain transitions are not individually band-limited by BLEP and are not delayed by the sample reconstruction latency. User-controlled master volume and stereo ramps remain independent. Intentional guest volume steps can now produce audible transients. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the switchable A1200 Rev.2 LED filter, not every fixed analog/coupling component. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Both ordinary AUDxVOL writes and volume attachment apply the averaged gain immediately on the modeled replay frame (bits 0–5 select 0–63; bit 6 forces 64). The former per-channel anti-click glide has been removed. This is not a cycle-exact model of the hardware PWM volume counter; sub-frame writes are not individually timed. Reconstruction operates on the sample waveform before gain is applied, so gain transitions are not individually band-limited by BLEP and are not delayed by the sample reconstruction latency. User-controlled master volume and stereo ramps remain independent. Intentional guest volume steps can now produce audible transients. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the normalized fixed and switchable A1200 Rev.2 responses, not absolute voltage, ultrasonic behavior, exact phase, other revisions, external analog inputs, or component nonlinearity. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
 
 ## Direct audio hardware smoke test
 
@@ -152,6 +152,7 @@ From the source root, with CMake, a host C/C++ compiler and Python 3:
 python3 scripts/paula/test_build_config.py
 sh scripts/paula/test_boot_config.sh
 sh scripts/paula/test_startup_overlay.sh
+sh scripts/paula/test_analog_filter.sh
 python3 scripts/paula/test_mixer_tools.py
 sh scripts/paula/test_manual_audio.sh
 sh scripts/paula/test_volume_attach.sh
@@ -316,3 +317,69 @@ An absent or different discrepancy count is inconclusive, not proof of
 blitter coherence. Return code 20 signals failure or an inconclusive test.
 This stage does not implement blitter cache coherence or bus-master write
 capture; those require a separate, validated timing/observation design.
+
+
+## Fixed analog output response (Stage 8A)
+
+The default `analog=a1200` models the linear, normalized frequency response of
+A1200 Rev.2 sheet 5 ([schematic, PDF page 6](https://www.amigawiki.de/dnl/schematics/A1200_R2.pdf)).
+The selected waveform reconstruction and averaged Paula channel gain feed
+an approximation of the first op-amp feedback pole, the existing independent
+switchable LED filter, then an AC-coupled output network:
+
+| Circuit | Rev.2 values | Calculated pole |
+| --- | --- | --- |
+| First op-amp feedback | R321/R331 680 ohm; C321/C331 6.8 nF | 34.419 kHz low-pass |
+| Output coupling and divider | C324/C334 22 uF; R324/R334 1 k; R325/R335 360 ohm | 5.319 Hz high-pass |
+| Output EMI shunt | E321/E331 0 ohm + 6.8 nF, with same divider | 88.421 kHz low-pass |
+
+The output poles are calculated together from the two-capacitor network,
+assuming a high-impedance external line input. With `Rs=1 k`, `Rl=360`,
+`C=22 uF`, `Cf=6.8 nF`, the normalized transfer is
+`s*C*(Rs+Rl)/(1+s*(C*(Rs+Rl)+Rl*Cf)+s*s*Rs*Rl*C*Cf)`.
+Pole splitting and unity midband normalization omit a constant ~0.0002 dB
+factor. We retain the existing PCM polarity and volume scale; the physical
+op-amp inversion, divider attenuation and absolute voltage are not modeled.
+The low-frequency pole is prewarped bilinear at 48 kHz. For both poles above
+Nyquist, stable first-order digital filters are magnitude-matched at 18 kHz
+rather than using bilinear low-passes with artificial zeros at Nyquist.
+The host spectral test compares actual float output with the analog magnitude
+at discrete frequencies: sampled error through 20 kHz is below 0.21 dB.
+This does not claim exact phase or ultrasonic response. External loading,
+noise, op-amp distortion, Paula PWM, analog inputs and other board revisions
+are outside this model. Filtering after reconstruction cannot undo existing
+aliasing. The existing per-channel reconstruction modes remain selectable.
+
+`analog=raw` bypasses **only** the new fixed sections, retaining the selected
+LED filter policy and the exact pre-8A live processing path. `filter=off`
+with `analog=a1200` still includes the fixed response and DC blocking.
+Use `analog=raw,filter=off` for unfiltered digital comparison. Missing or
+malformed analog properties select `a1200`. Install the matching overlay.
+These are boot-only settings, not new runtime mixer registers. Reset/recovery
+clears the fixed filter histories but preserves the selected mode. The
+worker continues filtering missing-data frames as in the existing LED path;
+cache-miss concealment and master-volume ramps remain downstream. No changes
+to the core DAC latch, DMA schedule, sample cache, replay or IRQ generation.
+Stereo crossfeed remains inside the renderer; its static linear mix commutes
+with identical left/right filters, but ramp timing is not a physical circuit.
+
+Host tests: `sh scripts/paula/test_analog_filter.sh`,
+`sh scripts/paula/test_startup_overlay.sh`, and `sh scripts/paula/test_boot_config.sh`.
+The live integration test checks raw equivalence, the new default cascade,
+manual held-DC rejection and unchanged DMA addresses/IRQs in all five modes.
+
+Hardware smoke test (not a calibrated analog frequency response measurement):
+
+```sh
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/analog_output_test.c -o PaulaAnalogTest
+```
+
+Boot with `analog=a1200,filter=off` and use `PaulaNearest`, `PaulaStereo 100`,
+`PaulaVolume 25`. Stop other audio and run `PaulaAnalogTest`. The right-only
+low-amplitude DAC steps should settle to silence; then a steady ~500 Hz tone
+on the right, ~500 Hz on the left, and ~8 kHz on the right, followed by silence.
+Listening alone cannot prove DC rejection: receivers and speakers may be
+AC-coupled and the transient may be inaudible. A PCM capture or measurement is
+needed to verify that behavior on hardware. Compare ordinary playback against
+`analog=raw,filter=off` with identical reconstruction and mixer settings; the
+fixed response is mild and a large audible difference is not expected.

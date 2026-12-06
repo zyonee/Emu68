@@ -7,7 +7,7 @@
  * f0=1/(2*pi*R*sqrt(Cf*Cg))=3090.53 Hz, Q=sqrt(Cf/Cg)/2=0.660225.
  * Bilinear transform prewarped at f0, at the fixed 48 kHz renderer rate.
  * https://amigawiki.de/dnl/schematics/A1200_R2.pdf (PDF page 6).
- * Switchable section only; fixed output/coupling components are not modeled.
+ * Switchable section only; see paula_analog_filter.h for fixed sections.
  */
 struct PaulaLedFilter {
     struct PolePair {

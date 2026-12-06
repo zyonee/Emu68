@@ -241,6 +241,7 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     paula_probe_set(PP_COUNTER_FREQ,(uint32_t)hz);
     paula_live_init();
     paula_live_filter_configure(paula_boot.filter);
+    paula_live_analog_configure(paula_boot.analog);
     paula_probe_flag(PP_FLAG_HDMI_READY|PP_FLAG_RENDERING,1);
     poc_live_state state;
     for (unsigned ch=0;ch<4u;++ch) {
