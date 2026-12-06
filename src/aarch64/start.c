@@ -435,7 +435,7 @@ static void paula_configure_boot(void)
     errors |= paula_boot_resolve_filter(&paula_boot,paula_dt_property(node,"filter"));
     errors |= paula_boot_resolve_analog(&paula_boot,paula_dt_property(node,"analog"));
     errors |= paula_boot_resolve_timing(&paula_boot,paula_dt_property(node,"timing"));
-    if (errors & PAULA_BOOT_BAD_TIMING) kprintf("[PAULA] Invalid timing; using frame\n");
+    if (errors & PAULA_BOOT_BAD_TIMING) kprintf("[PAULA] Invalid timing; using subframe\n");
     if (errors & PAULA_BOOT_BAD_ANALOG) kprintf("[PAULA] Invalid analog; using a1200\n");
     if (errors & PAULA_BOOT_BAD_FILTER) kprintf("[PAULA] Invalid filter; using auto\n");
     if (errors & PAULA_BOOT_BAD_VOLUME) kprintf("[PAULA] Invalid volume; using 100%%\n");
