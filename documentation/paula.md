@@ -529,3 +529,104 @@ changes. If an old overlay explicitly supplies `frame`, it remains selected.
 Stage 8C.1 host tests: `sh scripts/paula/test_mixer_discovery.sh` checks
 capability validation and the reproducible icon's binary layout. The
 resource vector calls and actual Workbench launch still need native testing.
+
+## Stage 8D: buffered diagnostic and PCM capture
+
+`PaulaCapture` is a new Shell-only AmigaOS 3.x utility replacing the slow
+hexadecimal exporters for new recordings. It reuses the Stage 8C.1 kernel
+capability check before accessing the private probe, then checks the probe
+version, diagnostic signature and running renderer. No kernel changes, new
+probe slots or overlay changes are introduced by 8D. Normal playback has no
+new code or overhead. Older CLI diagnostics are unchanged.
+
+For normal event traces, configure your existing Emu68 build directory with:
+
+```sh
+cmake .. -DPAULA_HDMI=ON -DPAULA_DIAGNOSTICS=ON \
+    -DPAULA_SAMPLE_AUDIT=OFF -DPAULA_PCM_CAPTURE=OFF
+cmake --build . -j$(nproc)
+cmake --install .
+```
+
+For a PCM capture instead, set `-DPAULA_PCM_CAPTURE=ON` while leaving
+`PAULA_SAMPLE_AUDIT=OFF`. For the specialized sample audit, enable
+`PAULA_SAMPLE_AUDIT` and disable `PAULA_PCM_CAPTURE`. The trace filtering and
+capacities of those modes remain as before. Physically power-cycle after
+installing a changed kernel. The normal release configuration still has all
+three diagnostic options OFF.
+
+From the repository root, build the new M68k utility (same toolchain as the
+mixer):
+
+```sh
+sh scripts/paula/amiga/build_capture.sh
+```
+
+Copy `PaulaCapture` to the Amiga. With music playing, run from Shell:
+
+```text
+Protect PaulaCapture +e
+PaulaCapture RAM:native.pdc SECONDS=10
+```
+
+`FILE` is required; `SECONDS` defaults to 10 and accepts 1–60. Use a unique
+filename (existing files detected by DOS Lock are rejected; there is no
+atomic exclusive-create guarantee). Do not redirect stdout to the capture
+file. Recording uses DOS Delay ticks (nominally 50/s), followed by export
+from the stopped trace. PCM capture still records only the first 240,000
+frames (5 s at 48 kHz), not the full recording interval when longer; the
+trace streams each retain their first 8192 records and report losses. On
+normal diagnostic builds no PCM is exported. Ctrl-C during recording stops
+the trace; Ctrl-C or a short write during export leaves an incomplete file
+and a failure return code. Discard incomplete files. A named semaphore
+prevents concurrent new PaulaCapture instances; **do not** run other probe
+trace/export utilities concurrently. The existing firmware has global
+selectors and no capture-generation token; a legacy utility can still
+interfere, even if the final count checks happen to match. The existing
+bounded trace stop/publication mechanism is unchanged. Before/after probe
+metrics are live scalar snapshots, not atomic multiword snapshots.
+
+The exporter writes a big-endian `PDC1` binary file in 4096-byte buffers.
+Format version 1 starts with twelve unsigned 32-bit words:
+
+| Word | Meaning |
+|---|---|
+| 0–2 | Magic `0x50444331`, version 1, header size 12 words |
+| 3–6 | Probe snapshot size 128 words, trace record size 5 words, PCM channels 2, valid PCM bits 24 |
+| 7–9 | Stream 0 count, stream 1 count, PCM frame count |
+| 10–11 | PCM sample rate, architectural counter frequency |
+
+Payload: 128-word pre-capture snapshot, 128-word stopped snapshot, stream 0
+records, stream 1 records, then interleaved stereo PCM (left/right signed
+24-bit samples sign-extended into 32-bit words). Record order and words
+match the original hexadecimal tools. Trailer: `0x454e4421` (`END!`) then
+standard CRC32 of all preceding bytes excluding the trailer itself. The
+checksum detects corruption/truncation, not whether the trace lost records
+or had concurrent producers. At maximum size the file is 2,248,760 bytes
+and requires 550 DOS Write calls instead of 562,176 individual hex-line
+writes. MMIO selector/data accesses are unchanged, so elapsed speedup and
+playback behaviour during export need measurement on real hardware.
+
+Transfer the capture to your host and run:
+
+```sh
+python3 scripts/paula/read_capture.py native.pdc
+python3 scripts/paula/read_capture.py old-4h.txt
+python3 scripts/paula/read_capture.py native.pdc --legacy-text native-compat.txt
+```
+
+The standard-library Python decoder auto-detects PDC1 versus legacy hex,
+validates lengths, counts, signatures, PCM sample range and binary CRC,
+and writes JSON containing both snapshots, loss counters and trace records.
+If PCM is present it also writes a 48 kHz stereo 24-bit WAV. `--output`
+selects the WAV path and JSON stem; `--legacy-text` exports the old word
+layout for older analysis scripts. The compatibility entry point
+`python3 scripts/paula/paula_capture_to_wav.py` accepts the same arguments.
+The decoder does not claim that a complete file contains a lossless trace.
+
+Host tests: `sh scripts/paula/test_capture_format.sh` tests the real C
+serializer against the Python decoder, maximum-size and empty captures,
+legacy conversion, malformed files, CRC, and write failures. Native DOS
+calls, guest export speed and hardware capture validation require testing
+on AmigaOS. The mixer uses the same discovery code as 8C.1, moved into a
+shared header without altering its resource vectors or logic.
