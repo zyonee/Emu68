@@ -630,3 +630,127 @@ legacy conversion, malformed files, CRC, and write failures. Native DOS
 calls, guest export speed and hardware capture validation require testing
 on AmigaOS. The mixer uses the same discovery code as 8C.1, moved into a
 shared header without altering its resource vectors or logic.
+
+## Hardware observation feasibility (Stage 8E)
+
+This is a research-only checkpoint. It does not change the renderer, guest
+interrupt handling, FPGA image, probe ABI, configuration or build options.
+Stages 7E and 7F remain diagnostics, not fixes for unobserved writes.
+
+### Evidence and scope
+
+The target is the A1200 with PiStorm32-Lite and CM4. The following sources
+were examined on 2026-12-06:
+
+* [A1200 Rev.2 motherboard schematic](https://amigawiki.org/dnl/schematics/A1200_R2.pdf),
+  PDF pages 3 (Alice/CPU), 4 (Budgie/DRAM), 6 (Paula/audio), 13 (memory
+  expansion), and 14 (P1 expansion connector and TP1–TP3 test access).
+* [PiStorm32-Lite hardware repository](https://github.com/PiStorm/pistorm32-lite-hardware),
+  README and board component list. The board uses an Efinix Trion T8 FPGA,
+  not the CPLD of the original PiStorm. The linked Rev.A PCB schematic
+  could not be retrieved during this review; PCB routing and spare-header
+  electrical availability have not been independently verified.
+* [Public PiStorm32-Lite gateware](https://github.com/PiStorm/pistorm32-lite-gateware/blob/main/PS32-lite.v),
+  `pistorm` module ports, bus multiplexing, arbitration, request registers
+  and access state machine. This is the public main-branch source, not a
+  proven source match to the bundled binary in this Emu68 checkout.
+* This checkout's `src/pistorm/ps_protocol.c`, `src/aarch64/vectors.c`,
+  `src/raspi/paula/paula_capture.h`, mirror and probe paths. The actual
+  bundled `src/pistorm/efinix_firmware_ps32.h` is a binary image represented
+  as C data; this review did not reverse engineer or synthesize it.
+* [Gateware build instructions](https://github.com/PiStorm/pistorm32-lite-gateware#developing-fpga-firmware)
+  describe the Efinity toolchain and startup FPGA configuration.
+
+### What the hardware can observe
+
+Alice has separate CPU-side A/D signals, chipset register addressing
+(RGA[8:1]), and DRAM address/data/control signals (DRA, DRD, RAS, CAS,
+DWE). Paula receives its register selection and sample data from the
+chipset-side RGA/DRD nets. Budgie bridges the CPU and DRAM domains. The
+P1 accelerator connector carries CPU address/data and transaction
+controls, not the complete RGA/DRD/DRA interface. A clock, interrupt level,
+bus wait or signal activity is not a qualified chipset register write or
+DRAM write address/data record. TP2/TP3 provide some internal signals on
+this schematic; the separate P9 memory-expansion interface carries DRAM
+signals. Neither is the normal accelerator connector. Actual PCB revision,
+assembly and access to those points would need checking before any probe
+or hardware modification.
+
+The published FPGA interface multiplexes CPU address and data and has a
+CPU request/response state machine. Its status reports request activity,
+termination, IPL, reset, halt and bus ownership. It has no RGA/DRD/DRA
+capture interface. Its spare signals are not a chipset trace input by
+virtue of their name; the reviewed code enables their output drivers.
+Do not connect external signal sources to that header on this basis.
+The local Emu68 protocol likewise exchanges address/data/control requests
+and results over GPIO, not a stream of Alice-generated operations.
+The exact built-in FPGA revision may differ from the public source (e.g.
+request slot handling); that does not make the separate chipset address
+and data buses available at P1.
+
+`SYSWriteValToAddr` in `vectors.c` invokes `paula_capture_access` after
+forwarding a guest write through `ps_write_*`. `SYSReadValFromAddr` uses
+`ps_read_*` results for the diagnostic readback observers. An autonomous
+Copper MOVE or blitter destination write need not cause either function
+to execute. The readback observers can detect some consequences, but
+cannot establish the original timestamp, value history or source.
+
+| Event | Observation on existing supported path |
+|---|---|
+| Guest CPU custom-register write | Captured with existing limitations |
+| Guest CPU Chip RAM write | Captured by sample write history |
+| Copper MOVE to AUDx register | No qualified register-write event |
+| Copper change to DMACON/ADKCON | Some consequences observable on later CPU reads |
+| Blitter/disk DMA writes to Chip RAM | Some consequences observable on later CPU reads or new cache fills |
+| Physical Paula audio DMA fetch | Not a direct chipset data/address event |
+
+Conclusion: a gateware-only change on the existing accelerator is not a
+supported route to complete Copper/blitter observation. Faster polling,
+additional CPU-side bus snooping and faster GPIO transfers do not solve the
+missing signal problem. This is an architectural conclusion from the
+schematics and published interfaces, not an electrical measurement on
+an assembled board. CPU-side signals may show incidental activity; no
+reliable address/data/timing reconstruction from it has been established.
+
+### Alternatives and decisions
+
+1. Keep the CPU mirror as the default. Do not execute a second Copper,
+   infer blitter destinations, poll write-only registers, or invalidate
+   delayed history on ambiguous observations. In particular, a later
+   cache read cannot replace the original time of a physical write.
+2. A motherboard-side digital observer is a separate hardware project.
+   Capturing Paula's actual qualified data/register transactions could
+   avoid reconstructing every intermediate blitter memory write, if DMA
+   deliveries, CPU/Copper writes, timing and their distinctions can all
+   be decoded. A full memory observer would additionally need to decode
+   DRAM row/column addressing, lane enables, refresh versus writes and
+   bus timing. Neither design is validated here. A passive, high-impedance
+   voltage-compatible logic-analyzer investigation with an experienced
+   hardware developer should precede any custom capture board. Never
+   connect 5 V Amiga signals directly to Raspberry Pi GPIO.
+3. An analog-to-digital bridge is a different, potentially simpler route
+   to complete audible output. The A1200 schematic shows LEFT and RIGHT
+   on P1 pins 147 and 148, as well as the RCA outputs. The reviewed public
+   design has no demonstrated ADC acquisition path for these signals;
+   actual PiStorm PCB routing is unverified. An external stereo line-level
+   ADC connected to the RCA outputs could be investigated without relying
+   on that routing. It would capture the real Paula mix, modulation, filter,
+   Copper/blitter effects and analog noise, not the register event history.
+   It requires a supported input transport/driver, buffering, clock-domain
+   handling and latency measurements before HDMI integration. A separate
+   mode would bypass our reconstruction and modeled analog filters, and
+   must not mix in the reconstructed Paula stream a second time. Per-channel
+   mute and reconstruction choices would not be available on a mixed
+   analog capture. This is not an implemented USB/I2S feature or a claim
+   that existing spare pins or bare-metal drivers can support it.
+
+No FPGA modification, pin repurposing, soldering, or new mandatory
+hardware is proposed for the current fork. Reopen this research only if a
+verified physical capture path is available or concrete compatibility
+requirements justify a separately tested approximation. The Stage 7E/7F
+smoke tests and Stage 8D PDC1 captures remain useful for documenting
+limitations; they cannot establish absence of unseen bus transactions.
+
+Stage 8E research and documentation were AI-generated using OpenAI ChatGPT
+under the development direction of Björn Hutmacher (zyonee). No independent
+human hardware review or physical measurement is claimed.
