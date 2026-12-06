@@ -6,6 +6,7 @@
 #include "paula_probe.h"
 #include "paula_mirror.h"
 #include "paula_led_filter.h"
+#include "paula_analog_filter.h"
 #include <cmath>
 #include <cassert>
 #include <cstdio>
@@ -66,7 +67,7 @@ int main() {
         const uint32_t expected=paula_mixer_pack(100,100,mode,0);
         check_default(names[mode],uint32_t(std::strlen(names[mode])+1),1,expected);
         assert(!std::strcmp(paula_mixer_reconstruction_name(expected),names[mode]));
-        paula_live_init();
+        paula_live_init(); paula_live_analog_configure(PAULA_ANALOG_RAW);
         configure(paula_live_write);
         reads.clear();
         constexpr unsigned frames=4096;
@@ -102,6 +103,8 @@ int main() {
         assert(paula_probe_get(PM_REQUEST)==runtime);
         assert(paula_probe_get(PM_DEFAULTS)==expected);
     }
+    // The following legacy comparisons explicitly bypass the new fixed analog
+    // sections. New default-path tests below verify their independent effects.
     // Actual PCM at boot and after runtime changes, not just bit fields.
     for (unsigned mode=0;mode<5;mode++) {
         const unsigned settings[][2]={{0,100},{100,0},{37,60},{100,100}};
@@ -110,7 +113,7 @@ int main() {
             uint32_t expected=paula_mixer_pack(vol,stereo,mode,0);
             assert(paula_probe_init_mixer(names[mode],std::strlen(names[mode])+1,vol,stereo));
             assert(paula_probe_get(PM_DEFAULTS)==expected);
-            paula_live_init(); configure(paula_live_write);
+            paula_live_init(); paula_live_analog_configure(PAULA_ANALOG_RAW); configure(paula_live_write);
             constexpr unsigned frames=4096;
             float l[frames],r[frames],rl[frames],rr[frames];
             reads.clear(); paula_live_render(l,r,frames);
@@ -164,7 +167,7 @@ int main() {
         unsigned baseline_irqs=0;
         for (unsigned policy=PAULA_LED_AUTO;policy<=PAULA_LED_ON;policy++) {
             assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
-            paula_live_init(); paula_live_filter_configure(policy); configure(paula_live_write);
+            paula_live_init(); paula_live_analog_configure(PAULA_ANALOG_RAW); paula_live_filter_configure(policy); configure(paula_live_write);
             reads.clear();
             paula_live_render(l,r,1024);
             assert(paula_live_filter_event(PAULA_LED_EVENT,1,1));
@@ -202,7 +205,7 @@ int main() {
         unsigned baseline_irqs=0;
         for (bool manual:{false,true}) {
             assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
-            paula_live_init(); paula_live_filter_configure(PAULA_LED_OFF);
+            paula_live_init(); paula_live_analog_configure(PAULA_ANALOG_RAW); paula_live_filter_configure(PAULA_LED_OFF);
             paula_live_write(kReg_AUDxPER(0),1000);
             paula_live_write(kReg_AUDxVOL(0),32);
             paula_live_write(kReg_AUDxPER(1),160);
@@ -232,6 +235,58 @@ int main() {
         }
     }
     puts("Live mixed manual/DMA playback: unchanged right PCM and DMA reads in all five modes");
+    // Actual live output, comparing the original raw path against the new
+    // default fixed response, with the LED filter switching on and off.
+    for (unsigned mode=0;mode<5;mode++) {
+        constexpr unsigned n=4096;
+        float raw_l[n],raw_r[n],l[n],r[n];
+        assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
+        paula_live_init(); paula_live_analog_configure(PAULA_ANALOG_RAW);
+        paula_live_filter_configure(PAULA_LED_OFF);
+        configure(paula_live_write); reads.clear();
+        paula_live_render(raw_l,raw_r,n);
+        const auto raw_reads=reads;
+        const auto raw_irqs=paula_probe_get(PP_VIRTUAL_IRQS);
+        assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
+        paula_live_init(); // production default: A1200, LED auto
+        configure(paula_live_write); reads.clear();
+        paula_live_render(l,r,1024);
+        assert(paula_live_filter_event(PAULA_LED_EVENT,1,1));
+        paula_live_render(l+1024,r+1024,1024);
+        assert(paula_live_filter_event(PAULA_LED_EVENT,0,1));
+        paula_live_render(l+2048,r+2048,2048);
+        assert(reads==raw_reads && paula_probe_get(PP_VIRTUAL_IRQS)==raw_irqs);
+        PaulaAnalogFilter fixed; PaulaLedFilter switched;
+        for (unsigned i=0;i<n;++i) {
+            float x=raw_l[i],y=raw_r[i];
+            if (i==1024) switched.setHardware(1);
+            if (i==2048) switched.setHardware(0);
+            fixed.pre(x,y); switched.process(x,y); fixed.post(x,y);
+            assert(l[i]==x && r[i]==y);
+        }
+        assert(std::memcmp(l,raw_l,sizeof l)!=0);
+        paula_live_reset(); paula_live_render(l,r,n);
+        for (unsigned i=0;i<n;++i) assert(l[i]==0 && r[i]==0);
+    }
+    puts("Default A1200 live path: correct filter order and unchanged DMA reads/IRQs in all five modes");
+    // In the manual DAC-hold case the raw path preserves a DC value, while
+    // the AC-coupled path settles to zero. Do not change the core's DAC latch.
+    for (unsigned mode=0;mode<5;mode++) for (unsigned policy=0;policy<=1;policy++) {
+        assert(paula_probe_init(names[mode],std::strlen(names[mode])+1));
+        paula_live_init(); paula_live_analog_configure(policy);
+        paula_live_filter_configure(PAULA_LED_OFF);
+        paula_live_write(kReg_AUDxPER(1),1000);
+        paula_live_write(kReg_AUDxVOL(1),64);
+        paula_live_write(kReg_AUDxDAT(1),0x2020);
+        float l[512],r[512];
+        for (unsigned i=0;i<94;++i) paula_live_render(l,r,512);
+        for (unsigned i=0;i<512;++i) {
+            assert(l[i]==0);
+            if (policy==PAULA_ANALOG_RAW) assert(std::abs(r[i]-.25f)<.001f);
+            else assert(std::abs(r[i])<1e-6f);
+        }
+    }
+    puts("Manual held DAC: raw DC preserved, A1200 DC rejected in all five modes");
     // Steady-state spectral response of the actual 48kHz filter, independent
     // right channel. 48k frames allow integer-frequency test tones.
     for (unsigned freq: {100u,1000u,3090u,6000u,10000u,16000u}) {

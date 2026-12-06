@@ -6,6 +6,7 @@
 extern "C" {
 #endif
 void paula_live_init(void);
+void paula_live_analog_configure(unsigned mode);
 void paula_live_filter_configure(unsigned mode);
 void paula_live_filter_hardware(unsigned on);
 /* Return nonzero if this was the internal filter event. */

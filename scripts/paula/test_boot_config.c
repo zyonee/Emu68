@@ -80,6 +80,13 @@ int main(void) {
     assert(paula_boot_resolve_mixer(&c,(paula_boot_property){vb,3,1},(paula_boot_property){0,4,1})==
            (PAULA_BOOT_BAD_VOLUME|PAULA_BOOT_BAD_STEREO));
     assert(c.volume==100 && c.stereo==100);
+    assert(c.analog==PAULA_ANALOG_A1200);
+    assert(!paula_boot_resolve_analog(&c,str("raw")) && c.analog==PAULA_ANALOG_RAW);
+    assert(!paula_boot_resolve_analog(&c,absent) && c.analog==PAULA_ANALOG_A1200);
+    assert(!paula_boot_resolve_analog(&c,str("a1200")) && c.analog==PAULA_ANALOG_A1200);
+    assert(paula_boot_resolve_analog(&c,str("bad"))==PAULA_BOOT_BAD_ANALOG && c.analog==PAULA_ANALOG_A1200);
+    assert(paula_boot_resolve_analog(&c,(paula_boot_property){"raw",3,1})==PAULA_BOOT_BAD_ANALOG);
+    assert(paula_boot_resolve_analog(&c,(paula_boot_property){NULL,4,1})==PAULA_BOOT_BAD_ANALOG);
     assert(!paula_boot_resolve_filter(&c,absent) && c.filter==PAULA_LED_AUTO);
     assert(!paula_boot_resolve_filter(&c,str("auto")) && c.filter==PAULA_LED_AUTO);
     assert(!paula_boot_resolve_filter(&c,str("on")) && c.filter==PAULA_LED_ON);

@@ -433,6 +433,8 @@ static void paula_configure_boot(void)
     errors |= paula_boot_resolve_mixer(&paula_boot,
         paula_dt_property(node,"volume"),paula_dt_property(node,"stereo"));
     errors |= paula_boot_resolve_filter(&paula_boot,paula_dt_property(node,"filter"));
+    errors |= paula_boot_resolve_analog(&paula_boot,paula_dt_property(node,"analog"));
+    if (errors & PAULA_BOOT_BAD_ANALOG) kprintf("[PAULA] Invalid analog; using a1200\n");
     if (errors & PAULA_BOOT_BAD_FILTER) kprintf("[PAULA] Invalid filter; using auto\n");
     if (errors & PAULA_BOOT_BAD_VOLUME) kprintf("[PAULA] Invalid volume; using 100%%\n");
     if (errors & PAULA_BOOT_BAD_STEREO) kprintf("[PAULA] Invalid stereo; using 100%%\n");
@@ -1693,6 +1695,7 @@ void boot(void *dtree)
             unsigned cia_ddra=ps_read_8(0xbfe201u);
             unsigned cia_pra=ps_read_8(0xbfe001u);
             paula_mirror_cia_seed((cia_ddra&2u)?cia_pra:0u,cia_ddra);
+            kprintf("[PAULA] Fixed analog response: %s\n",paula_boot.analog==PAULA_ANALOG_RAW ? "raw" : "a1200");
             kprintf("[PAULA] LED filter: %s\n",paula_boot.filter==2 ? "on" : paula_boot.filter==1 ? "off" : "auto");
 #endif
             kprintf("[PAULA] Capture diagnostics enabled; heap %d KiB\n",

@@ -111,6 +111,7 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | `volume` | 0–100 percent (linear amplitude) | 100 |
 | `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
 | `filter` | `auto`, `on`, `off` (A1200 switchable LED filter) | auto |
+| `analog` | `a1200`, `raw` (fixed analog response) | a1200 |
 
 A minimal configuration is `dtoverlay=paula,enabled=on`. A build without
 `PAULA_HDMI` cannot start live HDMI audio from this overlay. Use the updated
@@ -150,8 +151,14 @@ output). The captured state changes are replayed with the audio timestamps;
 `filter=on` and `filter=off` override only HDMI, not the physical LED or CIA.
 The model is the A1200 Rev.2 switchable Sallen-Key section (natural frequency
 3090.53 Hz, Q 0.6602), at 48 kHz with a 16-frame transition. This is not a
-complete analog circuit simulation: fixed output/coupling components and
-other board revisions are not yet modeled. Invalid values use auto.
+complete analog circuit simulation. Invalid filter values use auto.
+
+`analog=a1200` adds the normalized Rev.2 fixed feedback and output coupling/EMI
+response, including DC blocking, regardless of LED state. `analog=raw` bypasses
+only those new fixed sections, retaining the selected `filter` policy. Invalid
+or omitted analog values select `a1200`. Both are boot-only settings. See
+[fixed analog output response](paula.md#fixed-analog-output-response-stage-8a)
+for component values and limitations.
 
 Generate AmigaOS commands with `python3 scripts/paula/build_mixer_tools.py OUT`.
 Copy `PaulaVolume` and `PaulaStereo` to C: and set executable protection if
