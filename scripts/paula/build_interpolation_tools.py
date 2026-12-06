@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Emit five reloc-free AmigaOS 68000 HUNK commands for PaulaMixer v5.
+LEGACY: accesses the private probe without discovery; current tools use
+amiga/build_tools.sh.
 Run on the host. Output directory defaults to the current directory.
 Only D0/A0 and condition codes are clobbered. Return 0 if request accepted,
 20 if mixer signature/version or readback does not match. No DOS calls.
 Run ONLY on Emu68 with the Paula probe enabled (debug page 0xDEADB000).
 """
 import argparse
+import sys
 import struct
 from pathlib import Path
 
@@ -50,6 +53,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, nargs='?', default=Path('.'))
     args = parser.parse_args()
+    print("WARNING: legacy tool accesses private probe without discovery; use amiga/build_tools.sh for current firmware.", file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=True)
     for name, mode in [('PaulaNearest', 0), ('PaulaLinear', 0x4000),
                        ('PaulaCubic', 0x80000), ('PaulaSinc', 0x100000),

@@ -6,7 +6,7 @@
 
 This work builds on the original **PaulaStorm** project (whose README also identifies it as AI-coded), specifically the supplied `paulastorm-main.zip` snapshot with Git archive ID `8cdf0141ca3c0b797aceb3d190134f8fd5fce6a8`. That project targets PiStorm Classic on a Pi 3A+; this fork adapts the approach to PiStorm32 and BCM2711 HDMI audio. Its Paula renderer derives from [amiga-paula-8364-emulator](https://github.com/akustikrausch/amiga-paula-8364-emulator) by Akustikrausch (Andreas Wendorf). The original MIT copyright notice and license are retained in [`src/raspi/paula/LICENSE`](../src/raspi/paula/LICENSE). Existing Emu68 licensing and attribution are unchanged. The Emu68 source baseline for this integration is `b10239e71f4009dacf387bf6a7a495b2edcae45b`.
 
-This is an **independent fork feature**, not an official Emu68 or PiStorm feature or an upstream-supported change. The upstream contributor rules explicitly reject chipset emulation on the PiStorm target and additional magic-address control interfaces. The fork intentionally diverges in these areas; no change to upstream policy or approval is implied. Do not run these mixer/diagnostic tools on unrelated Emu68 versions or other hardware.
+This is an **independent fork feature**, not an official Emu68 or PiStorm feature or an upstream-supported change. The upstream contributor rules explicitly reject chipset emulation on the PiStorm target and additional magic-address control interfaces. The fork intentionally diverges in these areas; no change to upstream policy or approval is implied. The supported AmigaOS tools check firmware capabilities; historical raw-probe utilities and hardware tests are for the matching development build only.
 
 ## Building and enabling
 
@@ -61,15 +61,39 @@ For a clean build, the only additional required option is `-DPAULA_HDMI=ON`.
 
 ## Runtime controls
 
-Generate the existing AmigaOS commands from the source root using Python 3 (no Amiga toolchain required):
+Build the supported native AmigaOS 3.x tools from the source root using
+an AmigaOS M68k GCC toolchain (default `m68k-amigaos-gcc`, override with
+`M68K_CC` if needed):
 
 ```sh
-python3 scripts/paula/build_interpolation_tools.py /tmp/paula-tools
-python3 scripts/paula/build_mixer_tools.py /tmp/paula-tools
-python3 scripts/paula/build_performance_tool.py /tmp/paula-tools/PaulaPerf
+sh scripts/paula/amiga/build_tools.sh
 ```
 
-Copy the commands to `C:` on the Amiga and set executable protection if necessary (`Protect C:PaulaBlep +e`, etc.). PaulaMixer v5 supports `PaulaNearest`, `PaulaLinear`, `PaulaCubic`, `PaulaSinc`, `PaulaBlep`, `PaulaVolume 0..100`, `PaulaStereo 0..100`. These commands change the active settings only; they do not edit the overlay. LED filter and fixed analog response overrides are boot configuration. `PaulaPerf` takes a read-only counter snapshot; enable `PAULA_PROFILE` to obtain meaningful processing-time measurements. Decode the snapshot with `scripts/paula/read_performance.py`.
+The default output directory is `build/paula-tools` (ignored by Git). An
+optional argument selects another existing or new directory. Copy
+`PaulaMixer` and `PaulaMixer.info` together to an Amiga directory; copy the
+CLI commands and `PaulaCapture` to `C:` or another Shell path. Set executable
+protection as needed (`Protect C:PaulaBlep +e`, etc.).
+
+The CLI names and numeric syntax remain unchanged: `PaulaNearest`,
+`PaulaLinear`, `PaulaCubic`, `PaulaSinc`, `PaulaBlep`, `PaulaVolume 0..100`,
+`PaulaStereo 0..100`. These commands change the active settings only; they
+do not edit the overlay. LED filter and fixed analog response overrides are
+boot configuration. `PaulaPerf` takes a read-only 128-word hexadecimal
+snapshot; enable `PAULA_PROFILE` for processing-time measurements. Decode
+with `scripts/paula/read_performance.py`. The new native tools first check
+`devicetree.resource` and the kernel's capability property (8C.1 or later),
+then check the probe ABI. Setting commands require a running renderer and
+return 0 for an accepted request, 20 for a failure; success is silent.
+`PaulaPerf` can read an advertised probe even when the worker is disabled.
+Its output format is unchanged.
+
+The old Python HUNK generators remain in the tree for historical builds
+and instruction-model regression tests. They do **not** perform safe
+capability discovery; do not distribute their output as current tools.
+Replace any already-installed legacy binaries, including old PaulaDiag and
+PaulaCapture (use the current PaulaCapture for new recordings). Hardware
+smoke tests are still development tools, not general-purpose applications.
 
 ## Implementation overview
 
@@ -491,7 +515,8 @@ pre-8C.1 fork is rejected without private address access. Only then are the
 probe magic/version checks performed. This is safe discovery on normal
 systems, not authentication against deliberately forged resources or
 modified device trees. No exception handler or arbitrary memory scanning.
-The legacy CLI tools still use their original direct probe access.
+The historical CLI binaries still use their original direct probe access;
+Stage 8F supplies safe native replacements with the same command names.
 
 The GUI opens a small window on the default public screen (420 x 158 client
 pixels plus borders, Topaz 8). Ordinary diagnostic tracing is not required.
@@ -514,12 +539,14 @@ is not completion of the gain ramps). No blocking acknowledgement wait.
 The LED indicator reports the effective replay state, not the physical LED
 or a new runtime filter override. Filter policy, fixed analog mode, replay
 timing, worker core, latency and HDMI port remain boot-only. No new firmware
-control registers are introduced. The old CLI tools remain compatible.
+control registers are introduced. The old CLI tools remain ABI-compatible but lack capability discovery.
+Use the Stage 8F native replacements for supported firmware.
 
 Host control tests: `sh scripts/paula/test_mixer_control.sh`. They exercise
 field edits, invalid requests, renderer flag combinations, real firmware
-probe read/write behavior, boot defaults and worker acknowledgement. Native
-GUI compilation and behavior on AmigaOS still require target validation.
+probe read/write behavior, boot defaults and worker acknowledgement. The maintainer compiled and tested the Stage 8C GUI on the target. Stage
+8F shares its probe checks and update logic with the new CLI tools; retest
+the rebuilt GUI.
 
 Stage 8C also changes the default replay timing to `subframe` following the
 maintainer's successful 8B listening tests. Explicit `timing=frame` remains
@@ -528,7 +555,8 @@ changes. If an old overlay explicitly supplies `frame`, it remains selected.
 
 Stage 8C.1 host tests: `sh scripts/paula/test_mixer_discovery.sh` checks
 capability validation and the reproducible icon's binary layout. The
-resource vector calls and actual Workbench launch still need native testing.
+maintainer subsequently verified the 8C.1 GUI on physical hardware,
+including clean rejection of the preceding 8C firmware.
 
 ## Stage 8D: buffered diagnostic and PCM capture
 
@@ -537,7 +565,8 @@ hexadecimal exporters for new recordings. It reuses the Stage 8C.1 kernel
 capability check before accessing the private probe, then checks the probe
 version, diagnostic signature and running renderer. No kernel changes, new
 probe slots or overlay changes are introduced by 8D. Normal playback has no
-new code or overhead. Older CLI diagnostics are unchanged.
+new code or overhead. Older CLI diagnostics are unchanged by 8D; use the
+8F native tools and current PaulaCapture for distribution.
 
 For normal event traces, configure your existing Emu68 build directory with:
 
@@ -626,9 +655,8 @@ The decoder does not claim that a complete file contains a lossless trace.
 
 Host tests: `sh scripts/paula/test_capture_format.sh` tests the real C
 serializer against the Python decoder, maximum-size and empty captures,
-legacy conversion, malformed files, CRC, and write failures. Native DOS
-calls, guest export speed and hardware capture validation require testing
-on AmigaOS. The mixer uses the same discovery code as 8C.1, moved into a
+legacy conversion, malformed files, CRC, and write failures. The maintainer subsequently reported the 8D capture utility working on
+physical Amiga hardware; elapsed export speed was not reported. The mixer uses the same discovery code as 8C.1, moved into a
 shared header without altering its resource vectors or logic.
 
 ## Hardware observation feasibility (Stage 8E)
@@ -754,3 +782,117 @@ limitations; they cannot establish absence of unseen bus transactions.
 Stage 8E research and documentation were AI-generated using OpenAI ChatGPT
 under the development direction of Björn Hutmacher (zyonee). No independent
 human hardware review or physical measurement is claimed.
+
+
+## Stage 8F: release candidate consolidation
+
+Stage 8F changes guest tools, tests and documentation only. No firmware,
+overlay, FPGA image, renderer, probe ABI, reconstruction defaults, clock
+configuration or audio timing changes are made. The GUI, capture utility
+and eight native CLI tools share capability validation and probe access;
+GUI and CLI mixer edits also share the same validated task-level update.
+The tested 8C.1 capability is not authentication against forged resources.
+There is no need to change the firmware to run these tools on 8C.1–8F.
+The new programs still require native M68k compilation and hardware testing.
+
+### Release build recipe
+
+CMake caches developer flags across reconfigures. From your existing
+raspi64/pistorm build directory, explicitly reset them for distribution:
+
+```sh
+cmake .. -DPAULA_HDMI=ON -DPAULA_CAPTURE=OFF -DPAULA_DIAGNOSTICS=OFF \
+    -DPAULA_SAMPLE_AUDIT=OFF -DPAULA_PCM_CAPTURE=OFF -DPAULA_PROFILE=OFF \
+    -DPAULA_HDMI_TEST=OFF
+cmake --build . -j$(nproc)
+cmake --install .
+```
+
+Use the existing target/toolchain/install-prefix options when configuring a
+new build directory. Use default clock settings unless the actual HDMI
+clocks are known to differ. Preserve the existing boot files and a working
+kernel/overlay backup. Install the matching kernel and `paula.dtbo`, enable
+`dtoverlay=paula,enabled=on` (optional additional settings as above) and
+power-cycle after writes finish. On the maintainer's setup Emu68Reboot
+sometimes produced a Software Failure or failed startup; power-cycling is
+preferred. The old kernel/overlay can be restored if necessary. Build the
+Amiga programs with `build_tools.sh` and transfer the binaries; do not
+ship the Python-generated raw-probe HUNK executables as current tools.
+
+### Regression and performance qualification
+
+Run from the repository root:
+
+```sh
+sh scripts/paula/test_release.sh HEAD
+sh scripts/paula/test_live_performance.sh
+```
+
+Pass the tested pre-change Git ref instead of HEAD when comparing a future
+renderer patch. The release suite runs the actual host tests for CMake
+configurations, boot/core conflict rules, live filter and scheduler logic,
+manual and modulation playback, hardware gain, Copper and Chip RAM
+observations, mixer/probe discovery, icon generation, binary capture,
+native CLI entry points with mocked AmigaOS calls, historical CLI instruction
+model, reconstruction spectra and 17 core
+PCM/DMA/IRQ comparisons. The live microbenchmark separately exercises the
+actual live renderer with four DMA channels and mocked cache transport:
+raw/frame, A1200/frame, A1200/subframe with no interior writes, and splits
+every 16 or every output frame. It checks read/IRQ counts and frame output;
+the elapsed host time is illustrative, not CM4 performance or CPU0 load.
+
+For actual target timing, build the release configuration with only
+`-DPAULA_PROFILE=ON` changed. Boot with `timing=subframe`, use representative
+native and 14-bit AHI playback and test the five modes. Wait at least two
+seconds after each setting change before taking `PaulaPerf` snapshots:
+
+```text
+PaulaNearest
+PaulaPerf > RAM:nearest.txt
+PaulaLinear
+PaulaPerf > RAM:linear.txt
+PaulaCubic
+PaulaPerf > RAM:cubic.txt
+PaulaSinc
+PaulaPerf > RAM:sinc.txt
+PaulaBlep
+PaulaPerf > RAM:blep.txt
+```
+
+Insert the waiting period after **each** mode command. Repeat samples if a
+reporting boundary or unusual load makes a result ambiguous. Transfer to
+the host and run `python3 scripts/paula/read_performance.py nearest.txt
+linear.txt cubic.txt sinc.txt blep.txt` (one Shell line). Review average and
+peak processing time against the 20.833 us frame budget, over-budget
+counts, lag, and changes in cumulative misses/drops/history failures. The
+metrics exclude pacing, MAI FIFO waits/writes and CPU0 physical bus cost.
+Check idle playback, reference demos and streaming AHI including startup.
+Compare `timing=frame` if subframe regressions are suspected. Disable
+profiling and diagnostics again for the release image.
+
+### Release acceptance and known limitations
+
+* Rebuild and test all native tools, including unsupported/older firmware
+  rejection without crashes; disabled worker rejects setting commands.
+* Test volume/stereo/reconstruction CLI commands, GUI refresh and defaults,
+  binary capture on a diagnostic build, and the unchanged Perf text parser.
+* Verify the release and developer target builds and matching overlay.
+* Confirm native MODs, Chapter 7, Brutalism, AHI 8/14-bit and previous manual
+  and attachment tests. Test CPU1/logger conflict and disabled overlay.
+  CPU3/PPC, other HDMI modes/ports, other Pi models and other board revisions
+  are not established by the maintainer's single CM4 configuration.
+* Document the separate CPU and chipset bus limitations (Stages 7E–8E),
+  approximated PWM/analog response and internal modulation timing; the
+  firmware cannot guarantee full Paula hardware fidelity. Audio output from
+  dedicated HDMI AHI drivers has not been tested for coexistence.
+* The capture stop and global selector protocol retains its existing bounded
+  wait and non-atomic snapshot limitations; legacy tools must not be used
+  concurrently. No new firmware synchronization is introduced here.
+* The host suite does not independently review or certify the AI-generated
+  source, and target compilation/compatibility beyond the tested system is
+  still required. A release candidate is for wider testing, not a claim of
+  official Emu68/PiStorm support or production-wide compatibility.
+
+After the target checks pass, tag the exact tested source and record target
+hardware, build options and test results. Keep earlier working firmware
+available. Do not tag an untested build as a stable release.

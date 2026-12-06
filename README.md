@@ -8,7 +8,8 @@ PaulaStorm. Björn Hutmacher (`zyonee`) directed development and carried out
 hardware testing; the integration code was generated using OpenAI ChatGPT,
 not authored by him. Original upstream and Paula renderer credits and
 licenses are preserved. See [Paula HDMI documentation](documentation/paula.md)
-for provenance, configuration and limitations. This is not an upstream
+for provenance, configuration, AmigaOS tools, release-candidate checks and
+limitations. This is not an upstream
 Emu68-supported feature.
 
 

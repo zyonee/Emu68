@@ -55,4 +55,12 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     configure('classic', {'PAULA_HDMI': 'ON', 'VARIANT': 'pistorm-classic'}, False)
     configure('wrong_target', {'PAULA_HDMI': 'ON', 'TARGET': 'virt'}, False)
     configure('bad_port', {'PAULA_HDMI': 'ON', 'PAULA_HDMI_PORT': '2'}, False)
-    print('15 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
+    profile, profile_sources, _ = configure('profile_only', {'PAULA_HDMI': 'ON', 'PAULA_PROFILE': 'ON'})
+    assert profile == normal | {'PAULA_PROFILE=1'}
+    diag, diag_sources, _ = configure('diagnostic_only', {'PAULA_HDMI': 'ON', 'PAULA_DIAGNOSTICS': 'ON'})
+    assert diag == normal | {'PAULA_DIAGNOSTICS=1'} and diag_sources == profile_sources
+    capture_diag, _, _ = configure('capture_diagnostic', {'PAULA_CAPTURE': 'ON', 'PAULA_DIAGNOSTICS': 'ON'})
+    assert capture_diag == {'PAULA_CAPTURE=1', 'PAULA_DIAGNOSTICS=1'}
+    configure('pcm_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}, False)
+    configure('audit_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}, False)
+    print('20 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
