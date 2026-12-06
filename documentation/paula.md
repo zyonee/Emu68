@@ -21,12 +21,12 @@ dtoverlay=paula,enabled=on
 Or configure the worker and output explicitly:
 
 ```ini
-dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto,analog=a1200
+dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,volume=100,stereo=100,filter=auto,analog=a1200,timing=frame
 ```
 
 See the [overlay reference](overlays.md#pauladtbo) for the complete parameter table. With no overlay, or `enabled=off`, live capture, allocation and the worker are not activated. The optional boot tone is a separate developer feature: a tone-only build (`PAULA_HDMI_TEST=ON`, `PAULA_HDMI=OFF`) can still use HDMI independently of the overlay. In live builds the tone is gated by successful live capture startup.
 
-The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter and the fixed A1200 analog response. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
+The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and the established frame-timed replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
 
 ### Migration from development stages
 
@@ -85,7 +85,7 @@ Copy the commands to `C:` on the Amiga and set executable protection if necessar
 
 Hardware testing to date has primarily used an A1200 with PiStorm32-Lite and a 2 GiB CM4. Native MOD playback, selected demos, AHI streaming, mixer controls and software-controlled LED filtering have been tested by the fork maintainer. This is not a cycle-exact replacement for Paula, and other hardware configurations and software still need compatibility testing.
 
-CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, sub-frame write timing and accurate period-counter reload are not modeled. Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; intermediate writes within that frame are not individually timed. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Both ordinary AUDxVOL writes and volume attachment apply the averaged gain immediately on the modeled replay frame (bits 0–5 select 0–63; bit 6 forces 64). The former per-channel anti-click glide has been removed. This is not a cycle-exact model of the hardware PWM volume counter; sub-frame writes are not individually timed. Reconstruction operates on the sample waveform before gain is applied, so gain transitions are not individually band-limited by BLEP and are not delayed by the sample reconstruction latency. User-controlled master volume and stereo ramps remain independent. Intentional guest volume steps can now produce audible transients. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the normalized fixed and switchable A1200 Rev.2 responses, not absolute voltage, ultrasonic behavior, exact phase, other revisions, external analog inputs, or component nonlinearity. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
+CPU-originated AUDxDAT writes now support basic non-DMA playback: upper byte first, lower byte next, one-word holding latch, virtual word-completion requests and final DAC hold. This is a frame-timed approximation of the documented manual playback sequence, not cycle-exact Paula: interrupt-pending arbitration, simultaneous CPU writes during DMA, accurate period-counter reload is not modeled. CPU-write timestamps can optionally split output frames (see Stage 8B below). Physical Paula remains the sole source of guest interrupts. Recovery from lost events deliberately does not replay stale AUDxDAT data. ADKCON volume-only attachment is supported for CPU-fed and DMA words. The next channel receives the low seven bits (using existing 0–64 saturation) when the word begins playback. Attached voices are excluded from the mix; their DMA and IRQ schedules are unchanged. Period-only attachment forwards the full word to the next channel at its modeled high-to-low transition. Combined attachment alternates volume and period words, consuming one word per source period after DMA startup. The next channel uses the new period when rendered later in the same frame; internal modulation transitions within one segment are not individually scheduled across channels. The existing zero-period-to-one convention is retained. AHI ordered-block recognition is disabled while any attachment is active. These paths remain frame-timed, not cycle-exact: period-counter reload, DMA request arbitration and startup pipeline are approximations, and a CPU-fed combined stream without a pending word ends instead of reusing a stale latch. Both ordinary AUDxVOL writes and volume attachment apply the averaged gain on the modeled replay timeline (bits 0–5 select 0–63; bit 6 forces 64). The former per-channel anti-click glide has been removed. This is not a cycle-exact model of the hardware PWM volume counter; final gain is evaluated at output sample time. Reconstruction operates on the sample waveform before gain is applied, so gain transitions are not individually band-limited by BLEP and are not delayed by the sample reconstruction latency. User-controlled master volume and stereo ramps remain independent. Intentional guest volume steps can now produce audible transients. Lost-event recovery cannot recreate missing modulation words. Copper-originated register writes and blitter/other bus-master modifications to Chip RAM are not fully observed by CPU-write interception. Sample history cannot reconstruct unobserved writes or the past contents of a newly fetched page. Queue and cache recovery may temporarily silence audio or lose timing accuracy. The analog model covers the normalized fixed and switchable A1200 Rev.2 responses, not absolute voltage, ultrasonic behavior, exact phase, other revisions, external analog inputs, or component nonlinearity. The physical and reconstructed outputs are not phase-aligned. The runtime control and diagnostics use a fork-specific debug address, not a standard Amiga hardware interface.
 
 ## Direct audio hardware smoke test
 
@@ -383,3 +383,72 @@ AC-coupled and the transient may be inaudible. A PCM capture or measurement is
 needed to verify that behavior on hardware. Compare ordinary playback against
 `analog=raw,filter=off` with identical reconstruction and mixer settings; the
 fixed response is mild and a large audible difference is not expected.
+
+
+## CPU register event sub-frame timing (Stage 8B)
+
+`timing=frame` (default, including old overlays) retains the established
+48 kHz frame-quantized replay, with its original channel ordering. The
+experimental boot-only `timing=subframe` splits frames at observed register
+event timestamps. Install the matching `paula.dtbo`; malformed values fall
+back to `frame`. This mode is opt-in until hardware compatibility and CPU
+budget have been measured.
+
+For an interval `[start,end)`, the worker waits until `end+latency` (one extra
+output frame versus the legacy path). It applies overdue and start-boundary
+writes in FIFO order, advances delayed sample history to `start`, then
+advances source phase to each interior event time before applying the writes
+at that boundary. Same-timestamp writes retain FIFO order; source transitions
+at a boundary precede its writes. An event at `end` belongs to the next frame.
+Late-published writes apply at the current cursor if still observed, never
+rewind the replay clock. No-event/interior-free intervals use the original
+whole-frame renderer. The rational counter clock and the 128-event bound are
+unchanged. Fractional duration is calculated from the actual counter-tick
+interval, not a rounded microsecond conversion.
+
+The split path does not generate extra PCM samples: source phase advances
+for each segment, then reconstruction, stereo/mute ramps, analog and LED
+filters, master gain and cache-miss concealment run once per output frame.
+BLEP DAC steps use their fractional age relative to the final sample; the
+correction and delay rings advance only at frame completion. A failed drain
+or exhausted event budget discards the frame and requests existing snapshot
+recovery before further output, rather than continue from a partial frame.
+There are no additional physical bus transactions and no new allocation.
+
+This is not a cycle-exact scheduler. Register timestamps are still the
+existing CPU-observed completed-write timestamps; the producer, physical
+bus arbitration, DMA startup and period-counter model are unchanged. Within
+each segment, channels advance in ascending channel order, with the modeled
+period constant for that channel's segment. Consequently internal ADKCON
+modulation is not globally scheduled at individual source transitions. Gain
+is still applied at the output sample boundary (not integrated over the
+frame or corrected as a BLEP gain step); LED/analog filtering remains at
+48 kHz. Sample history advances at segment starts, **not** at every Chip RAM
+write or source read; writes between boundaries can still be quantized, and
+newly fetched baselines cannot reconstruct earlier physical memory. The
+ordered DMA recognizer remains intact, but exact AHI playback compatibility
+with the new timing must be checked on hardware. Copper/blitter observation
+limitations remain unchanged.
+
+Host tests: `sh scripts/paula/test_subframe_timing.sh`,
+`sh scripts/paula/test_boot_config.sh`, `sh scripts/paula/test_startup_overlay.sh`,
+`sh scripts/paula/test_performance.sh HEAD` (before committing this stage).
+The baseline comparison exercises the legacy core, not event-split PCM.
+
+Hardware smoke test (not proof of timestamp accuracy):
+
+```
+m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra scripts/paula/amiga/subframe_timing_test.c -o PaulaSubframeTest
+```
+
+Boot with `timing=subframe`, use `PaulaStereo 100`, `PaulaVolume 25`, and
+`PaulaBlep`, then run `PaulaSubframeTest` with other audio stopped. Two right
+channel pulse trains at approximately 2 kHz have periods 124 and 248, hence
+nominal PAL high-byte durations of about 35 and 70 microseconds. The program
+uses `timer.device/ReadEClock` for approximate spacing and reports the
+observed timing range; it is not synchronized to the HDMI clock and can be
+interrupted by AmigaOS. Compare with `timing=frame` at the same mixer settings.
+Also test native tracker/demo playback, 8/14-bit AHI (especially startup),
+manual playback, modulation, and all reconstruction modes. A profile-enabled
+build can be used to compare `PaulaPerf` frame processing times. If there is a
+regression, select `timing=frame` and retain the working configuration.

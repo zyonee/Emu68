@@ -80,6 +80,12 @@ int main(void) {
     assert(paula_boot_resolve_mixer(&c,(paula_boot_property){vb,3,1},(paula_boot_property){0,4,1})==
            (PAULA_BOOT_BAD_VOLUME|PAULA_BOOT_BAD_STEREO));
     assert(c.volume==100 && c.stereo==100);
+    assert(c.timing==PAULA_TIMING_FRAME);
+    assert(!paula_boot_resolve_timing(&c,str("subframe")) && c.timing==PAULA_TIMING_SUBFRAME);
+    assert(!paula_boot_resolve_timing(&c,absent) && c.timing==PAULA_TIMING_FRAME);
+    assert(!paula_boot_resolve_timing(&c,str("frame")) && c.timing==PAULA_TIMING_FRAME);
+    assert(paula_boot_resolve_timing(&c,str("bad"))==PAULA_BOOT_BAD_TIMING && c.timing==PAULA_TIMING_FRAME);
+    assert(paula_boot_resolve_timing(&c,(paula_boot_property){"subframe",8,1})==PAULA_BOOT_BAD_TIMING);
     assert(c.analog==PAULA_ANALOG_A1200);
     assert(!paula_boot_resolve_analog(&c,str("raw")) && c.analog==PAULA_ANALOG_RAW);
     assert(!paula_boot_resolve_analog(&c,absent) && c.analog==PAULA_ANALOG_A1200);

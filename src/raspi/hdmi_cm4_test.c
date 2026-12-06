@@ -86,6 +86,7 @@ static uint32_t subframe(int32_t sample, unsigned frame)
 #include "paula/paula_live.h"
 #include "paula/paula_mirror.h"
 #include "paula/paula_replay.h"
+#include "paula/paula_timed_frame.h"
 #include "paula_probe.h"
 static uint64_t virtual_ticks(void) {
     uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;
@@ -122,9 +123,10 @@ static void poc_prefetch_channel(const poc_live_state *state, unsigned ch)
 
 /* Keep the original register ordering and SET/CLR semantics. This is a
  * virtual write only; the physical bus transaction has already happened. */
-static void poc_apply_live_event(poc_live_state *state,
+static void poc_apply_live_event(void *context,
                                  const paula_mirror_event *event)
 {
+    poc_live_state *state=context;
     if (paula_live_filter_event(event->address,event->value,event->width)) return;
     if (event->width != 1u && event->width != 2u) {
         paula_probe_add(PP_IGNORED,1);
@@ -265,6 +267,7 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
     const uint64_t max_lag=frequency/4u;      /* 250 ms */
     paula_replay_clock clock;
     paula_replay_start(&clock,last_report,(uint32_t)frequency,latency);
+    const int subframe_timing=paula_boot.timing==PAULA_TIMING_SUBFRAME;
     float left,right;
 #ifdef PAULA_PROFILE
     uint64_t work_ticks=0, max_ticks=0;
@@ -310,44 +313,58 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
 #ifdef PAULA_PROFILE
         const uint64_t before_wait=profile_ticks();
 #endif
-        while (!recovering &&
-               !paula_replay_due(virtual_ticks(),clock.tick+latency))
+        paula_replay_clock next_clock=clock;
+        paula_replay_advance(&next_clock);
+        const uint64_t deadline=(subframe_timing ? next_clock.tick : clock.tick)+latency;
+        while (!recovering && !paula_replay_due(virtual_ticks(),deadline))
             __asm__ volatile("yield");
 #ifdef PAULA_PROFILE
         const uint64_t after_wait=profile_ticks();
 #endif
 
-        /* Apply events in timestamp order at the corresponding audio frame.
-         * A bounded burst never monopolizes CPU1 indefinitely. If more
-         * events are due, emit silence for this frame and continue draining
-         * rather than rendering audio with an incomplete register state. */
-        unsigned processed=0;
-        while (!recovering && processed<128u &&
-               paula_mirror_peek(&event)) {
-            if (!paula_replay_due(clock.tick,event.ticks))
-                break;
-            poc_apply_live_event(&state,&event);
-            paula_mirror_pop();
-            ++processed;
-        }
+        left=right=0.0f;
+        if (subframe_timing) {
+            if (recovering || !paula_timed_frame(clock.tick,next_clock.tick,
+                    &state,poc_apply_live_event,&left,&right)) {
+                // A partial frame cannot be rolled back: use the existing
+                // snapshot recovery before rendering again. Never publish
+                // output with a partially advanced BLEP or cache history.
+                recovery_pending=1;
+                left=right=0.0f;
+                paula_probe_add(PP_REPLAY_SILENT_FRAMES,1u);
+            }
+        } else {
+            /* Apply events in timestamp order at the corresponding audio frame.
+             * A bounded burst never monopolizes CPU1 indefinitely. If more
+             * events are due, emit silence for this frame and continue draining
+             * rather than rendering audio with an incomplete register state. */
+            unsigned processed=0;
+            while (!recovering && processed<PAULA_REPLAY_EVENT_BURST &&
+                   paula_mirror_peek(&event)) {
+                if (!paula_replay_due(clock.tick,event.ticks))
+                    break;
+                poc_apply_live_event(&state,&event);
+                paula_mirror_pop();
+                ++processed;
+            }
 
-        unsigned backlog=0;
-        if (!recovering && paula_mirror_peek(&event) &&
-            paula_replay_due(clock.tick,event.ticks))
-            backlog=1;
+            unsigned backlog=0;
+            if (!recovering && paula_mirror_peek(&event) &&
+                paula_replay_due(clock.tick,event.ticks))
+                backlog=1;
 
 #ifdef PAULA_SAMPLE_HISTORY
-        /* Use exactly the same timestamp as register replay. A bounded
-         * backlog emits silence using the existing recovery convention. */
-        if (!recovering && !paula_history_advance(clock.tick)) backlog=1;
+            /* Use exactly the same timestamp as register replay. A bounded
+             * backlog emits silence using the existing recovery convention. */
+            if (!recovering && !paula_history_advance(clock.tick)) backlog=1;
 #endif
-        /* The sample cache is asynchronous. A missing page returns zero and
-         * requests a CPU0 refill; it never makes CPU1 touch the Amiga bus. */
-        left=right=0.0f;
-        if (!recovering && !backlog)
-            paula_live_render(&left,&right,1u);
-        else
-            paula_probe_add(PP_REPLAY_SILENT_FRAMES,1u);
+            /* The sample cache is asynchronous. A missing page returns zero and
+             * requests a CPU0 refill; it never makes CPU1 touch the Amiga bus. */
+            if (!recovering && !backlog)
+                paula_live_render(&left,&right,1u);
+            else
+                paula_probe_add(PP_REPLAY_SILENT_FRAMES,1u);
+        }
 
         const int32_t sample_l=poc_float_to_s24(left);
         const int32_t sample_r=poc_float_to_s24(right);
@@ -402,7 +419,7 @@ static void cm4_render(uintptr_t mai, uint64_t hz)
         if (++frame==192u) frame=0;
         ++frames_written;
         paula_probe_set(PP_PCM_FRAMES,frames_written);
-        paula_replay_advance(&clock);
+        clock=next_clock;
 
         now=virtual_ticks();
         if (now-last_report>=frequency) {

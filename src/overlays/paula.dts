@@ -16,6 +16,7 @@
                     stereo = <100>;
                     filter = "auto";
                     analog = "a1200";
+                    timing = "frame";
                 };
             };
         };
@@ -31,5 +32,6 @@
         stereo = <&paula>,"stereo:0";
         filter = <&paula>,"filter";
         analog = <&paula>,"analog";
+        timing = <&paula>,"timing";
     };
 };

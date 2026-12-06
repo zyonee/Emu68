@@ -27,7 +27,7 @@ unsigned paula_boot_resolve(paula_boot_config *out, paula_boot_property enabled,
 {
     unsigned errors=0;
     uint32_t v;
-    *out=(paula_boot_config){0,PAULA_BOOT_DEFAULT_CORE,PAULA_BOOT_DEFAULT_LATENCY_MS,PAULA_HDMI_PORT,1,100,100,PAULA_LED_AUTO,PAULA_ANALOG_A1200};
+    *out=(paula_boot_config){0,PAULA_BOOT_DEFAULT_CORE,PAULA_BOOT_DEFAULT_LATENCY_MS,PAULA_HDMI_PORT,1,100,100,PAULA_LED_AUTO,PAULA_ANALOG_A1200,PAULA_TIMING_FRAME};
     /* Raspberry Pi boolean override adds/removes a zero-length property. */
     if (enabled.present) {
         if (enabled.length==0) out->enabled=1;
@@ -79,6 +79,13 @@ unsigned paula_boot_resolve_analog(paula_boot_config *out, paula_boot_property a
     if (!analog.present || matches(analog,"a1200")) return 0;
     if (matches(analog,"raw")) { out->analog=PAULA_ANALOG_RAW; return 0; }
     return PAULA_BOOT_BAD_ANALOG;
+}
+unsigned paula_boot_resolve_timing(paula_boot_config *out, paula_boot_property timing)
+{
+    out->timing=PAULA_TIMING_FRAME;
+    if (!timing.present || matches(timing,"frame")) return 0;
+    if (matches(timing,"subframe")) { out->timing=PAULA_TIMING_SUBFRAME; return 0; }
+    return PAULA_BOOT_BAD_TIMING;
 }
 unsigned paula_boot_core_state(const paula_boot_config *cfg, unsigned cpu,
                                int async_log, int ppc_enabled)
