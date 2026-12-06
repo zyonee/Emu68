@@ -41,14 +41,11 @@ static int write_chunk(void *context,const uint8_t *p,unsigned n)
 }
 static void snapshot(uint32_t *s)
 {
-    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i) s[i]=PROBE[i];
+    guest_probe_snapshot(PROBE,s);
 }
 static int compatible(void)
 {
-    if (!host_advertises_mixer()) return 0;
-    return PROBE[PP_MAGIC]==PAULA_PROBE_MAGIC &&
-           PROBE[PP_VERSION]==PAULA_PROBE_VERSION && PROBE[PP_WORDS]==PAULA_PROBE_WORDS &&
-           PROBE[PD_MAGIC]==PD_SIGNATURE;
+    return host_has_probe() && PROBE[PD_MAGIC]==PD_SIGNATURE;
 }
 static int stable(void)
 {

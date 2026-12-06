@@ -6,6 +6,7 @@
 #include <exec/types.h>
 #include <proto/exec.h>
 #include "mixer_discovery.h"
+#include "probe_access.h"
 /* The resource's public SFD declares A0/A1 arguments and six-byte vectors:
  * OpenKey -6, CloseKey -12, FindProperty -24, GetPropLen -36,
  * GetPropValue -48. Use the existing ROM resource without requiring its SDK.
@@ -38,4 +39,17 @@ static inline int host_advertises_mixer(void)
     return supported;
 }
 #undef DT_CALL
+#define PAULA_GUEST_PROBE ((volatile uint32_t *)PAULA_PROBE_BASE)
+static inline int host_has_probe(void)
+{
+    return guest_probe_valid(host_advertises_mixer(),PAULA_GUEST_PROBE);
+}
+static inline int host_mixer_submit(enum paula_mixer_field field,uint32_t value)
+{
+    int ok;
+    Forbid();
+    ok=guest_mixer_submit(PAULA_GUEST_PROBE,field,value);
+    Permit();
+    return ok;
+}
 #endif

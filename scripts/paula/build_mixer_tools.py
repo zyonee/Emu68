@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Generate reloc-free AmigaOS 68000 commands for PaulaMixer v5.
+LEGACY: accesses the private probe without discovery; current tools use
+amiga/build_tools.sh.
 CLI entry: A0 points to the raw argument string, D0 is its length.
 One decimal percentage 0..100, optional surrounding ASCII whitespace.
 Return 0 on accepted request, 20 on invalid arguments or ABI/readback failure.
 No output or OS calls. Run only on an Emu68 Paula-probe-enabled build.
 """
 import argparse
+import sys
 import struct
 from pathlib import Path
 
@@ -83,6 +86,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, nargs='?', default=Path('.'))
     args = parser.parse_args()
+    print("WARNING: legacy tool accesses private probe without discovery; use amiga/build_tools.sh for current firmware.", file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=True)
     for name, stereo in [('PaulaVolume', False), ('PaulaStereo', True)]:
         (args.output/name).write_bytes(build(stereo))

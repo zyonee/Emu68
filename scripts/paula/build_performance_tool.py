@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Generate a standalone 68000 HUNK snapshot utility; no assembler required.
+LEGACY: accesses the private probe without discovery; current tools use
+amiga/build_tools.sh.
 Read the 128-word Paula probe bank into local storage before printing, without
 arming or writing any diagnostic registers. Compatible with PaulaProbe v1.
 """
 import argparse
+import sys
 import struct
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', nargs='?', default='PaulaPerf', type=Path)
 args = parser.parse_args()
+print("WARNING: legacy tool accesses private probe without discovery; use amiga/build_tools.sh for current firmware.", file=sys.stderr)
 b = bytearray()
 labels = {}
 fixes = []

@@ -45,34 +45,6 @@ static LONG requester(STRPTR text, STRPTR buttons)
     struct EasyStruct e={sizeof(struct EasyStruct),0,"PaulaMixer",text,buttons};
     return EasyRequestArgs(NULL,&e,NULL,NULL);
 }
-/* Only called once the kernel capability has been validated. */
-static int compatible(void)
-{
-    return PROBE[PP_MAGIC]==PAULA_PROBE_MAGIC &&
-           PROBE[PP_VERSION]==PAULA_PROBE_VERSION &&
-           PROBE[PP_WORDS]>=PAULA_PROBE_WORDS &&
-           PROBE[PM_MAGIC]==PAULA_MIXER_MAGIC &&
-           PROBE[PM_VERSION]==PAULA_MIXER_VERSION;
-}
-/* Keep the M68k task-level read/modify/write indivisible with respect to the
- * other CLI tools. This doesn't pause the secondary ARM audio worker.
- * No waiting, allocation, DOS calls or GUI calls while forbidden.
- */
-static int submit(enum paula_mixer_field field, uint32_t value)
-{
-    uint32_t next;
-    int ok=0;
-    Forbid();
-    if (mixer_running(PROBE[PP_FLAGS])) {
-        if (field==MIX_DEFAULTS) value=PROBE[PM_DEFAULTS];
-        if (mixer_edit(PROBE[PM_REQUEST],field,value,&next)) {
-            PROBE[PM_REQUEST]=next;
-            ok=PROBE[PM_REQUEST]==next;
-        }
-    }
-    Permit();
-    return ok;
-}
 static int add(ULONG kind, unsigned id, WORD x, WORD y, WORD w, WORD h,
                STRPTR label, ULONG flags, struct TagItem *tags)
 {
@@ -161,12 +133,11 @@ int main(void)
     if (!GadToolsBase) { requester("GadTools v39 is required.","OK"); goto cleanup; }
     /* Fail closed before any private MMIO access. A stock kernel or an old
      * Paula fork, even with paula.dtbo installed, will not advertise this ABI. */
-    if (!host_advertises_mixer()) {
+    if (!host_has_probe()) {
         requester("Compatible Paula HDMI firmware not detected.\n"
                   "Install an Emu68 build with PaulaMixer discovery support.","OK");
         goto cleanup;
     }
-    if (!compatible()) { requester("PaulaMixer v5 probe not found or incompatible.","OK"); goto cleanup; }
     screen=LockPubScreen(NULL);
     if (!screen) { requester("Cannot lock the default public screen.","OK"); goto cleanup; }
     left=screen->WBorLeft;
@@ -208,7 +179,7 @@ int main(void)
                         write_failed=1; refresh(); continue;
                     }
                     if (id>=MIX_MUTE0 && id<=MIX_MUTE3) value=value!=0;
-                    write_failed=!submit((enum paula_mixer_field)id,value);
+                    write_failed=!host_mixer_submit((enum paula_mixer_field)id,value);
                     refresh();
                 }
             }

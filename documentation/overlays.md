@@ -169,16 +169,19 @@ default from Stage 8C. Invalid or absent values select `subframe`; an old
 overlay containing `timing = "frame"` still selects frame. See
 [CPU register event sub-frame timing](paula.md#cpu-register-event-sub-frame-timing-stage-8b).
 
-Generate AmigaOS commands with `python3 scripts/paula/build_mixer_tools.py OUT`.
-Copy `PaulaVolume` and `PaulaStereo` to C: and set executable protection if
-needed. `PaulaVolume 70` and `PaulaStereo 60` change only the requested field
-on the existing PaulaMixer v5 interface. The commands accept one decimal
-integer 0–100, return 0 on accepted request or 20 on invalid arguments or
-mixer ABI/readback failure, and print nothing. They are intended only for
-Emu68 with the Paula probe enabled. Existing reconstruction commands are
-unchanged. Runtime adjustments use the existing short ramps and survive an
-Amiga reset while the same Emu68 instance runs; they do not persist across
-an Emu68 reboot. No change is made to physical Paula audio.
+Build the supported native AmigaOS tools with
+`sh scripts/paula/amiga/build_tools.sh` (M68k AmigaOS GCC required). Copy
+`PaulaVolume` and `PaulaStereo` from `build/paula-tools` to C: and set
+executable protection if needed. `PaulaVolume 70` and `PaulaStereo 60`
+change only the requested field on the existing PaulaMixer v5 interface.
+The commands accept one decimal integer 0–100, return 0 on accepted request
+or 20 on invalid arguments, unavailable renderer or incompatible firmware.
+Success is silent; errors are reported. The five reconstruction commands
+use the same capability discovery and mixer update logic. Runtime changes
+use the existing short ramps and survive an Amiga reset while the same
+Emu68 instance runs; they do not persist across an Emu68 reboot. No change
+is made to physical Paula audio. Historical HUNK generators are retained
+for old development builds but do not perform safe discovery.
 
 With live HDMI disabled or its selected core occupied, the capture ring, cache
 service and audio worker remain inactive. The large sample and history arrays
@@ -194,9 +197,8 @@ HDMI is disabled, its core is unavailable or capture allocation fails. The tone
 uses the compile-time HDMI port. Diagnostic features and correctness experiments
 remain compile-time options for now.
 
-For performance testing, build with `-DPAULA_PROFILE=ON` (default OFF). Generate
-`PaulaPerf` with `python3 scripts/paula/build_performance_tool.py PaulaPerf` and
-copy it to C:. It reads the 128-word Paula probe bank without arming the trace.
+For performance testing, build with `-DPAULA_PROFILE=ON` (default OFF). Build
+`PaulaPerf` with `sh scripts/paula/amiga/build_tools.sh` and copy it to C:. It reads the 128-word Paula probe bank without arming the trace.
 Wait for at least two reporting intervals after a mode change, then run e.g.
 `PaulaPerf > RAM:blep.txt`. Transfer the snapshots to the host and use
 `python3 scripts/paula/read_performance.py blep.txt nearest.txt`.
