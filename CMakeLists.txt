@@ -67,6 +67,7 @@ set(BASE_FILES
     src/findtoken.c
     src/cache.c
     src/globals.c
+    src/address_space.c
 )
 
 set(EMU68_FILES
@@ -167,6 +168,7 @@ set(OVERLAY_FILES
     src/overlays/logger.dts
     src/overlays/paula.dts
     src/overlays/cma.dts
+    src/overlays/pcie.dts
 )
 
 build_devicetree(OVERLAY_FILES)
