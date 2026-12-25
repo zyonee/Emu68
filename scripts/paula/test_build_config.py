@@ -31,6 +31,11 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
 
     defs, sources, _ = configure('off', {})
     assert not defs and not sources
+    defs, sources, _ = configure('cm5_off', {'TARGET': 'bcm2712'})
+    assert not defs and not sources
+    for flag in ('PAULA_CAPTURE', 'PAULA_HDMI', 'PAULA_HDMI_TEST'):
+        _, _, log = configure('cm5_' + flag, {'TARGET': 'bcm2712', flag: 'ON'}, False)
+        assert 'requires raspi64 / pistorm' in log
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal
@@ -63,4 +68,4 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert capture_diag == {'PAULA_CAPTURE=1', 'PAULA_DIAGNOSTICS=1'}
     configure('pcm_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}, False)
     configure('audit_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}, False)
-    print('20 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
+    print('24 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
