@@ -78,3 +78,17 @@ if(PAULA_HDMI_TEST OR PAULA_HDMI)
         PAULA_HDMI_TMDS_HZ=${PAULA_HDMI_TMDS_HZ} PAULA_HDMI_AUDIO_HZ=${PAULA_HDMI_AUDIO_HZ})
     list(APPEND TARGET_FILES src/raspi/hdmi_cm4_test.c)
 endif()
+
+# Independent CM5 HDMI hardware diagnostic; not Paula capture or playback.
+option(CM5_HDMI_PROBE "Read BCM2712 HDMI0 audio state at boot" OFF)
+if(CM5_HDMI_PROBE)
+    if(NOT "${TARGET}" STREQUAL "bcm2712" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "CM5_HDMI_PROBE requires bcm2712 / pistorm")
+    endif()
+    if(PAULA_CAPTURE OR PAULA_HDMI OR PAULA_HDMI_TEST OR PAULA_DIAGNOSTICS OR
+       PAULA_SAMPLE_AUDIT OR PAULA_PCM_CAPTURE OR PAULA_PROFILE)
+        message(FATAL_ERROR "CM5_HDMI_PROBE requires all Paula flags OFF")
+    endif()
+    add_compile_definitions(CM5_HDMI_PROBE=1)
+    list(APPEND TARGET_FILES src/bcm2712/hdmi_audio_probe.c)
+endif()

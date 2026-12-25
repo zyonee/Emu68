@@ -39,6 +39,10 @@
 #include "logo/logo_emu68.h"
 #include "logo/logo_ppc.h"
 #include "logo/logo_pistorm.h"
+#ifdef CM5_HDMI_PROBE
+#include "hdmi_audio_probe.h"
+#endif
+
 
 /* VC7 boot splash framebuffer globals (referenced by generic RasPi/PPC code) */
 void    *framebuffer = NULL;
@@ -1383,9 +1387,64 @@ void platform_init(void) {
     }
 }
 
+#ifdef CM5_HDMI_PROBE
+/* This diagnostic runs synchronously on CPU0 before the Amiga reset.
+ * It never writes HDMI/clock registers or reads the MAI data FIFO. */
+static uint32_t cm5_probe_read(void *ctx, uint64_t pa)
+{
+    (void)ctx;
+    return rd32le(BCM2712_PA_TO_KVA(pa));
+}
+
+static void cm5_probe_text(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vkprintf_pc(bcm2712_fb_putc, NULL, fmt, ap);
+    va_end(ap);
+}
+
+static void cm5_probe_report(void *ctx, const char *name, uint32_t value)
+{
+    (void)ctx;
+    kprintf("[CM5-C1] %s = %08x\n", name, value);
+    /* Guard every row, including future additions. Names are <= 24 chars. */
+    if (g_text_y < 24u)
+        cm5_probe_text("%s = %08x\n", name, value);
+}
+
+static void cm5_hdmi_probe_boot(void)
+{
+    if (!framebuffer || fb_width < 640u || fb_height < 480u ||
+        pitch < fb_width * 2u) {
+        kprintf("[CM5-C1] No suitable splash framebuffer; probe skipped\n");
+        return;
+    }
+    /* Use the top 24 text rows; retain the lower splash area. */
+    const uint16_t bg = LE16(bcm2712_map_color(235));
+    for (uint32_t y = 0; y < 24u * 16u + 5u; ++y) {
+        uint16_t *row = (uint16_t *)((uintptr_t)framebuffer + y * pitch);
+        for (uint32_t x = 0; x < fb_width; ++x) row[x] = bg;
+    }
+    g_text_x = 0;
+    g_text_y = 0;
+    cm5_probe_text("CM5-C1 HDMI0 READ ONLY (HEX)\n");
+    dsb();
+    bcm2712_hdmi_audio_probe(cm5_probe_read, cm5_probe_report, NULL);
+    if (g_text_y < 24u) cm5_probe_text("Boot resumes in 10 seconds\n");
+    dsb();
+    bcm2712_udelay(10000000u);
+    g_text_x = 0;
+    g_text_y = 0;
+}
+#endif
+
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
     bcm2712_display_logo();
+#ifdef CM5_HDMI_PROBE
+    cm5_hdmi_probe_boot();
+#endif
 #ifdef PISTORM
     uint16_t gw_sig = bcm2712_get_gateware_sig();
     kprintf("[PI5] Pulsing Amiga /RESET (%s)...\n",
