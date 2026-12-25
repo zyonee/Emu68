@@ -23,7 +23,7 @@ static const struct reg initial[]={
     {RAM+20,6,1},{RAM+24,7,1},{RAM+28,8,1},{RAM+32,9,1}
 };
 struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
-    unsigned writes, samples, result, frames, mode;};
+    unsigned writes, samples, result, frames, mode; unsigned nonzero[3][2];};
 static struct reg *find(struct mock *m,uint64_t a) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++) if(m->r[i].addr==a)return &m->r[i];
     assert(0); return 0;
@@ -37,7 +37,19 @@ static uint32_t read(void *ctx,uint64_t a) {
 }
 static void write(void *ctx,uint64_t a,uint32_t v) {
     struct mock *m=ctx; m->writes++;
-    if(a==MAI+12) {m->samples++; return;}
+    if(a==MAI+12) {
+        unsigned frame=m->samples/2u, channel=m->samples%2u;
+        uint32_t pcm=v&0x0ffffff0u;
+        if(frame<240000u) assert(pcm==0);
+        else {
+            unsigned segment=(frame-240000u)/48000u;
+            assert(segment<3u);
+            if((segment==0u&&channel==1u)||(segment==1u&&channel==0u))
+                assert(pcm==0);
+            if(pcm) m->nonzero[segment][channel]++;
+        }
+        m->samples++; return;
+    }
     struct reg *r=find(m,a); assert(r->writable);
     r->value=v;
 }
@@ -53,7 +65,12 @@ int main(void) {
         if(mode==1)find(&m,CORE+0xec)->value=0;
         struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
         bcm2712_hdmi_audio_tone(&io);
-        if(mode==0){assert(m.frames==144000&&m.samples==288000&&m.result==0);}
+        if(mode==0){
+            assert(m.frames==384000&&m.samples==768000&&m.result==0);
+            assert(m.nonzero[0][0]&&m.nonzero[1][1]&&
+                   m.nonzero[2][0]&&m.nonzero[2][1]);
+            assert(!m.nonzero[0][1]&&!m.nonzero[1][0]);
+        }
         if(mode==1){assert(m.writes==0);}
         if(mode==2){assert(m.writes==2&&m.samples==0);}
         if(mode==3){assert(m.frames==0&&m.result==3&&m.samples==0);}

@@ -22,7 +22,9 @@
 #define BUSY   (1u<<14)
 #define ENABLE (1u<<3)
 #define RESET_FLUSH_ERRORS (1u|512u|32768u|6u)
-#define MAX_FRAMES 144000u
+#define PRIME_FRAMES 240000u /* 5 s of valid silent PCM before the tone */
+#define TONE_FRAMES 144000u
+#define MAX_FRAMES (PRIME_FRAMES + TONE_FRAMES)
 
 static bool wait_mask(const struct cm5_tone_io *io, uint64_t addr,
                       uint32_t mask, uint32_t want, uint64_t timeout)
@@ -103,16 +105,19 @@ void bcm2712_hdmi_audio_tone(const struct cm5_tone_io *io)
     for (unsigned i=2;i<9;i++) W(RAM+4u*i,0);
     W(CFG,cfg|SLOT);
     if (wait_mask(io,STAT,SLOT,SLOT,io->hz/10u)) {
+        REPORT("PRIME_FRAMES",PRIME_FRAMES);
         REPORT("TONE_LEFT_RIGHT_BOTH",1u);
         W(MAI,0x3028u);
         uint64_t start=io->ticks(io->ctx);
         for (;frames<MAX_FRAMES;frames++) {
-            if (io->ticks(io->ctx)-start>=4u*io->hz) { result=2u; break; }
-            int32_t s=sample_at(frames);
+            if (io->ticks(io->ctx)-start>=9u*io->hz) { result=2u; break; }
+            const bool priming=frames<PRIME_FRAMES;
+            const unsigned tone_frame=priming?0u:frames-PRIME_FRAMES;
+            int32_t s=priming?0:sample_at(tone_frame);
             if (!wait_mask(io,MAI,FULL,0,io->hz/100u)) { result=3u; break; }
-            W(MAI+12u,subframe(frames/48000u==1u?0:s,frames%192u));
+            W(MAI+12u,subframe(tone_frame/48000u==1u?0:s,frames%192u));
             if (!wait_mask(io,MAI,FULL,0,io->hz/100u)) { result=3u; break; }
-            W(MAI+12u,subframe(frames/48000u==0u?0:s,frames%192u));
+            W(MAI+12u,subframe(tone_frame/48000u==0u?0:s,frames%192u));
         }
     } else result=1u;
     uint32_t final_ctl=R(MAI), final_stat=R(STAT);
