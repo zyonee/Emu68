@@ -42,6 +42,9 @@
 #ifdef CM5_HDMI_PROBE
 #include "hdmi_audio_probe.h"
 #endif
+#ifdef CM5_HDMI_TONE
+#include "hdmi_audio_tone.h"
+#endif
 
 
 /* VC7 boot splash framebuffer globals (referenced by generic RasPi/PPC code) */
@@ -1387,14 +1390,27 @@ void platform_init(void) {
     }
 }
 
-#ifdef CM5_HDMI_PROBE
+#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE)
 /* This diagnostic runs synchronously on CPU0 before the Amiga reset.
- * It never writes HDMI/clock registers or reads the MAI data FIFO. */
+ * C1 reads only; C2 writes audio-only registers. Never read MAI data FIFO. */
 static uint32_t cm5_probe_read(void *ctx, uint64_t pa)
 {
     (void)ctx;
     return rd32le(BCM2712_PA_TO_KVA(pa));
 }
+
+#ifdef CM5_HDMI_TONE
+static void cm5_tone_write(void *ctx, uint64_t pa, uint32_t value)
+{
+    (void)ctx;
+    wr32le(BCM2712_PA_TO_KVA(pa), value);
+}
+static uint64_t cm5_tone_ticks(void *ctx)
+{
+    (void)ctx;
+    return bcm2712_cntpct();
+}
+#endif
 
 static void cm5_probe_text(const char *fmt, ...)
 {
@@ -1407,7 +1423,11 @@ static void cm5_probe_text(const char *fmt, ...)
 static void cm5_probe_report(void *ctx, const char *name, uint32_t value)
 {
     (void)ctx;
+#ifdef CM5_HDMI_TONE
+    kprintf("[CM5-C2] %s = %08x\n", name, value);
+#else
     kprintf("[CM5-C1] %s = %08x\n", name, value);
+#endif
     /* Guard every row, including future additions. Names are <= 24 chars. */
     if (g_text_y < 24u)
         cm5_probe_text("%s = %08x\n", name, value);
@@ -1428,9 +1448,19 @@ static void cm5_hdmi_probe_boot(void)
     }
     g_text_x = 0;
     g_text_y = 0;
+#ifdef CM5_HDMI_TONE
+    cm5_probe_text("CM5-C2 HDMI0 TONE (HEX)\n");
+    dsb();
+    const struct cm5_tone_io io = {
+        cm5_probe_read, cm5_tone_write, cm5_tone_ticks, cm5_probe_report,
+        NULL, bcm2712_cntfrq()
+    };
+    bcm2712_hdmi_audio_tone(&io);
+#else
     cm5_probe_text("CM5-C1 HDMI0 READ ONLY (HEX)\n");
     dsb();
     bcm2712_hdmi_audio_probe(cm5_probe_read, cm5_probe_report, NULL);
+#endif
     if (g_text_y < 24u) cm5_probe_text("Boot resumes in 10 seconds\n");
     dsb();
     bcm2712_udelay(10000000u);
@@ -1442,7 +1472,7 @@ static void cm5_hdmi_probe_boot(void)
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
     bcm2712_display_logo();
-#ifdef CM5_HDMI_PROBE
+#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE)
     cm5_hdmi_probe_boot();
 #endif
 #ifdef PISTORM

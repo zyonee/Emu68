@@ -1,0 +1,67 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "hdmi_audio_tone.h"
+
+#define CORE UINT64_C(0x107c701400)
+#define MAI UINT64_C(0x107c720010)
+#define RAM UINT64_C(0x107c703890)
+#define CFG (CORE+0xc4)
+#define STAT (CORE+0xcc)
+struct reg { uint64_t addr; uint32_t value; int writable; };
+static const struct reg initial[]={
+    {0x107c410000,0x07174001,0},{CORE+0xe8,0xcb00b,0},
+    {0x107c700008,0,0},{0x107c720044,0x80010000,0},
+    {CORE+0xec,0x0058c780,0},{CORE+0xf0,0x0094002c,0},
+    {CORE+0xf4,0x05000438,0},{CORE+0xf8,0x24,0},
+    {CORE+0x18c,4,0},{CORE+0x1e4,0x290,0},
+    {0x107c701d1c,0x2036,0},{0x107c701d2c,0x407,0},{0x107c702018,0x98100000,0},
+    {CFG,0x10014,1},{MAI,0x420,1},{MAI+4,0x00808081,1},
+    {MAI+8,0,1},{MAI+16,0,1},{CORE+0xa4,0,1},{CORE+0xa8,0,1},
+    {CORE+0xc0,0,1},{CORE+0xd0,0xc000000,1},{CORE+0xd4,0,1},{CORE+0xd8,0,1},
+    {RAM,0x111,1},{RAM+4,0x222,1},{RAM+8,3,1},{RAM+12,4,1},{RAM+16,5,1},
+    {RAM+20,6,1},{RAM+24,7,1},{RAM+28,8,1},{RAM+32,9,1}
+};
+struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
+    unsigned writes, samples, result, frames, mode;};
+static struct reg *find(struct mock *m,uint64_t a) {
+    for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++) if(m->r[i].addr==a)return &m->r[i];
+    assert(0); return 0;
+}
+static uint32_t read(void *ctx,uint64_t a) {
+    struct mock *m=ctx;
+    assert(a!=MAI+12);
+    if(a==STAT) return m->mode==2?0x14:find(m,CFG)->value&0x14;
+    if(a==MAI && m->mode==3 && (find(m,a)->value&8))return 0x3828;
+    return find(m,a)->value;
+}
+static void write(void *ctx,uint64_t a,uint32_t v) {
+    struct mock *m=ctx; m->writes++;
+    if(a==MAI+12) {m->samples++; return;}
+    struct reg *r=find(m,a); assert(r->writable);
+    r->value=v;
+}
+static uint64_t ticks(void *ctx) {return ++((struct mock*)ctx)->t;}
+static void report(void *ctx,const char *s,uint32_t v) {
+    struct mock *m=ctx;
+    if(!strcmp(s,"FRAMES"))m->frames=v;
+    if(!strcmp(s,"RESULT"))m->result=v;
+}
+int main(void) {
+    for(unsigned mode=0;mode<4;mode++){
+        struct mock m={.mode=mode};memcpy(m.r,initial,sizeof initial);
+        if(mode==1)find(&m,CORE+0xec)->value=0;
+        struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+        bcm2712_hdmi_audio_tone(&io);
+        if(mode==0){assert(m.frames==144000&&m.samples==288000&&m.result==0);}
+        if(mode==1){assert(m.writes==0);}
+        if(mode==2){assert(m.writes==2&&m.samples==0);}
+        if(mode==3){assert(m.frames==0&&m.result==3&&m.samples==0);}
+        if(mode!=1){
+            for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++)
+                if(initial[i].writable&&initial[i].addr!=MAI)
+                    assert(m.r[i].value==initial[i].value);
+        }
+    }
+    puts("CM5-C2 tests passed: tone, mode reject, packet timeout, FIFO timeout");
+}
