@@ -45,6 +45,9 @@
 #if defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
 #include "hdmi_audio_tone.h"
 #endif
+#ifdef CM5_HDMI_RUNTIME_TEST
+#include "hdmi_audio_runtime.h"
+#endif
 
 
 /* VC7 boot splash framebuffer globals (referenced by generic RasPi/PPC code) */
@@ -1575,9 +1578,70 @@ static void cm5_hdmi_probe_boot(void)
 }
 #endif
 
+#ifdef CM5_HDMI_RUNTIME_TEST
+/* Runtime diagnostics must not draw on the splash/RTG framebuffer or
+ * acquire any PiStorm bus/heap locks. Only CPU1 touches HDMI audio. */
+static uint32_t runtime_read(void *ctx,uint64_t pa)
+{
+    (void)ctx;
+    return rd32le(BCM2712_PA_TO_KVA(pa));
+}
+static void runtime_write(void *ctx,uint64_t pa,uint32_t value)
+{
+    (void)ctx;
+    wr32le(BCM2712_PA_TO_KVA(pa),value);
+}
+static uint64_t runtime_ticks(void *ctx)
+{
+    (void)ctx;
+    return bcm2712_cntpct();
+}
+static void runtime_report(void *ctx,const char *name,uint32_t value)
+{
+    (void)ctx;
+    kprintf("[CM5-C4] %s = %08x\n",name,value);
+}
+/* CPU0 before guest execution: brief readiness indication, not the
+ * outcome of the runtime test. Never draw from the worker. */
+static void cm5_runtime_boot_status(void)
+{
+    if (!framebuffer || fb_width<640u || fb_height<480u ||
+        pitch<fb_width*2u) return;
+    bool ready=cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY;
+    const uint16_t bg=LE16(bcm2712_map_color(235));
+    for (unsigned y=0;y<37u;y++) {
+        uint16_t *row=(uint16_t *)((uintptr_t)framebuffer+y*pitch);
+        for (unsigned x=0;x<fb_width;x++) row[x]=bg;
+    }
+    g_text_x=g_text_y=0;
+    const char *msg=ready ?
+        "CM5-C4 CPU1 READY - 96s test starts with M68K\nKeep HDMI mode fixed; no reset during test." :
+        "CM5-C4 CPU1 NOT READY - runtime test skipped\nSee boot log; boot resumes normally.";
+    for (const char *p=msg;*p;p++) bcm2712_fb_putc(NULL,*p);
+    dsb();
+    bcm2712_udelay(ready?2000000u:5000000u);
+    g_text_x=g_text_y=0;
+}
+void bcm2712_hdmi_runtime_worker(void)
+{
+    unsigned cpu=bcm2712_cur_cpu_tag()-1u;
+    if (cpu!=1u) return;
+    const struct cm5_tone_io io={
+        runtime_read,runtime_write,runtime_ticks,runtime_report,
+        NULL,bcm2712_cntfrq()
+    };
+    runtime_report(NULL,"CPU",cpu);
+    unsigned result=cm5_runtime_pcm_test(&io);
+    runtime_report(NULL,"SESSION_RESULT",result);
+}
+#endif
+
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
     bcm2712_display_logo();
+#ifdef CM5_HDMI_RUNTIME_TEST
+    cm5_runtime_boot_status();
+#endif
 #ifdef CM5_BOOT_TRACE
     bcm2712_boot_trace_start();
 #endif

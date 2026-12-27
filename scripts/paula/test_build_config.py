@@ -71,6 +71,18 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
         configure('pcm_' + flag, {'TARGET': 'bcm2712', 'CM5_HDMI_PCM_TEST': 'ON', flag: 'ON'}, False)
     defs, sources, _ = configure('cm5_pcm', {'TARGET': 'bcm2712', 'CM5_HDMI_PCM_TEST': 'OFF'})
     assert not defs and not sources
+    defs, sources, _ = configure('cm5_runtime', {'TARGET': 'bcm2712', 'CM5_HDMI_RUNTIME_TEST': 'ON'})
+    assert defs == {'CM5_HDMI_RUNTIME_TEST=1'}
+    assert sources == {'src/bcm2712/hdmi_audio_runtime.c', 'src/bcm2712/hdmi_audio_pcm.c'}
+    configure('cm4_runtime', {'CM5_HDMI_RUNTIME_TEST': 'ON'}, False)
+    configure('cm5_runtime_classic', {'TARGET': 'bcm2712', 'VARIANT': 'pistorm-classic',
+                                       'CM5_HDMI_RUNTIME_TEST': 'ON'}, False)
+    for flag in ('CM5_HDMI_PROBE', 'CM5_HDMI_TONE', 'CM5_HDMI_PCM_TEST',
+                 'CM5_BOOT_TRACE', 'PAULA_DIAGNOSTICS'):
+        configure('runtime_' + flag, {'TARGET': 'bcm2712', 'CM5_HDMI_RUNTIME_TEST': 'ON',
+                                      flag: 'ON'}, False)
+    defs, sources, _ = configure('cm5_runtime', {'TARGET': 'bcm2712', 'CM5_HDMI_RUNTIME_TEST': 'OFF'})
+    assert not defs and not sources
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal

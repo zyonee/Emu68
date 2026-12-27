@@ -19,6 +19,10 @@
 #include "mmu.h"
 #include "support.h"
 #include "tlsf.h"
+#ifdef CM5_HDMI_RUNTIME_TEST
+#include "bcm2712_rp1.h"
+#include "hdmi_audio_runtime.h"
+#endif
 
 extern void *tlsf;
 
@@ -531,6 +535,67 @@ void bcm2712_map_mmio_and_dt(void)
     }
 }
 
+#ifdef CM5_HDMI_RUNTIME_TEST
+/* Only cold-start an OFF CPU1. Do not write the CPU1 warm mailbox: that
+ * address is also upstream's Split-Bus stop flag. CPU2/3 are already up,
+ * and temp_stack is never reused after this final optional startup. */
+static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
+                                  volatile uint64_t *stack,
+                                  uintptr_t entry)
+{
+    of_node_t *diag=dt_find_node("/emu68/diag");
+    if (diag && dt_find_property(diag,"async-log")) {
+        kprintf("[CM5-C4] CPU1 reserved for async logging; skipped\n");
+        return;
+    }
+    register uint64_t x0 __asm__("x0")=0xC4000004ULL; /* PSCI AFFINITY_INFO */
+    register uint64_t x1 __asm__("x1")=0x100ULL;
+    register uint64_t x2 __asm__("x2")=0;
+    register uint64_t x3 __asm__("x3")=0;
+    __asm__ volatile("smc #0" : "+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3) :: "memory");
+    if (x0!=1u) {
+        kprintf("[CM5-C4] CPU1 not confirmed OFF; skipped (rc=%d)\n",(int)x0);
+        return;
+    }
+    if (__atomic_test_and_set(lock,__ATOMIC_ACQUIRE)) {
+        kprintf("[CM5-C4] Secondary boot lock busy; skipped\n");
+        return;
+    }
+    void *mem=tlsf_malloc(tlsf,65536);
+    if (!mem || !cm5_runtime_request(&cm5_runtime_gate)) {
+        if (mem) tlsf_free(tlsf,mem);
+        __atomic_clear(lock,__ATOMIC_RELEASE);
+        kprintf("[CM5-C4] CPU1 stack/request unavailable; skipped\n");
+        return;
+    }
+    *stack=(uintptr_t)mem+65536;
+    clear_entire_dcache();
+    __asm__ volatile("dsb sy" ::: "memory");
+    x0=0xC4000003ULL; /* PSCI CPU_ON */
+    x1=0x100ULL;
+    x2=entry;
+    x3=0;
+    __asm__ volatile("smc #0" : "+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3) :: "memory");
+    int64_t rc=(int64_t)x0;
+    if (rc==0) {
+        uint64_t start=bcm2712_cntpct();
+        while (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_REQUESTED &&
+               bcm2712_cntpct()-start<bcm2712_cntfrq())
+            __asm__ volatile("yield");
+        if (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY) {
+            kprintf("[CM5-C4] CPU1 ready; waiting for M68K startup\n");
+            return;
+        }
+    }
+    /* A delayed CPU1 must not start audio or use a freed stack. Retain the
+     * stack until cold reboot. No other secondary starts after this. */
+    cm5_runtime_cancel(&cm5_runtime_gate);
+    __atomic_clear(lock,__ATOMIC_RELEASE);
+    __asm__ volatile("sev" ::: "memory");
+    kprintf("[CM5-C4] CPU1 startup failed/timed out (rc=%d); skipped\n",(int)rc);
+}
+#endif
+
 void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
                                    volatile uint64_t *temp_stack_ptr,
                                    void (*secondary_start)(void))
@@ -590,6 +655,9 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
     uint32_t target_cores[2] = { 2u, 3u };
     uint32_t core_count = globals.ppc_enable ? 2u : 1u;
 
+#ifdef CM5_HDMI_RUNTIME_TEST
+    bool required_ready=true;
+#endif
     for (uint32_t idx = 0; idx < core_count; idx++) {
         uint32_t core = target_cores[idx];
 
@@ -613,12 +681,27 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
         kprintf("[BOOT] Waking CPU %u via PSCI_CPU_ON(0x%x, %p) -> rc=%d, stack=%p\n",
                 core, core << 8, (void *)sec_pa, (int)psci_rc, (void *)*temp_stack_ptr);
 
+#ifdef CM5_HDMI_RUNTIME_TEST
+        bool acknowledged=false;
+#endif
         for (uint32_t wait = 0; wait < 5000000u; wait++) {
             if (!__atomic_test_and_set(boot_lock_ptr, __ATOMIC_ACQUIRE)) {
+#ifdef CM5_HDMI_RUNTIME_TEST
+                acknowledged=true;
+#endif
                 break;
             }
             __asm__ volatile("yield");
         }
         __atomic_clear(boot_lock_ptr, __ATOMIC_RELEASE);
+#ifdef CM5_HDMI_RUNTIME_TEST
+        if (!acknowledged || psci_rc!=0) required_ready=false;
+#endif
     }
+#ifdef CM5_HDMI_RUNTIME_TEST
+    if (required_ready)
+        cm5_start_runtime_cpu1(boot_lock_ptr,temp_stack_ptr,sec_pa);
+    else
+        kprintf("[CM5-C4] Required secondary startup not confirmed; skipped\n");
+#endif
 }

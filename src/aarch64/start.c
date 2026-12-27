@@ -1,3 +1,6 @@
+#ifdef CM5_HDMI_RUNTIME_TEST
+#include "../bcm2712/hdmi_audio_runtime.h"
+#endif
 #ifdef PAULA_HDMI
 static unsigned paula_worker_go;
 #include "paula_boot.h"
@@ -543,6 +546,20 @@ void secondary_boot(void)
 #endif
 
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
+
+#ifdef CM5_HDMI_RUNTIME_TEST
+    /* CPU1 only, after boot lock release. CPU0 may cancel at any time
+     * before GO. A late or unrelated CPU1 cannot take the session. */
+    if (cpu_id==1 && !async_log && cm5_runtime_ready(&cm5_runtime_gate)) {
+        __asm__ volatile("sev" ::: "memory");
+        while (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY)
+            __asm__ volatile("wfe");
+        if (cm5_runtime_take(&cm5_runtime_gate)) {
+            bcm2712_hdmi_runtime_worker();
+            cm5_runtime_finish(&cm5_runtime_gate);
+        }
+    }
+#endif
 
 #ifdef PAULA_HDMI
     if (paula_selected) {
@@ -2206,6 +2223,14 @@ __asm__ volatile(
     extern spinlock_t PPCStart;
     spinlock_release(&PPCStart);
 
+#ifdef CM5_HDMI_RUNTIME_TEST
+    /* All guest context, cache and housekeeping setup has completed.
+     * Release CPU1 immediately before entering the M68K execution loop. */
+    if (cm5_runtime_go(&cm5_runtime_gate))
+        __asm__ volatile("sev" ::: "memory");
+    else
+        cm5_runtime_cancel(&cm5_runtime_gate);
+#endif
     /* Start M68k now */
 #ifndef PISTORM_ANY_MODEL
     __asm__ volatile("bl MainLoop" ::: "x0", "x1", "x2", "x3",

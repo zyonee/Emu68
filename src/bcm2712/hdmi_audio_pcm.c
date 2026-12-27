@@ -53,24 +53,20 @@ static uint32_t subframe(int32_t sample, unsigned frame)
 #define W(a,v) io->write(io->ctx,(a),(v))
 #define REPORT(n,v) io->report(io->ctx,(n),(v))
 
-bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
+/* Read-only check shared by open and the runtime diagnostic. */
+static const char *mode_failure(const struct cm5_tone_io *io)
 {
-    /* A zero-initialized object is required; do not overwrite a live session. */
-    if (!pcm || pcm->active || !io || !io->read || !io->write ||
-        !io->ticks || !io->report) return false;
-    *pcm = (struct cm5_pcm){0};
-    pcm->io=io;
     uint32_t pv=R(PV0);
     if (!io->hz || pv==UINT32_MAX || !(pv&1u)) {
-        REPORT("SKIP_PV_OR_TIMER",1u); return false;
+        return "SKIP_PV_OR_TIMER";
     }
     uint32_t sched=R(CORE+0xe8u);
     if (sched==UINT32_MAX || (sched&3u)!=3u) {
-        REPORT("SKIP_NOT_HDMI",1u); return false;
+        return "SKIP_NOT_HDMI";
     }
     uint32_t gate=R(DVP+8u);
     if (gate==UINT32_MAX || (gate&8u)) {
-        REPORT("SKIP_MAI_GATE",1u); return false;
+        return "SKIP_MAI_GATE";
     }
     /* Exact mode/PHY readbacks from CM5-C1. RM+divider identify a
      * nominal 148.5 MHz TMDS clock; never retune to make this test pass. */
@@ -80,8 +76,30 @@ bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
         R(CORE+0x18cu)!=4u || (R(CORE+0x1e4u)&1u) ||
         R(PHY+0x1cu)!=0x2036u || R(PHY+0x2cu)!=0x407u ||
         R(RM+0x18u)!=0x98100000u) {
-        REPORT("SKIP_MODE_NOT_C1",1u); return false;
+        return "SKIP_MODE_NOT_C1";
     }
+    return 0;
+}
+
+bool cm5_pcm_session_matches(const struct cm5_pcm *pcm)
+{
+    if (!pcm || !pcm->active || !pcm->started) return false;
+    const struct cm5_tone_io *io=pcm->io;
+    if (mode_failure(io)) return false;
+    uint32_t cfg=R(CFG), ctl=R(MAI), stat=R(STAT);
+    return cfg==(pcm->cfg|SLOT) && ctl!=UINT32_MAX && (ctl&ENABLE) &&
+           stat!=UINT32_MAX && (stat&SLOT);
+}
+
+bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
+{
+    /* A zero-initialized object is required; do not overwrite a live session. */
+    if (!pcm || pcm->active || !io || !io->read || !io->write ||
+        !io->ticks || !io->report) return false;
+    *pcm = (struct cm5_pcm){0};
+    pcm->io=io;
+    const char *reason=mode_failure(io);
+    if (reason) { REPORT(reason,1u); return false; }
     uint32_t cfg=R(CFG), ctl=R(MAI);
     if (cfg==UINT32_MAX || !(cfg&(1u<<16)) || ctl==UINT32_MAX ||
         (ctl&(ENABLE|BUSY|FULL)) || !(ctl&EMPTY)) {

@@ -133,3 +133,18 @@ if(CM5_BOOT_TRACE)
     endif()
     add_compile_definitions(CM5_BOOT_TRACE=1)
 endif()
+
+# Explicit one-shot CPU1 runtime diagnostic for the independent Paula fork.
+option(CM5_HDMI_RUNTIME_TEST "Bounded BCM2712 CPU1 continuous PCM test" OFF)
+if(CM5_HDMI_RUNTIME_TEST)
+    if(NOT "${TARGET}" STREQUAL "bcm2712" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "CM5_HDMI_RUNTIME_TEST requires bcm2712 / pistorm")
+    endif()
+    if(CM5_HDMI_PROBE OR CM5_HDMI_TONE OR CM5_HDMI_PCM_TEST OR CM5_BOOT_TRACE OR
+       PAULA_CAPTURE OR PAULA_HDMI OR PAULA_HDMI_TEST OR PAULA_DIAGNOSTICS OR
+       PAULA_SAMPLE_AUDIT OR PAULA_PCM_CAPTURE OR PAULA_PROFILE)
+        message(FATAL_ERROR "CM5_HDMI_RUNTIME_TEST requires all other diagnostic and Paula flags OFF")
+    endif()
+    add_compile_definitions(CM5_HDMI_RUNTIME_TEST=1)
+    list(APPEND TARGET_FILES src/bcm2712/hdmi_audio_runtime.c src/bcm2712/hdmi_audio_pcm.c)
+endif()

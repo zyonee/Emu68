@@ -29,5 +29,7 @@ struct cm5_pcm {
 bool cm5_pcm_open(struct cm5_pcm *, const struct cm5_tone_io *);
 bool cm5_pcm_start(struct cm5_pcm *);
 enum cm5_pcm_result cm5_pcm_submit(struct cm5_pcm *, int32_t left, int32_t right);
+/* Read-only best-effort runtime guard, not a modeset synchronization lock. */
+bool cm5_pcm_session_matches(const struct cm5_pcm *);
 bool cm5_pcm_close(struct cm5_pcm *);
 #endif

@@ -945,3 +945,65 @@ block phase, failure cleanup and repeated ownership. It cannot characterize
 real FIFO pacing, underruns or monitor lock. Target build and CM5
 hardware validation are separate. AI-assisted implementation with OpenAI
 ChatGPT under Björn Hutmacher's development direction.
+
+## CM5-C4 — CPU1 runtime PCM diagnostic (experimental)
+
+Independent fork, BCM2712/PiStorm only, default OFF. Build with
+`CM5_HDMI_RUNTIME_TEST=ON` and every other Paula/CM5 diagnostic option OFF.
+CPU0 remains the M68K owner; CPU2 and CPU3 follow the upstream housekeeping
+and optional PPC startup policy unchanged. No Paula capture, emulation, guest
+ABI, Split-Bus hooks, or extra bus transactions are introduced here.
+
+The BCM2712 startup path normally does not start CPU1. C4 requests it only
+after successful acknowledgements from the required upstream secondaries,
+only with async-log absent, and only if PSCI AFFINITY_INFO confirms CPU1 OFF.
+PSCI CPU_ON uses the existing secondary bootstrap and a dedicated 64 KiB
+stack, after all upstream secondary startup. Do NOT write the CPU1 warm
+reload mailbox (overlaps the upstream Split-Bus stop flag). If confirmation,
+allocation, CPU_ON or the one-second readiness handshake fails, the test
+is skipped; a late worker cannot take a cancelled session. The stack is
+retained until cold reboot. This diagnostic is deliberately cold-boot-only;
+an already-online CPU1 is not commandeered.
+
+CPU1 publishes readiness after releasing boot_lock. CPU0 displays a brief
+pre-guest readiness message, then releases the one-shot gate immediately
+before MainLoop, after M68K context, cache setup, housekeeping and PPC-start
+release. CPU1 alone owns the PCM backend. Afterward CPU1 returns to the
+existing idle path; no automatic migration or retry. It is not powered off.
+Gate transitions use acquire/release atomics and SEV/WFE; no heap or bus
+access, framebuffer drawing or logging inside the sample submission loop.
+
+The diagnostic submits 4,608,000 stereo frames at 48 kHz: five seconds
+silence, six repeats of five seconds left, five seconds right, five
+seconds both, and one second silence (96 seconds total). Same low-amplitude
+1 kHz triangles as C3. 100 s streaming deadline and 10 ms no-progress
+deadline, plus bounded packet handshakes. All output uses the exact
+C1 firmware-selected HDMI0 1080p60 signature.
+
+Keep the display at that physical mode. Do not explicitly modeset, unplug
+HDMI, reset/reboot or use another HDMI audio driver during the test.
+Every 10 ms and before close, a read-only best-effort guard checks the
+mode, packet slot and MAI enable. If ownership/mode no longer matches,
+stop submitting and do not write stale saved registers into the changed
+mode (RESULT=6, RESTORE_SKIPPED=1); power cycle to recover. This is not
+a synchronization mechanism with arbitrary video/audio drivers and is
+not general hotplug/reset/modeset support. If an explicit mode is already
+unsupported at open, reject without taking ownership.
+
+Results go to existing kprintf UART/SWD telemetry, NOT the active
+framebuffer. Expected values in hex: CPU=1, PCM_TEST_SECONDS=00000060,
+FRAMES=00465000, WORDS=008ca000, ELAPSED_MS near 00017700,
+PARTIAL_FRAME=0, RESULT=0, SESSION_RESULT=0 and RESTORED_PACKET_CFG as
+at C3. FIFO_WAITS counts polls, not underruns. SESSION_RESULT=7 means
+open rejected/failed; codes 1-5 follow C3 where applicable. Normal boot,
+six audible cycles and stable RTG/USB/storage demonstrate simultaneous
+operation; exact counters/cleanup require the existing debug log.
+No new guest-readable status address is added.
+
+Host: run `sh scripts/paula/test_cm5_hdmi_pcm.sh` (includes C2/C3 and
+C4 gate, simulated pacing, channel isolation, FIFO, cancellation,
+timeout, mode drift and restoration tests), plus
+`python3 scripts/paula/test_build_config.py`. Host checks do not
+validate PSCI startup, real HDMI pacing, contention, or hardware reset.
+Test physically on CM5 only. AI-assisted implementation with OpenAI
+ChatGPT under Björn Hutmacher's development direction.

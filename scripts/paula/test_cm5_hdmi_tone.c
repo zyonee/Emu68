@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "hdmi_audio_tone.h"
+#include "hdmi_audio_runtime.h"
 
 #define CORE UINT64_C(0x107c701400)
 #define MAI UINT64_C(0x107c720010)
@@ -26,6 +27,8 @@ struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
     unsigned writes, samples, result, frames, mode;
     unsigned nonzero[3][2], words, waits, partial, ctl_reads;
     unsigned continuous, raw, block, bad_read, stuck_slot;
+    unsigned runtime, drift, drift_seen, restored_skipped, elapsed_ms;
+    unsigned runtime_nonzero[18][2];
     uint32_t first[8];};
 static struct reg *find(struct mock *m,uint64_t a) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++) if(m->r[i].addr==a)return &m->r[i];
@@ -34,6 +37,10 @@ static struct reg *find(struct mock *m,uint64_t a) {
 static uint32_t read(void *ctx,uint64_t a) {
     struct mock *m=ctx;
     assert(a!=MAI+12);
+    if (m->drift && m->samples>=600000u && a==CORE+0xec) {
+        m->drift_seen=1;
+        return 0;
+    }
     if(a==STAT) {
         if(m->mode==2 || m->stuck_slot) return 0x14;
         if(m->mode==4) return 0x04;
@@ -50,9 +57,25 @@ static uint32_t read(void *ctx,uint64_t a) {
 }
 static void write(void *ctx,uint64_t a,uint32_t v) {
     struct mock *m=ctx; m->writes++;
+    assert(!m->drift_seen); /* never restore into a changed video mode */
     if(a==MAI+12) {
         if(m->samples<8u) m->first[m->samples]=v;
         if(m->raw) { m->samples++; return; }
+        if(m->runtime) {
+            unsigned frame=m->samples/2u, channel=m->samples%2u;
+            uint32_t pcm=v&0x0ffffff0u;
+            if(frame<5u*CM5_RUNTIME_RATE || frame>=95u*CM5_RUNTIME_RATE)
+                assert(pcm==0);
+            else {
+                unsigned segment=(frame-5u*CM5_RUNTIME_RATE)/(5u*CM5_RUNTIME_RATE);
+                assert(segment<18u);
+                if ((segment%3u==0u && channel==1u) ||
+                    (segment%3u==1u && channel==0u)) assert(pcm==0);
+                if(pcm) m->runtime_nonzero[segment][channel]++;
+            }
+            m->samples++;
+            return;
+        }
         unsigned frame=m->samples/2u, channel=m->samples%2u;
         uint32_t pcm=v&0x0ffffff0u;
         if(frame<240000u || (m->continuous && frame>=960000u)) assert(pcm==0);
@@ -68,7 +91,15 @@ static void write(void *ctx,uint64_t a,uint32_t v) {
     struct reg *r=find(m,a); assert(r->writable);
     r->value=v;
 }
-static uint64_t ticks(void *ctx) {return ++((struct mock*)ctx)->t;}
+static uint64_t ticks(void *ctx) {
+    struct mock *m=ctx;
+    m->t++;
+    if (m->runtime) {
+        uint64_t paced=(uint64_t)m->samples*1000000u/(2u*CM5_RUNTIME_RATE);
+        if(m->t<paced) m->t=paced;
+    }
+    return m->t;
+}
 static void report(void *ctx,const char *s,uint32_t v) {
     struct mock *m=ctx;
     if(!strcmp(s,"FRAMES"))m->frames=v;
@@ -76,6 +107,8 @@ static void report(void *ctx,const char *s,uint32_t v) {
     if(!strcmp(s,"WORDS"))m->words=v;
     if(!strcmp(s,"FIFO_WAITS"))m->waits=v;
     if(!strcmp(s,"PARTIAL_FRAME"))m->partial=v;
+    if(!strcmp(s,"RESTORE_SKIPPED"))m->restored_skipped=v;
+    if(!strcmp(s,"ELAPSED_MS"))m->elapsed_ms=v;
 }
 static void assert_restored(struct mock *m) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++)
@@ -134,6 +167,59 @@ static void test_backend(void) {
     assert((find(&m,CFG)->value&16u)==0);
     puts("PCM API: backpressure, partial stereo, saturation, parity, phase, fault, reopen, restore timeout passed");
 }
+static void test_gate(void) {
+    struct cm5_runtime_gate g={0};
+    assert(!cm5_runtime_ready(&g) && !cm5_runtime_go(&g) && !cm5_runtime_take(&g));
+    assert(cm5_runtime_request(&g) && !cm5_runtime_request(&g));
+    assert(!cm5_runtime_go(&g));
+    assert(cm5_runtime_ready(&g) && !cm5_runtime_take(&g));
+    assert(cm5_runtime_go(&g) && !cm5_runtime_go(&g));
+    assert(cm5_runtime_take(&g) && !cm5_runtime_take(&g));
+    cm5_runtime_cancel(&g);
+    assert(cm5_runtime_state(&g)==CM5_RT_RUNNING);
+    assert(cm5_runtime_finish(&g) && !cm5_runtime_request(&g));
+    assert(!cm5_runtime_go(&g) && !cm5_runtime_take(&g));
+    for(unsigned phase=0;phase<4;phase++) {
+        struct cm5_runtime_gate c={0};
+        if(phase>0) assert(cm5_runtime_request(&c));
+        if(phase>1) assert(cm5_runtime_ready(&c));
+        if(phase>2) assert(cm5_runtime_go(&c));
+        cm5_runtime_cancel(&c);
+        assert(cm5_runtime_state(&c)==CM5_RT_CANCELLED);
+        assert(!cm5_runtime_ready(&c) && !cm5_runtime_go(&c) &&
+               !cm5_runtime_take(&c) && !cm5_runtime_request(&c));
+    }
+    puts("CM5-C4 gate: one-shot startup, cancellation, late-worker and duplicate launch rejection passed");
+}
+
+static void test_runtime(void) {
+    for(unsigned mode=0;mode<5;mode++) {
+        struct mock m={.runtime=1};
+        memcpy(m.r,initial,sizeof initial);
+        if(mode==1) m.mode=5; /* intermittent backpressure */
+        if(mode==2) m.drift=1;
+        if(mode==3) m.mode=3; /* no progress */
+        if(mode==4) find(&m,CORE+0xec)->value=0;
+        struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+        unsigned result=cm5_runtime_pcm_test(&io);
+        if(mode<=1) {
+            assert(!result && !m.result && !m.partial && !m.restored_skipped);
+            assert(m.frames==CM5_RUNTIME_FRAMES && m.samples==2u*m.frames && m.words==m.samples);
+            assert(m.elapsed_ms>=95999u && m.elapsed_ms<=96001u);
+            for(unsigned segment=0;segment<18;segment++) {
+                assert((m.runtime_nonzero[segment][0]!=0)==(segment%3u!=1u));
+                assert((m.runtime_nonzero[segment][1]!=0)==(segment%3u!=0u));
+            }
+            if(mode==1) assert(m.waits>0);
+            assert_restored(&m);
+        }
+        if(mode==2) assert(result==6u && m.drift_seen && m.restored_skipped && m.frames<CM5_RUNTIME_FRAMES);
+        if(mode==3) { assert(result==3u && !m.frames && !m.restored_skipped); assert_restored(&m); }
+        if(mode==4) assert(result==7u && !m.writes);
+    }
+    puts("CM5-C4 runtime: 96 s pacing, six stereo cycles, FIFO waits, mode drift, timeout and restore passed");
+}
+
 int main(void) {
     for(unsigned mode=0;mode<4;mode++){
         struct mock m={.mode=mode};memcpy(m.r,initial,sizeof initial);
@@ -177,4 +263,6 @@ int main(void) {
         if(mode==4) { assert(m.result==1 && !m.samples); assert_restored(&m); }
     }
     puts("CM5-C3 tests passed: 21-second PCM, channel isolation, FIFO waits, reject and timeout cleanup");
+    test_gate();
+    test_runtime();
 }
