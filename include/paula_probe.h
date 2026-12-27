@@ -153,6 +153,22 @@ enum {
 #define PAULA_CM5_CAPTURE_CAP_PROPERTY "zyonee,paula-cm5-capture"
 #define PAULA_CM5_CAPTURE_CAP_VALUES { PAULA_PROBE_MAGIC, PAULA_PROBE_BASE, \
     PAULA_PROBE_VERSION, PAULA_PROBE_WORDS, PD_SIGNATURE, 1u }
+/* CM5-D2 only: reuse the inactive mixer slots, with a different signature.
+ * The D1 device-tree capability must be verified before reading PC2_MAGIC.
+ * No mixer is advertised by this build. Commands select aligned Chip pages. */
+#define PC2_MAGIC 96u
+#define PC2_COMMAND 97u
+#define PC2_STATUS 98u
+#define PC2_SELECT 99u
+#define PC2_DATA 100u
+#define PC2_SIGNATURE 0x50434432u
+#define PC2_LOAD 0x10000000u
+#define PC2_DROP 0x20000000u
+#define PC2_IDLE 0u
+#define PC2_PENDING 1u
+#define PC2_READY 3u
+#define PC2_FAILED 4u
+#define PC2_REJECTED 5u
 #ifdef CM5_PAULA_CAPTURE_TEST
 void paula_cm5_reset_trace(void);
 #endif
@@ -162,6 +178,10 @@ int paula_diag_active(void);
 #ifdef PAULA_PCM_CAPTURE
 void paula_diag_pcm(int32_t left, int32_t right);
 #endif
+#endif
+
+#ifdef CM5_PAULA_HDMI
+void paula_cm5_probe_reset_runtime(void);
 #endif
 
 /* Internal firmware APIs: atomic 32-bit scalar metrics, no bus I/O. */

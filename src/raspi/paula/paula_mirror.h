@@ -45,6 +45,15 @@ uint32_t paula_mirror_pending(void);
 int paula_mirror_enable(void *(*allocate)(size_t));
 #ifdef CM5_PAULA_CAPTURE_TEST
 void paula_cm5_capture_reset(void);
+#ifdef CM5_PAULA_CACHE_TEST
+void paula_cm5_cache_command(uint32_t command);
+void paula_cm5_cache_select(uint32_t offset);
+uint32_t paula_cm5_cache_status(void);
+uint32_t paula_cm5_cache_data(void);
+#endif
+#endif
+#ifdef CM5_PAULA_HDMI
+void paula_cm5_mirror_disable(void);
 #endif
 /* CPU0 only; seed also called after a guest hardware RESET. */
 void paula_mirror_cia_seed(unsigned pra, unsigned ddra);
@@ -85,7 +94,15 @@ extern uint32_t paula_request_head, paula_request_tail;
 #ifdef PAULA_EARLY_PREFETCH
 extern uint32_t paula_early_head, paula_early_tail;
 #endif
+#ifdef CM5_PAULA_HDMI
+extern uint32_t paula_cm5_enabled;
+#endif
 static inline __attribute__((always_inline)) int paula_mirror_pending_hint(void) {
+#ifdef CM5_PAULA_HDMI
+    /* A stopped worker may leave requests queued. Avoid saving the guest
+     * register context on every dispatch after audio is disabled. */
+    if (!__atomic_load_n(&paula_cm5_enabled,__ATOMIC_ACQUIRE)) return 0;
+#endif
 #ifdef PAULA_EARLY_PREFETCH
     if (__atomic_load_n(&paula_early_head,__ATOMIC_ACQUIRE) !=
         __atomic_load_n(&paula_early_tail,__ATOMIC_RELAXED)) return 1;

@@ -2,6 +2,9 @@
  * Scalar diagnostic register bank. Never calls the Amiga bus or renderer.
  */
 #include "paula_probe.h"
+#ifdef CM5_PAULA_CACHE_TEST
+#include "paula_mirror.h"
+#endif
 
 static uint32_t metrics[PAULA_PROBE_WORDS];
 #ifdef PAULA_DIAGNOSTICS
@@ -126,6 +129,29 @@ int paula_probe_init_mixer(const char *mode, uint32_t length,
     return valid;
 }
 
+#ifdef CM5_PAULA_HDMI
+/* Worker is parked and CPU0 exclusively owns the mirror at reset. Keep
+ * current/default mixer settings across a guest reboot, not stale counts. */
+void paula_cm5_probe_reset_runtime(void)
+{
+#ifdef PAULA_DIAGNOSTICS
+    __atomic_store_n(&active,0,__ATOMIC_SEQ_CST);
+    for (unsigned i=0;i<2;++i) {
+        __atomic_store_n(&count[i],0,__ATOMIC_RELAXED);
+        __atomic_store_n(&lost[i],0,__ATOMIC_RELAXED);
+    }
+    selector=0;
+#ifdef PAULA_PCM_CAPTURE
+    __atomic_store_n(&pcm_count,0,__ATOMIC_RELAXED);
+    pcm_selector=0;
+#endif
+#endif
+    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i)
+        if (i!=PM_DEFAULTS && i!=PM_REQUEST)
+            __atomic_store_n(&metrics[i],0,__ATOMIC_RELAXED);
+}
+#endif
+
 void paula_probe_set(unsigned index, uint32_t value)
 {
     if ((index>=3u && index<PM_MAGIC) || index==PM_APPLIED ||
@@ -168,6 +194,11 @@ uint32_t paula_probe_get(unsigned index)
             return trace[stream][word/5][word%5];
         return 0;
     }
+#endif
+#ifdef CM5_PAULA_CACHE_TEST
+    if (index==PC2_MAGIC) return PC2_SIGNATURE;
+    if (index==PC2_STATUS) return paula_cm5_cache_status();
+    if (index==PC2_DATA) return paula_cm5_cache_data();
 #endif
 #ifdef CM5_PAULA_CAPTURE_TEST
     if (index>=PM_MAGIC && index<=PM_DEFAULTS) return 0;
@@ -245,6 +276,12 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
             __atomic_store_n(&active,1,__ATOMIC_SEQ_CST);
         }
     }
+#endif
+#ifdef CM5_PAULA_CACHE_TEST
+    if (size==4 && address==PAULA_PROBE_BASE+PC2_COMMAND*4u)
+        paula_cm5_cache_command((uint32_t)value);
+    if (size==4 && address==PAULA_PROBE_BASE+PC2_SELECT*4u)
+        paula_cm5_cache_select((uint32_t)value);
 #endif
 #ifndef CM5_PAULA_CAPTURE_TEST
     if (size==4 && address==PAULA_PROBE_BASE+PM_REQUEST*4u &&

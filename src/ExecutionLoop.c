@@ -572,7 +572,7 @@ void ProcessIRQ(struct M68KState *ctx)
     }
 }
 
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CACHE_TEST)
 #include "raspi/paula/paula_mirror.h"
 static inline __attribute__((always_inline)) void paula_service_context(struct M68KState *ctx)
 {
@@ -604,7 +604,7 @@ void InterpreterLoop()
     */
     do
     {
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CACHE_TEST)
         paula_service_context(ctx);
 #endif
 #ifndef PISTORM_ANY_MODEL
@@ -664,7 +664,7 @@ void TraceInterpreterLoop()
     */
     do
     {
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CACHE_TEST)
         paula_service_context(ctx);
 #endif
 #ifndef PISTORM_ANY_MODEL
@@ -734,7 +734,7 @@ void JITLoop()
 
     while(1)
     {
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CACHE_TEST)
         paula_service_context(ctx);
 #endif
 #ifndef PISTORM_ANY_MODEL
@@ -817,7 +817,7 @@ void JITLoopWithCRC32()
 
     while(1)
     {
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CACHE_TEST)
         paula_service_context(ctx);
 #endif
 #ifndef PISTORM_ANY_MODEL

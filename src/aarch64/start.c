@@ -1,11 +1,16 @@
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
 #include "../bcm2712/hdmi_audio_runtime.h"
+#ifdef CM5_PAULA_HDMI
+#include "../bcm2712/hdmi_audio_live.h"
+#endif
 #endif
 #ifdef PAULA_HDMI
-static unsigned paula_worker_go;
 #include "paula_boot.h"
+#ifndef CM5_PAULA_HDMI
+static unsigned paula_worker_go;
 static unsigned paula_worker_state;
 extern void hdmi_cm4_live(void);
+#endif
 #endif
 #ifdef PAULA_CAPTURE
 #include "paula_probe.h"
@@ -469,6 +474,13 @@ static void paula_configure_boot(void)
     if (errors & PAULA_BOOT_BAD_CORE) kprintf("[PAULA] Invalid core; disabled (only CPU1/CPU3 supported)\n");
     if (errors & PAULA_BOOT_BAD_LATENCY) kprintf("[PAULA] Invalid latency; using 50 ms\n");
     if (errors & PAULA_BOOT_BAD_PORT) kprintf("[PAULA] Invalid HDMI port; using auto\n");
+#ifdef CM5_PAULA_HDMI
+    if (paula_boot.enabled && (paula_boot.core!=1u ||
+        (!paula_boot.port_auto && paula_boot.port!=0u) || globals.ppc_enable)) {
+        kprintf("[PAULA] CM5 requires CPU1, HDMI0/auto and PPC disabled; skipped\n");
+        paula_boot.enabled=0;
+    }
+#endif
     kprintf("[PAULA] Boot: enabled=%d core=%d latency=%d ms port=%s\n",
             paula_boot.enabled,paula_boot.core,paula_boot.latency_ms,
             paula_boot.port_auto ? "auto" : paula_boot.port ? "1" : "0");
@@ -523,7 +535,7 @@ void secondary_boot(void)
         InitPPC();
     }
 
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) && !defined(CM5_PAULA_HDMI)
     int paula_selected = 0;
     if (paula_boot.enabled && cpu_id == paula_boot.core) {
         unsigned state = paula_boot_core_state(&paula_boot, cpu_id, async_log, globals.ppc_enable);
@@ -547,7 +559,7 @@ void secondary_boot(void)
 
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
 
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     /* CPU1 only, after boot lock release. CPU0 may cancel at any time
      * before GO. A late or unrelated CPU1 cannot take the session. */
     if (cpu_id==1 && !async_log && cm5_runtime_ready(&cm5_runtime_gate)) {
@@ -555,13 +567,17 @@ void secondary_boot(void)
         while (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY)
             __asm__ volatile("wfe");
         if (cm5_runtime_take(&cm5_runtime_gate)) {
+#ifdef CM5_PAULA_HDMI
+            bcm2712_hdmi_live_worker();
+#else
             bcm2712_hdmi_runtime_worker();
+#endif
             cm5_runtime_finish(&cm5_runtime_gate);
         }
     }
 #endif
 
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) && !defined(CM5_PAULA_HDMI)
     if (paula_selected) {
         while (!__atomic_load_n(&paula_worker_go, __ATOMIC_ACQUIRE))
             __asm__ volatile("wfe");
@@ -1880,7 +1896,12 @@ void boot(void *dtree)
 #endif
 #ifdef PAULA_HDMI
     int paula_capture_ok = 0;
+#ifdef CM5_PAULA_HDMI
+    const unsigned paula_state = cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY
+        ? PAULA_CORE_READY : PAULA_CORE_UNAVAILABLE;
+#else
     const unsigned paula_state = __atomic_load_n(&paula_worker_state, __ATOMIC_ACQUIRE);
+#endif
     /* Do not arm the capture ring when no audio worker can drain it. */
     if (paula_state == PAULA_CORE_READY)
 #elif defined(CM5_PAULA_CAPTURE_TEST)
@@ -1926,7 +1947,11 @@ void boot(void *dtree)
         if (paula_capture_ok)
             kprintf("[PAULA] Starting audio on CPU%d\n", paula_boot.core);
         /* Wake the waiting secondary on failure too, but do not touch HDMI. */
+#ifdef CM5_PAULA_HDMI
+        if (!paula_capture_ok) cm5_runtime_cancel(&cm5_runtime_gate);
+#else
         __atomic_store_n(&paula_worker_go, paula_capture_ok ? 1u : 2u, __ATOMIC_RELEASE);
+#endif
         __asm__ volatile("sev" ::: "memory");
     } else if (paula_state == PAULA_CORE_SERIAL) {
         kprintf("[PAULA] CPU1 reserved for asynchronous serial logging; Paula disabled\n");
@@ -2234,13 +2259,22 @@ __asm__ volatile(
     extern spinlock_t PPCStart;
     spinlock_release(&PPCStart);
 
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     /* All guest context, cache and housekeeping setup has completed.
      * Release CPU1 immediately before entering the M68K execution loop. */
+#ifdef CM5_PAULA_HDMI
+    if (paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED) cm5_live_arm();
+    if ((paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED) && cm5_runtime_go(&cm5_runtime_gate))
+#else
     if (cm5_runtime_go(&cm5_runtime_gate))
+#endif
         __asm__ volatile("sev" ::: "memory");
-    else
+    else {
         cm5_runtime_cancel(&cm5_runtime_gate);
+#ifdef CM5_PAULA_HDMI
+        cm5_live_disarm();
+#endif
+    }
 #endif
     /* Start M68k now */
 #ifndef PISTORM_ANY_MODEL

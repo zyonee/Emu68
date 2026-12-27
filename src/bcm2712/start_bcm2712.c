@@ -19,9 +19,12 @@
 #include "mmu.h"
 #include "support.h"
 #include "tlsf.h"
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
 #include "bcm2712_rp1.h"
 #include "hdmi_audio_runtime.h"
+#ifdef CM5_PAULA_HDMI
+#include "paula_boot.h"
+#endif
 #endif
 
 extern void *tlsf;
@@ -535,7 +538,7 @@ void bcm2712_map_mmio_and_dt(void)
     }
 }
 
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
 /* Only cold-start an OFF CPU1. Do not write the CPU1 warm mailbox: that
  * address is also upstream's Split-Bus stop flag. CPU2/3 are already up,
  * and temp_stack is never reused after this final optional startup. */
@@ -543,6 +546,9 @@ static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
                                   volatile uint64_t *stack,
                                   uintptr_t entry)
 {
+#ifdef CM5_PAULA_HDMI
+    if (!paula_boot.enabled || paula_boot.core!=1u || globals.ppc_enable) return;
+#endif
     of_node_t *diag=dt_find_node("/emu68/diag");
     if (diag && dt_find_property(diag,"async-log")) {
         kprintf("[CM5-C4] CPU1 reserved for async logging; skipped\n");
@@ -655,7 +661,7 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
     uint32_t target_cores[2] = { 2u, 3u };
     uint32_t core_count = globals.ppc_enable ? 2u : 1u;
 
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     bool required_ready=true;
 #endif
     for (uint32_t idx = 0; idx < core_count; idx++) {
@@ -681,12 +687,12 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
         kprintf("[BOOT] Waking CPU %u via PSCI_CPU_ON(0x%x, %p) -> rc=%d, stack=%p\n",
                 core, core << 8, (void *)sec_pa, (int)psci_rc, (void *)*temp_stack_ptr);
 
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
         bool acknowledged=false;
 #endif
         for (uint32_t wait = 0; wait < 5000000u; wait++) {
             if (!__atomic_test_and_set(boot_lock_ptr, __ATOMIC_ACQUIRE)) {
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
                 acknowledged=true;
 #endif
                 break;
@@ -694,11 +700,11 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
             __asm__ volatile("yield");
         }
         __atomic_clear(boot_lock_ptr, __ATOMIC_RELEASE);
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
         if (!acknowledged || psci_rc!=0) required_ready=false;
 #endif
     }
-#ifdef CM5_HDMI_RUNTIME_TEST
+#if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     if (required_ready)
         cm5_start_runtime_cpu1(boot_lock_ptr,temp_stack_ptr,sec_pa);
     else

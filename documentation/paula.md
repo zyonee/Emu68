@@ -1038,3 +1038,40 @@ ordered trace records, physical guest readback and loss counters.
 The test does not check Copper/Blitter writes, interrupt timing, playback
 or cache coherency. See `scripts/paula/test_cm5_capture.sh` for the
 host-side decoder, trace limit, reset and no-extra-read regression.
+
+### CM5-D2 experimental integrated BCM2712 runtime
+
+This independent-fork port enables `PAULA_HDMI=ON` for `TARGET=bcm2712`,
+`VARIANT=pistorm`. It reuses the established Paula renderer, reconstruction,
+mixer and sample history. It does not implement native Copper write capture,
+C790/Unicam or hardware Paula replacement.
+
+* Only dedicated CPU1 may own HDMI audio (cold PSCI startup with its own stack).
+  CPU0 services the cache; CPU2 remains the housekeeper and CPU3 remains
+  reserved for upstream PPC. Async logging takes priority; PPC enabled,
+  unsupported core selection or explicit HDMI1 disables this CM5 feature.
+* Enable with `dtoverlay=paula,enabled=on,core=1,hdmi_port=0,reconstruction=blep`.
+  Absent overlay/enable, no live capture or optional CPU1 startup is requested.
+* HDMI0 only, 48 kHz stereo; the C1/C3 validated 1080p60 register state is
+  required. No PHY, video, PLL or clock changes, hotplug or dynamic modeset
+  support. A visible mode/ownership change or FIFO failure stops the worker
+  and disables capture until cold boot. See `PP_MAI_ERROR`: 3 FIFO timeout,
+  4 restore failed, 5 PCM failure, 6 changed mode, 7 open/preflight failed.
+* Cache fills run at CPU0 dispatch points, one page per service, using 64
+  aligned tagged longword reads after observed Split-Bus idle. A timeout,
+  even if recovered by the normal bus machinery, rejects the whole page.
+  This conservative implementation is not yet performance-qualified.
+* The physical reset paths park the audio worker before discarding sample
+  and replay metadata. On acknowledgement timeout, disable capture and stop
+  rather than reset queues with a potentially active reader.
+* Developer-only `CM5_PAULA_CACHE_TEST=ON` is separate from live audio and
+  D1; it has no renderer or audio worker. With all other Paula and HDMI
+  diagnostic flags OFF, build the guest test from the source root:
+  `m68k-amigaos-gcc -m68020 -mcrt=nix20 -O2 -Wall -Wextra -Iinclude scripts/paula/amiga/paula_cm5_cache_test.c -o PaulaCM5CacheTest`.
+  Run on a fresh diagnostic boot with PPC off. It checks full pages, posted
+  writes, write-through, refill, and cleanup, expecting three successful
+  fills, eleven cached write bytes, no stale fills and zero rendered frames.
+* Existing CM4 options and mixer ABI remain unchanged. CM5 sample audit
+  and the CM4 boot tone are excluded from live BCM2712 builds. Host tests
+  cover the cache publication model; actual Split-Bus throughput, audio
+  quality and reboot behaviour require CM5 hardware validation.

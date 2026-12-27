@@ -12,7 +12,13 @@
 
 static paula_mirror_event events[PAULA_MIRROR_EVENT_CAPACITY];
 static uint32_t event_head, event_tail, event_lock;
-static uint32_t enabled, captured, dropped;
+#ifdef CM5_PAULA_HDMI
+uint32_t paula_cm5_enabled;
+#define enabled paula_cm5_enabled
+#else
+static uint32_t enabled;
+#endif
+static uint32_t captured, dropped;
 /* Producer-owned register shadow, updated even when the event ring is full.
  * Only the producer lock protects writes; the consumer takes it briefly to
  * obtain a consistent snapshot and discard the obsolete queue prefix. */
@@ -123,6 +129,10 @@ uint32_t paula_request_head, paula_request_tail;
 #define request_head paula_request_head
 #define request_tail paula_request_tail
 static uint32_t misses, pages_ready, invalid_addresses;
+#ifdef CM5_PAULA_CACHE_TEST
+/* Only CPU0 may use the diagnostic interface. The renderer is absent. */
+static uint32_t test_page, test_offset, test_status;
+#endif
 #ifdef PAULA_EARLY_PREFETCH
 /* Separate CPU0-owned request ring. The original ring remains single
  * producer (audio core), and both share the per-page atomic claim. */
@@ -325,6 +335,9 @@ int paula_mirror_enable(void *(*allocate)(size_t))
     history_clock=0;
 #endif
     captured = dropped = misses = pages_ready = invalid_addresses = 0;
+#ifdef CM5_PAULA_CACHE_TEST
+    test_page = test_offset = test_status = 0;
+#endif
     for (unsigned i = 0; i < sizeof(latest); ++i)
         ((unsigned char *)&latest)[i] = 0;
     for (unsigned i = 0; i < PAGE_COUNT; ++i) {
@@ -344,6 +357,14 @@ void paula_cm5_capture_reset(void)
     paula_probe_init(0,0);
     /* Existing allocation is retained; no reset-time allocation or bus I/O. */
     paula_mirror_enable(0);
+}
+#endif
+
+#ifdef CM5_PAULA_HDMI
+void paula_cm5_mirror_disable(void)
+{
+    __atomic_store_n(&enabled,0,__ATOMIC_RELEASE);
+    paula_probe_flag(PP_FLAG_ARMED,0);
 }
 #endif
 
@@ -718,6 +739,65 @@ void paula_mirror_invalidate(uint32_t address, unsigned width)
     }
 }
 
+#ifdef CM5_PAULA_CACHE_TEST
+uint32_t paula_cm5_cache_status(void)
+{
+    if (test_status!=PC2_PENDING && test_status!=PC2_READY) return test_status;
+    const unsigned state=__atomic_load_n(&page_meta[test_page/PAULA_MIRROR_PAGE_SIZE],
+                                         __ATOMIC_ACQUIRE)&3u;
+    return state==3u ? PC2_READY : state==0u ? PC2_FAILED : PC2_PENDING;
+}
+
+void paula_cm5_cache_command(uint32_t command)
+{
+    const uint32_t action=command&0xf0000000u;
+    const uint32_t address=command&0x0fffffffu;
+    /* CPU0 is both producer and consumer in D2; only one request can
+     * be pending. Permit cancellation of exactly that request. */
+    if (paula_cm5_cache_status()==PC2_PENDING) {
+        if (action!=PC2_DROP || address!=test_page) return;
+        uint64_t meta=__atomic_load_n(&page_meta[address/PAULA_MIRROR_PAGE_SIZE],
+                                      __ATOMIC_ACQUIRE);
+        if ((meta&3u)!=1u) return;
+        __atomic_store_n(&request_tail,request_head,__ATOMIC_RELEASE);
+        __atomic_store_n(&page_meta[address/PAULA_MIRROR_PAGE_SIZE],
+                         (meta+4u)&~3ULL,__ATOMIC_RELEASE);
+        paula_probe_set(PP_CACHE_PENDING,0);
+        test_status=PC2_IDLE;
+        return;
+    }
+    if (!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE) ||
+        address<PAULA_MIRROR_PAGE_SIZE || address>=PAULA_MIRROR_CHIP_LIMIT ||
+        (address&PAGE_MASK) || (action!=PC2_LOAD && action!=PC2_DROP)) {
+        test_status=PC2_REJECTED;
+        return;
+    }
+    test_page=address;
+    test_offset=0;
+    if (action==PC2_DROP) {
+        paula_mirror_invalidate(address,PAULA_MIRROR_PAGE_SIZE);
+        test_status=PC2_IDLE;
+    } else {
+        /* Same demand queue and page publication as the live renderer.
+         * No bus accesses occur inside the probe write handler. */
+        paula_mirror_prefetch(address,PAULA_MIRROR_PAGE_SIZE);
+        test_status=PC2_PENDING;
+    }
+}
+
+void paula_cm5_cache_select(uint32_t offset) { test_offset=offset; }
+
+uint32_t paula_cm5_cache_data(void)
+{
+    if (paula_cm5_cache_status()!=PC2_READY ||
+        test_offset>PAULA_MIRROR_PAGE_SIZE-4u || (test_offset&3u)) return 0;
+    uint32_t word=0;
+    for (unsigned i=0;i<4;++i)
+        word=(word<<8)|__atomic_load_n(&shadow[test_page+test_offset+i],__ATOMIC_ACQUIRE);
+    return word;
+}
+#endif
+
 /* CPU0 is the sole writer and physical page loader. A queued or missing
  * page will be fetched from the bus after this completed CPU write; do
  * not publish a partially known page. Ready pages stay ready. Atomic
@@ -874,8 +954,33 @@ void paula_mirror_service(void)
     /* Only CPU0 invokes this function, at an ordinary JIT dispatch point.
      * The unbuffered Classic bus is already CPU0-owned. No other core
      * performs sample reads, and no extra GPIO ownership is introduced. */
+#if defined(CM5_PAULA_CACHE_TEST) || defined(CM5_PAULA_HDMI)
+    uint8_t page_data[PAULA_MIRROR_PAGE_SIZE];
+#ifdef PAULA_MIRROR_HOST_TEST
+    extern int paula_cm5_host_read_page(uint32_t, uint8_t *);
+#define CM5_READ_PAGE paula_cm5_host_read_page
+#else
+    extern int bcm2712_paula_read_page(uint32_t, uint8_t *);
+#define CM5_READ_PAGE bcm2712_paula_read_page
+#endif
+    const int read_ok=CM5_READ_PAGE(address,page_data);
+    if (!read_ok) {
+        /* Never publish any partial page, including legitimate zero bytes
+         * returned by the ordinary bus API on timeout. */
+        __atomic_store_n(tail,*tail+1u,__ATOMIC_RELEASE);
+        paula_probe_set(PP_CACHE_PENDING,pending_requests());
+        paula_probe_flag(PP_FLAG_CACHE_WORKER,0);
+        paula_probe_add(PP_CACHE_STALE,1);
+        __atomic_store_n(&page_meta[page],expected&~3ULL,__ATOMIC_RELEASE);
+        return;
+    }
+#endif
     for (unsigned i = 0; i < PAULA_MIRROR_PAGE_SIZE; ++i) {
+#if defined(CM5_PAULA_CACHE_TEST) || defined(CM5_PAULA_HDMI)
+        const uint8_t value=page_data[i];
+#else
         const uint8_t value = (uint8_t)PHYSICAL_READ(address + i);
+#endif
         __atomic_store_n(&shadow[address + i], value, __ATOMIC_RELAXED);
 #ifdef PAULA_SAMPLE_HISTORY
         __atomic_store_n(&history_base[address+i],value,__ATOMIC_RELAXED);

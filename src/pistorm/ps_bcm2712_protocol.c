@@ -38,8 +38,11 @@
 #include "bcm2712_fan.h"
 #include "bcm2712_rp1.h"
 #include "support.h"
-#ifdef CM5_PAULA_CAPTURE_TEST
+#if defined(CM5_PAULA_CAPTURE_TEST) || defined(CM5_PAULA_HDMI)
 #include "../raspi/paula/paula_mirror.h"
+#ifdef CM5_PAULA_HDMI
+#include "../bcm2712/hdmi_audio_live.h"
+#endif
 #endif
 
 extern struct M68KState *__m68k_state;
@@ -452,6 +455,41 @@ static inline uint32_t split_hw_read32(uint32_t addr24) {
     }
     return 0u;
 }
+
+#if defined(CM5_PAULA_CACHE_TEST) || defined(CM5_PAULA_HDMI)
+/* CPU0 dispatch only. Use existing tagged reads and recovery, not the
+ * speculative host read-ahead buffer. This diagnostic intentionally
+ * favours correctness over throughput (64 longword reads per page). */
+int bcm2712_paula_read_page(uint32_t address, uint8_t *page)
+{
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(mpidr));
+    if (((mpidr|(mpidr>>8))&3u) || globals.ppc_enable || !page ||
+        address>PAULA_MIRROR_CHIP_LIMIT-PAULA_MIRROR_PAGE_SIZE ||
+        (address&(PAULA_MIRROR_PAGE_SIZE-1u))) return 0;
+
+    const uint32_t faults=g_rx_timeout_cnt;
+    invalidate_chip_rbuf(); /* also consumes an outstanding prefetch */
+    if (g_rx_timeout_cnt!=faults) return 0;
+    /* Require observed idle, not merely a completed CPU store or an
+     * expired wait. Leave the posted count intact on idle timeout. */
+    split_wait_txf0_drained();
+    unsigned spins=1000000u;
+    while (!(rd32le(RIO_SYNC_IN_VA)&SPLIT_MASK_BUS_IDLE)) {
+        if (!--spins) return 0;
+    }
+    g_posted_cmds=0u;
+    for (unsigned i=0;i<PAULA_MIRROR_PAGE_SIZE;i+=4u) {
+        const uint32_t v=split_hw_read32(address+i);
+        if (g_rx_timeout_cnt!=faults) return 0;
+        page[i]=(uint8_t)(v>>24);
+        page[i+1]=(uint8_t)(v>>16);
+        page[i+2]=(uint8_t)(v>>8);
+        page[i+3]=(uint8_t)v;
+    }
+    return 1;
+}
+#endif
 
 static inline uint64_t split_hw_read64_aligned(uint32_t addr24) {
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -1123,6 +1161,8 @@ void ps_reset_state_machine(void) {
 static void bcm2712_restore_overlay_state(void) {
 #ifdef CM5_PAULA_CAPTURE_TEST
     paula_cm5_capture_reset();
+#elif defined(CM5_PAULA_HDMI)
+    cm5_live_guest_reset_end();
 #endif
     overlay   = 1u;
     board     = (struct ExpansionBoard **)&__boards_start;
@@ -1169,6 +1209,9 @@ extern void PPC_PauseForReset(void);
 extern void PPC_ResumeAfterReset(void);
 
 void ps_pulse_reset(void) {
+#ifdef CM5_PAULA_HDMI
+    cm5_live_guest_reset_begin();
+#endif
     g_ignore_kbreset = 1;
     PPC_PauseForReset();
     if (g_posted_cmds > 0u) {
@@ -1229,6 +1272,9 @@ void ps_send_reset(void) {
 }
 
 void bcm2712_handle_kbreset(struct M68KState *ctx) {
+#ifdef CM5_PAULA_HDMI
+    cm5_live_guest_reset_begin();
+#endif
     g_ignore_kbreset = 1;
     PPC_PauseForReset();
     if (g_posted_cmds > 0u) {

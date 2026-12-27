@@ -9,6 +9,8 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 scripts/paula/test_build_config.py
 sh scripts/paula/test_cm5_hdmi_pcm.sh
 sh scripts/paula/test_cm5_capture.sh
+sh scripts/paula/test_cm5_cache.sh
+sh scripts/paula/test_cm5_live.sh
 for test in boot_config startup_overlay analog_filter manual_audio volume_attach \
     period_attach hardware_volume copper_observation chip_observation subframe_timing \
     mixer_control mixer_discovery guest_probe capture_format; do
