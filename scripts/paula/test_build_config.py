@@ -17,7 +17,9 @@ include("${PAULA_MODULE}")
 get_directory_property(defs COMPILE_DEFINITIONS)
 file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
 ''')
+    count = [0]
     def configure(name, options, success=True):
+        count[0] += 1
         build = work / name
         result = subprocess.run(['cmake', '-S', str(work), '-B', str(build),
                                  f'-DPAULA_MODULE={ROOT / "cmake/paula.cmake"}',
@@ -46,7 +48,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
                                  'PAULA_DIAGNOSTICS': 'ON'}, False)
     defs, sources, _ = configure('cm5_tone', {'TARGET': 'bcm2712', 'CM5_HDMI_TONE': 'ON'})
     assert defs == {'CM5_HDMI_TONE=1'}
-    assert sources == {'src/bcm2712/hdmi_audio_tone.c'}
+    assert sources == {'src/bcm2712/hdmi_audio_tone.c', 'src/bcm2712/hdmi_audio_pcm.c'}
     configure('cm4_tone', {'CM5_HDMI_TONE': 'ON'}, False)
     configure('cm5_tone_probe', {'TARGET': 'bcm2712', 'CM5_HDMI_TONE': 'ON',
                                  'CM5_HDMI_PROBE': 'ON'}, False)
@@ -59,6 +61,16 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
                                         'CM5_BOOT_TRACE': 'ON'}, False)
     for flag in ('CM5_HDMI_PROBE', 'CM5_HDMI_TONE', 'PAULA_DIAGNOSTICS'):
         configure('trace_' + flag, {'TARGET': 'bcm2712', 'CM5_BOOT_TRACE': 'ON', flag: 'ON'}, False)
+    defs, sources, _ = configure('cm5_pcm', {'TARGET': 'bcm2712', 'CM5_HDMI_PCM_TEST': 'ON'})
+    assert defs == {'CM5_HDMI_PCM_TEST=1'}
+    assert sources == {'src/bcm2712/hdmi_audio_tone.c', 'src/bcm2712/hdmi_audio_pcm.c'}
+    configure('cm4_pcm', {'CM5_HDMI_PCM_TEST': 'ON'}, False)
+    configure('cm5_pcm_classic', {'TARGET': 'bcm2712', 'VARIANT': 'pistorm-classic',
+                                   'CM5_HDMI_PCM_TEST': 'ON'}, False)
+    for flag in ('CM5_HDMI_PROBE', 'CM5_HDMI_TONE', 'CM5_BOOT_TRACE', 'PAULA_DIAGNOSTICS'):
+        configure('pcm_' + flag, {'TARGET': 'bcm2712', 'CM5_HDMI_PCM_TEST': 'ON', flag: 'ON'}, False)
+    defs, sources, _ = configure('cm5_pcm', {'TARGET': 'bcm2712', 'CM5_HDMI_PCM_TEST': 'OFF'})
+    assert not defs and not sources
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal
@@ -91,4 +103,4 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert capture_diag == {'PAULA_CAPTURE=1', 'PAULA_DIAGNOSTICS=1'}
     configure('pcm_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}, False)
     configure('audit_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}, False)
-    print('38 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
+    print(f'{count[0]} CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')

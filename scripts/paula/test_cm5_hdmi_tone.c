@@ -23,7 +23,10 @@ static const struct reg initial[]={
     {RAM+20,6,1},{RAM+24,7,1},{RAM+28,8,1},{RAM+32,9,1}
 };
 struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
-    unsigned writes, samples, result, frames, mode; unsigned nonzero[3][2];};
+    unsigned writes, samples, result, frames, mode;
+    unsigned nonzero[3][2], words, waits, partial, ctl_reads;
+    unsigned continuous, raw, block, bad_read, stuck_slot;
+    uint32_t first[8];};
 static struct reg *find(struct mock *m,uint64_t a) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++) if(m->r[i].addr==a)return &m->r[i];
     assert(0); return 0;
@@ -31,18 +34,30 @@ static struct reg *find(struct mock *m,uint64_t a) {
 static uint32_t read(void *ctx,uint64_t a) {
     struct mock *m=ctx;
     assert(a!=MAI+12);
-    if(a==STAT) return m->mode==2?0x14:find(m,CFG)->value&0x14;
+    if(a==STAT) {
+        if(m->mode==2 || m->stuck_slot) return 0x14;
+        if(m->mode==4) return 0x04;
+        return find(m,CFG)->value&0x14;
+    }
+    if(a==MAI && (find(m,a)->value&8)) {
+        m->ctl_reads++;
+        if(m->bad_read) return UINT32_MAX;
+        if(m->block || (m->mode==5 && (m->ctl_reads%3u==2u))) return 0x3828;
+    }
     if(a==MAI && m->mode==3 && (find(m,a)->value&8))return 0x3828;
+    if(a==MAI && !(find(m,a)->value&8)) return find(m,a)->value|0x400u;
     return find(m,a)->value;
 }
 static void write(void *ctx,uint64_t a,uint32_t v) {
     struct mock *m=ctx; m->writes++;
     if(a==MAI+12) {
+        if(m->samples<8u) m->first[m->samples]=v;
+        if(m->raw) { m->samples++; return; }
         unsigned frame=m->samples/2u, channel=m->samples%2u;
         uint32_t pcm=v&0x0ffffff0u;
-        if(frame<240000u) assert(pcm==0);
+        if(frame<240000u || (m->continuous && frame>=960000u)) assert(pcm==0);
         else {
-            unsigned segment=(frame-240000u)/48000u;
+            unsigned segment=(frame-240000u)/(m->continuous?240000u:48000u);
             assert(segment<3u);
             if((segment==0u&&channel==1u)||(segment==1u&&channel==0u))
                 assert(pcm==0);
@@ -58,6 +73,66 @@ static void report(void *ctx,const char *s,uint32_t v) {
     struct mock *m=ctx;
     if(!strcmp(s,"FRAMES"))m->frames=v;
     if(!strcmp(s,"RESULT"))m->result=v;
+    if(!strcmp(s,"WORDS"))m->words=v;
+    if(!strcmp(s,"FIFO_WAITS"))m->waits=v;
+    if(!strcmp(s,"PARTIAL_FRAME"))m->partial=v;
+}
+static void assert_restored(struct mock *m) {
+    for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++)
+        if(initial[i].writable&&initial[i].addr!=MAI)
+            assert(m->r[i].value==initial[i].value);
+    assert(find(m,MAI)->value==(0x420u&0x31f8u));
+}
+static uint32_t payload(uint32_t w) {return (w>>4)&0xffffffu;}
+static void check_parity(uint32_t w) {
+    unsigned parity=0;
+    for(unsigned bit=4;bit<32;bit++) parity^=(w>>bit)&1u;
+    assert(!parity);
+}
+static void test_backend(void) {
+    struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+    struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+    struct cm5_pcm pcm={0};
+    assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_FAULT);
+    assert(cm5_pcm_open(&pcm,&io));
+    unsigned writes=m.writes;
+    assert(!cm5_pcm_open(&pcm,&io) && m.writes==writes);
+    assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_FAULT);
+    assert(cm5_pcm_start(&pcm) && !cm5_pcm_start(&pcm));
+    m.block=1;
+    assert(cm5_pcm_submit(&pcm,1,2)==CM5_PCM_WAIT && m.samples==0);
+    m.block=0; m.mode=5; m.ctl_reads=0;
+    assert(cm5_pcm_submit(&pcm,INT32_MAX,INT32_MIN)==CM5_PCM_WAIT);
+    assert(pcm.right_pending && pcm.frames==0 && pcm.words==1 && m.samples==1);
+    m.block=1;
+    assert(cm5_pcm_submit(&pcm,INT32_MAX,INT32_MIN)==CM5_PCM_WAIT && m.samples==1);
+    m.block=0; m.mode=0;
+    assert(cm5_pcm_submit(&pcm,INT32_MAX,INT32_MIN)==CM5_PCM_OK);
+    assert(pcm.frames==1 && pcm.words==2 && !pcm.right_pending);
+    assert(payload(m.first[0])==0x7fffff && payload(m.first[1])==0x800000);
+    assert((m.first[0]&15u)==15u && (m.first[1]&15u)==15u);
+    check_parity(m.first[0]); check_parity(m.first[1]);
+    assert(cm5_pcm_submit(&pcm,-1,1)==CM5_PCM_OK);
+    assert(payload(m.first[2])==0xffffff && payload(m.first[3])==1);
+    assert((m.first[2]&15u)==0 && (m.first[3]&15u)==0);
+    check_parity(m.first[2]); check_parity(m.first[3]);
+    for(unsigned i=2;i<192;i++) assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_OK);
+    assert(pcm.phase==0 && pcm.frames==192);
+    m.mode=5; m.ctl_reads=0;
+    assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_WAIT && pcm.right_pending);
+    m.bad_read=1;
+    assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_FAULT && pcm.fault);
+    m.bad_read=0;
+    assert(cm5_pcm_submit(&pcm,0,0)==CM5_PCM_FAULT);
+    assert(cm5_pcm_close(&pcm));
+    assert_restored(&m);
+    assert(!cm5_pcm_close(&pcm));
+    assert(cm5_pcm_open(&pcm,&io) && pcm.frames==0 && !pcm.right_pending);
+    assert(cm5_pcm_start(&pcm));
+    m.stuck_slot=1;
+    assert(!cm5_pcm_close(&pcm));
+    assert((find(&m,CFG)->value&16u)==0);
+    puts("PCM API: backpressure, partial stereo, saturation, parity, phase, fault, reopen, restore timeout passed");
 }
 int main(void) {
     for(unsigned mode=0;mode<4;mode++){
@@ -81,4 +156,25 @@ int main(void) {
         }
     }
     puts("CM5-C2 tests passed: tone, mode reject, packet timeout, FIFO timeout");
+    test_backend();
+    for(unsigned mode=0;mode<6;mode++) {
+        struct mock m={.mode=mode,.continuous=1}; memcpy(m.r,initial,sizeof initial);
+        if(mode==1)find(&m,CORE+0xec)->value=0;
+        struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+        bcm2712_hdmi_audio_pcm_test(&io);
+        if(mode==0 || mode==5) {
+            assert(m.frames==1008000u && m.words==2016000u && m.samples==m.words);
+            assert(m.result==0 && m.partial==0);
+            assert(m.nonzero[0][0] && m.nonzero[1][1] &&
+                   m.nonzero[2][0] && m.nonzero[2][1]);
+            assert(!m.nonzero[0][1] && !m.nonzero[1][0]);
+            if(mode==5) assert(m.waits>0);
+            assert_restored(&m);
+        }
+        if(mode==1) assert(m.writes==0);
+        if(mode==2) assert(m.writes==2 && m.samples==0);
+        if(mode==3) { assert(m.result==3 && !m.samples); assert_restored(&m); }
+        if(mode==4) { assert(m.result==1 && !m.samples); assert_restored(&m); }
+    }
+    puts("CM5-C3 tests passed: 21-second PCM, channel isolation, FIFO waits, reject and timeout cleanup");
 }

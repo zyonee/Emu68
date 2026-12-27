@@ -896,3 +896,52 @@ profiling and diagnostics again for the release image.
 After the target checks pass, tag the exact tested source and record target
 hardware, build options and test results. Keep earlier working firmware
 available. Do not tag an untested build as a stable release.
+
+## CM5-C3 — Continuous PCM output backend (experimental)
+
+BCM2712/PiStorm only. This stage does not enable Paula capture, emulation,
+secondary-core audio, or runtime video mode switching. The default builds
+(including BCM2711) remain unaffected. The PCM backend is compiled only for
+CM5_HDMI_TONE or CM5_HDMI_PCM_TEST, and the latter is mutually exclusive with
+the probe, tone, boot trace and all Paula flags.
+
+The single-owner backend in `src/bcm2712/hdmi_audio_pcm.{c,h}` separates
+bounded audio packet configuration/restoration from nonblocking stereo
+submission. Open snapshots the existing registers and packet slot, start
+enables MAI, and close stops and flushes MAI and restores the snapshot. No
+video, PHY or clock registers are written. A submit accepts signed 24-bit
+PCM (saturating larger inputs) and returns OK only after both channel
+words have been written. On WAIT the caller retries the same frame; a
+partially submitted right channel is retained, preventing duplication
+or channel slip when FULL changes between writes. No hidden waits,
+allocations, bus transactions or implicit silence insertion during submit.
+A single caller must own the backend and its IO callbacks for the full
+session. Callers must bound waits; this interface is not yet a runtime
+scheduler or hotplug/reset handler.
+
+The boot diagnostic runs on CPU0 before Amiga execution:
+5 s silent PCM, 5 s left, 5 s right, 5 s both, 1 s silent tail.
+All signals are low-amplitude synthetic 1 kHz triangles; no Paula replay.
+It uses the exact validated C1 mode/clock guard (HDMI0, firmware-selected
+1080p60). Explicit vc5-hdmi overrides, DVI or other modes may be rejected
+without writes. The diagnostic has a 23 s streaming deadline and 10 ms
+no-progress deadline, plus bounded packet handshakes. It then displays
+the result for 10 seconds and returns to the normal boot path.
+
+On success: FRAMES=000f6180 (1008000), WORDS=001ec300 (2016000),
+PARTIAL_FRAME=00000000, RESULT=00000000. ELAPSED_MS is reported in hex
+and should be near 21000 decimal on hardware; FIFO_WAITS is a polling
+count, not an underrun count. Restoration failure leaves the audio
+packet slot disabled and reports RESULT=4. Other results: 1 packet
+enable timeout, 2 stream deadline, 3 FIFO/no-progress timeout, 5 invalid
+MAI read. A SKIP message means the mode or initial state was rejected.
+The elapsed time and register readbacks are not proof of glitch-free
+audio; hardware listening and normal boot are still required.
+
+Host: `sh scripts/paula/test_cm5_hdmi_pcm.sh` (includes legacy C2);
+`python3 scripts/paula/test_build_config.py`. The mock verifies register
+isolation, stereo ordering and partial submissions, saturation, parity,
+block phase, failure cleanup and repeated ownership. It cannot characterize
+real FIFO pacing, underruns or monitor lock. Target build and CM5
+hardware validation are separate. AI-assisted implementation with OpenAI
+ChatGPT under Björn Hutmacher's development direction.

@@ -42,7 +42,7 @@
 #ifdef CM5_HDMI_PROBE
 #include "hdmi_audio_probe.h"
 #endif
-#ifdef CM5_HDMI_TONE
+#if defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
 #include "hdmi_audio_tone.h"
 #endif
 
@@ -1486,16 +1486,16 @@ void platform_init(void) {
     }
 }
 
-#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE)
+#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
 /* This diagnostic runs synchronously on CPU0 before the Amiga reset.
- * C1 reads only; C2 writes audio-only registers. Never read MAI data FIFO. */
+ * C1 reads only; C2/C3 write audio-only registers. Never read MAI data FIFO. */
 static uint32_t cm5_probe_read(void *ctx, uint64_t pa)
 {
     (void)ctx;
     return rd32le(BCM2712_PA_TO_KVA(pa));
 }
 
-#ifdef CM5_HDMI_TONE
+#if defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
 static void cm5_tone_write(void *ctx, uint64_t pa, uint32_t value)
 {
     (void)ctx;
@@ -1519,7 +1519,9 @@ static void cm5_probe_text(const char *fmt, ...)
 static void cm5_probe_report(void *ctx, const char *name, uint32_t value)
 {
     (void)ctx;
-#ifdef CM5_HDMI_TONE
+#ifdef CM5_HDMI_PCM_TEST
+    kprintf("[CM5-C3] %s = %08x\n", name, value);
+#elif defined(CM5_HDMI_TONE)
     kprintf("[CM5-C2] %s = %08x\n", name, value);
 #else
     kprintf("[CM5-C1] %s = %08x\n", name, value);
@@ -1544,14 +1546,22 @@ static void cm5_hdmi_probe_boot(void)
     }
     g_text_x = 0;
     g_text_y = 0;
-#ifdef CM5_HDMI_TONE
+#if defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
+#ifdef CM5_HDMI_PCM_TEST
+    cm5_probe_text("CM5-C3 HDMI0 PCM (HEX)\n");
+#else
     cm5_probe_text("CM5-C2 HDMI0 TONE (HEX)\n");
+#endif
     dsb();
     const struct cm5_tone_io io = {
         cm5_probe_read, cm5_tone_write, cm5_tone_ticks, cm5_probe_report,
         NULL, bcm2712_cntfrq()
     };
+#ifdef CM5_HDMI_PCM_TEST
+    bcm2712_hdmi_audio_pcm_test(&io);
+#else
     bcm2712_hdmi_audio_tone(&io);
+#endif
 #else
     cm5_probe_text("CM5-C1 HDMI0 READ ONLY (HEX)\n");
     dsb();
@@ -1571,7 +1581,7 @@ void platform_post_init(void) {
 #ifdef CM5_BOOT_TRACE
     bcm2712_boot_trace_start();
 #endif
-#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE)
+#if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
     cm5_hdmi_probe_boot();
 #endif
 #ifdef PISTORM
