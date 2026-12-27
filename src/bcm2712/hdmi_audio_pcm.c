@@ -84,7 +84,7 @@ static bool guard_reg(const struct cm5_tone_io *io, uint64_t addr,
 }
 
 /* Read-only check shared by open and the runtime diagnostic. */
-static const char *mode_failure(const struct cm5_tone_io *io)
+static const char *mode_failure(const struct cm5_tone_io *io, bool running)
 {
     uint32_t pv=R(PV0);
     if (!io->hz || pv==UINT32_MAX || !(pv&1u)) {
@@ -103,7 +103,13 @@ static const char *mode_failure(const struct cm5_tone_io *io)
     }
     /* Exact mode/PHY readbacks from CM5-C1. RM+divider identify a
      * nominal 148.5 MHz TMDS clock; never retune to make this test pass. */
-    if (!guard_reg(io,HD+0x44u,0x80010000u,UINT32_MAX) ||
+    /* D2.1 hardware trace: HD_VID_CTL changed from 0x80010000 to
+     * 0x80090000 after MAI startup, with guest video still working.
+     * Permit only this observed bit variation in a running session.
+     * Its hardware meaning is not established; keep the strict open
+     * check and all other mode, clock and audio ownership checks. */
+    uint32_t vid_mask=running ? 0xfff7ffffu : UINT32_MAX;
+    if (!guard_reg(io,HD+0x44u,0x80010000u,vid_mask) ||
         !guard_reg(io,CORE+0xecu,0x0058c780u,UINT32_MAX) ||
         !guard_reg(io,CORE+0xf0u,0x0094002cu,UINT32_MAX) ||
         !guard_reg(io,CORE+0xf4u,0x05000438u,UINT32_MAX) ||
@@ -122,7 +128,7 @@ bool cm5_pcm_session_matches(const struct cm5_pcm *pcm)
 {
     if (!pcm || !pcm->active || !pcm->started) return false;
     const struct cm5_tone_io *io=pcm->io;
-    if (mode_failure(io)) return false;
+    if (mode_failure(io,true)) return false;
     uint32_t cfg=R(CFG), ctl=R(MAI), stat=R(STAT);
     if (cfg!=(pcm->cfg|SLOT)) {
         guard_failure(CFG,cfg,pcm->cfg|SLOT,UINT32_MAX);
@@ -146,7 +152,7 @@ bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
         !io->ticks || !io->report) return false;
     *pcm = (struct cm5_pcm){0};
     pcm->io=io;
-    const char *reason=mode_failure(io);
+    const char *reason=mode_failure(io,false);
     if (reason) { REPORT(reason,1u); return false; }
     uint32_t cfg=R(CFG), ctl=R(MAI);
     if (cfg==UINT32_MAX || !(cfg&(1u<<16)) || ctl==UINT32_MAX ||
