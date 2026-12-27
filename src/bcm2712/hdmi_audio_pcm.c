@@ -1,5 +1,5 @@
 /* Independent fork: CM5-C3. Hardware ownership and nonblocking PCM
- * submission, restricted to the validated CM5-C1 HDMI0 clock/mode.
+ * submission, restricted to HDMI0 1080p50/60 at the CM5-C1 clock.
  * No video/PHY/clock reprogramming and no MAI FIFO data reads.
  */
 #include "hdmi_audio_pcm.h"
@@ -83,8 +83,56 @@ static bool guard_reg(const struct cm5_tone_io *io, uint64_t addr,
     return false;
 }
 
+/* From bcm2712_hdmi.c: positive sync, 1920 active pixels, horizontal
+ * front porch 88 (60 Hz) or 528 (50 Hz). Both use the same 148.5 MHz
+ * TMDS clock, sync width, back porch and vertical timing. */
+#define HORZA_1080P60 0x0058c780u
+#define HORZA_1080P50 0x0210c780u
+#define COLOR_FIRMWARE 4u
+#define COLOR_MODESET 0x200u
+#define VID_BASE 0x80010000u
+/* Upstream sets these additional video control bits when applying a
+ * vc5-hdmi mode: UNDERFLOW_ENABLE, FRAME_COUNTER_RESET and CLRRGB.
+ * Permit their readback variations only for the explicit modeset color
+ * configuration; latch the actual value for subsequent checks. */
+#define VID_MODESET_BITS ((1u<<30)|(1u<<29)|(1u<<23))
+#define VID_RUNTIME_VARIATION (1u<<19)
+
+static bool mode_registers(const struct cm5_tone_io *io,
+                           const struct cm5_pcm_mode *selected,
+                           struct cm5_pcm_mode *detected)
+{
+    if (selected) {
+        /* No runtime migration even between two supported modes. */
+        return guard_reg(io,HD+0x44u,selected->vid_ctl,~VID_RUNTIME_VARIATION) &&
+               guard_reg(io,CORE+0xecu,selected->horza,UINT32_MAX) &&
+               guard_reg(io,CORE+0x18cu,selected->color,UINT32_MAX);
+    }
+
+    uint32_t horza=R(CORE+0xecu);
+    if (horza!=HORZA_1080P60 && horza!=HORZA_1080P50) {
+        guard_failure(CORE+0xecu,horza,HORZA_1080P60,UINT32_MAX);
+        return false;
+    }
+    uint32_t color=R(CORE+0x18cu);
+    if (color!=COLOR_FIRMWARE && color!=COLOR_MODESET) {
+        guard_failure(CORE+0x18cu,color,COLOR_FIRMWARE,UINT32_MAX);
+        return false;
+    }
+    uint32_t vid_mask=color==COLOR_MODESET ? ~VID_MODESET_BITS : UINT32_MAX;
+    uint32_t vid=R(HD+0x44u);
+    if ((vid&vid_mask)!=VID_BASE) {
+        guard_failure(HD+0x44u,vid,VID_BASE,vid_mask);
+        return false;
+    }
+    *detected=(struct cm5_pcm_mode){horza,color,vid};
+    return true;
+}
+
 /* Read-only check shared by open and the runtime diagnostic. */
-static const char *mode_failure(const struct cm5_tone_io *io, bool running)
+static const char *mode_failure(const struct cm5_tone_io *io,
+                                const struct cm5_pcm_mode *selected,
+                                struct cm5_pcm_mode *detected)
 {
     uint32_t pv=R(PV0);
     if (!io->hz || pv==UINT32_MAX || !(pv&1u)) {
@@ -101,25 +149,18 @@ static const char *mode_failure(const struct cm5_tone_io *io, bool running)
         guard_failure(DVP+8u,gate,0u,8u);
         return "SKIP_MAI_GATE";
     }
-    /* Exact mode/PHY readbacks from CM5-C1. RM+divider identify a
-     * nominal 148.5 MHz TMDS clock; never retune to make this test pass. */
-    /* D2.1 hardware trace: HD_VID_CTL changed from 0x80010000 to
-     * 0x80090000 after MAI startup, with guest video still working.
-     * Permit only this observed bit variation in a running session.
-     * Its hardware meaning is not established; keep the strict open
-     * check and all other mode, clock and audio ownership checks. */
-    uint32_t vid_mask=running ? 0xfff7ffffu : UINT32_MAX;
-    if (!guard_reg(io,HD+0x44u,0x80010000u,vid_mask) ||
-        !guard_reg(io,CORE+0xecu,0x0058c780u,UINT32_MAX) ||
+    /* Preserve C1's common timing and clock checks. Only the exact
+     * porch and source-backed 8-bpc modeset state have been extended.
+     * D2.2 allows the observed bit 19 variation only while running. */
+    if (!mode_registers(io,selected,detected) ||
         !guard_reg(io,CORE+0xf0u,0x0094002cu,UINT32_MAX) ||
         !guard_reg(io,CORE+0xf4u,0x05000438u,UINT32_MAX) ||
         !guard_reg(io,CORE+0xf8u,0x00000024u,UINT32_MAX) ||
-        !guard_reg(io,CORE+0x18cu,4u,UINT32_MAX) ||
         !guard_reg(io,CORE+0x1e4u,0u,1u) ||
         !guard_reg(io,PHY+0x1cu,0x2036u,UINT32_MAX) ||
         !guard_reg(io,PHY+0x2cu,0x407u,UINT32_MAX) ||
         !guard_reg(io,RM+0x18u,0x98100000u,UINT32_MAX)) {
-        return "SKIP_MODE_NOT_C1";
+        return "SKIP_MODE_UNSUPPORTED";
     }
     return 0;
 }
@@ -128,7 +169,7 @@ bool cm5_pcm_session_matches(const struct cm5_pcm *pcm)
 {
     if (!pcm || !pcm->active || !pcm->started) return false;
     const struct cm5_tone_io *io=pcm->io;
-    if (mode_failure(io,true)) return false;
+    if (mode_failure(io,&pcm->mode,0)) return false;
     uint32_t cfg=R(CFG), ctl=R(MAI), stat=R(STAT);
     if (cfg!=(pcm->cfg|SLOT)) {
         guard_failure(CFG,cfg,pcm->cfg|SLOT,UINT32_MAX);
@@ -152,8 +193,9 @@ bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
         !io->ticks || !io->report) return false;
     *pcm = (struct cm5_pcm){0};
     pcm->io=io;
-    const char *reason=mode_failure(io,false);
+    const char *reason=mode_failure(io,0,&pcm->mode);
     if (reason) { REPORT(reason,1u); return false; }
+    REPORT("MODE_REFRESH_HZ",pcm->mode.horza==HORZA_1080P50?50u:60u);
     uint32_t cfg=R(CFG), ctl=R(MAI);
     if (cfg==UINT32_MAX || !(cfg&(1u<<16)) || ctl==UINT32_MAX ||
         (ctl&(ENABLE|BUSY|FULL)) || !(ctl&EMPTY)) {

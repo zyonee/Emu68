@@ -4,6 +4,13 @@
 #include "hdmi_audio_tone.h"
 #include "hdmi_audio_runtime.h"
 
+#ifdef CM5_PAULA_HDMI
+#include "paula_probe.h"
+static uint32_t probe[PAULA_PROBE_WORDS];
+uint32_t paula_probe_get(unsigned index) { return probe[index]; }
+void paula_probe_set(unsigned index, uint32_t value) { probe[index]=value; }
+#endif
+
 #define CORE UINT64_C(0x107c701400)
 #define MAI UINT64_C(0x107c720010)
 #define RAM UINT64_C(0x107c703890)
@@ -27,7 +34,7 @@ struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
     unsigned writes, samples, result, frames, mode;
     unsigned nonzero[3][2], words, waits, partial, ctl_reads;
     unsigned continuous, raw, block, bad_read, stuck_slot;
-    unsigned runtime, drift, drift_seen, restored_skipped, elapsed_ms;
+    unsigned runtime, drift, drift_seen, restored_skipped, elapsed_ms, refresh_hz;
     unsigned runtime_nonzero[18][2];
     uint32_t first[8];};
 static struct reg *find(struct mock *m,uint64_t a) {
@@ -39,7 +46,7 @@ static uint32_t read(void *ctx,uint64_t a) {
     assert(a!=MAI+12);
     if (m->drift && m->samples>=600000u && a==CORE+0xec) {
         m->drift_seen=1;
-        return 0;
+        return m->drift==2u?0x0210c780u:m->drift==3u?0x0058c780u:0;
     }
     if(a==STAT) {
         if(m->mode==2 || m->stuck_slot) return 0x14;
@@ -109,6 +116,7 @@ static void report(void *ctx,const char *s,uint32_t v) {
     if(!strcmp(s,"PARTIAL_FRAME"))m->partial=v;
     if(!strcmp(s,"RESTORE_SKIPPED"))m->restored_skipped=v;
     if(!strcmp(s,"ELAPSED_MS"))m->elapsed_ms=v;
+    if(!strcmp(s,"MODE_REFRESH_HZ"))m->refresh_hz=v;
 }
 static void assert_restored(struct mock *m) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++)
@@ -167,6 +175,101 @@ static void test_backend(void) {
     assert((find(&m,CFG)->value&16u)==0);
     puts("PCM API: backpressure, partial stereo, saturation, parity, phase, fault, reopen, restore timeout passed");
 }
+/* Independent CM5-E2: exercise the exact source-derived mode signatures,
+ * runtime drift, all video-control bits and no-write preflight failures. */
+static void test_modes(void) {
+    const uint64_t vid=UINT64_C(0x107c720044);
+    const uint32_t horza[]={0x0058c780u,0x0210c780u};
+    const uint32_t colors[]={4u,0x200u};
+    const uint32_t controls[]={1u<<30,1u<<29,1u<<23};
+    for(unsigned h=0;h<2;h++) for(unsigned c=0;c<2;c++) {
+        for(unsigned bits=0;bits<8;bits++) {
+            struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+            struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+            struct cm5_pcm pcm={0};
+            uint32_t value=0x80010000u;
+            for(unsigned b=0;b<3;b++)
+                if(bits&(1u<<b)) value|=controls[b];
+            find(&m,CORE+0xec)->value=horza[h];
+            find(&m,CORE+0x18c)->value=colors[c];
+            find(&m,vid)->value=value;
+            if(!c && bits) {
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+                continue;
+            }
+            assert(cm5_pcm_open(&pcm,&io));
+            assert(m.refresh_hz==(h?50u:60u));
+            assert(cm5_pcm_start(&pcm) && cm5_pcm_session_matches(&pcm));
+            assert(find(&m,CORE+0xd0)->value==((1u<<24)|6144u));
+            assert(find(&m,CORE+0xd4)->value==148500u);
+            assert(find(&m,CORE+0xd8)->value==148500u);
+            unsigned writes=m.writes;
+            for(unsigned b=0;b<32;b++) {
+                find(&m,vid)->value=value^(1u<<b);
+                assert(cm5_pcm_session_matches(&pcm)==(b==19u));
+            }
+            find(&m,vid)->value=value;
+            find(&m,CORE+0xec)->value=horza[!h];
+            assert(!cm5_pcm_session_matches(&pcm));
+            find(&m,CORE+0xec)->value=horza[h];
+            find(&m,CORE+0x18c)->value=colors[!c];
+            assert(!cm5_pcm_session_matches(&pcm));
+            find(&m,CORE+0x18c)->value=colors[c];
+            assert(cm5_pcm_session_matches(&pcm) && m.writes==writes);
+            assert(cm5_pcm_submit(&pcm,1,-1)==CM5_PCM_OK);
+            assert(cm5_pcm_close(&pcm));
+            assert_restored(&m);
+        }
+    }
+    const struct {uint64_t addr; uint32_t value;} rejected[]={
+        {CORE+0xec,0x0210c781u}, {CORE+0xec,UINT32_MAX},
+        {CORE+0x18c,5u}, {CORE+0x18c,0x205u},
+        {UINT64_C(0x107c720044),0x80090000u},
+        {UINT64_C(0x107c720044),0x08010000u},
+        {CORE+0xe8,1u}, {UINT64_C(0x107c410000),0},
+        {UINT64_C(0x107c700008),8u},
+        {CORE+0xf0,0x0094002du}, {CORE+0xf4,0x05000439u},
+        {CORE+0xf8,0x25u}, {CORE+0x1e4,1u},
+        {UINT64_C(0x107c701d1c),0x2037u},
+        {UINT64_C(0x107c701d2c),0x406u},
+        {UINT64_C(0x107c702018),0x98100001u}
+    };
+    for(unsigned h=0;h<2;h++) for(unsigned c=0;c<2;c++)
+        for(unsigned i=0;i<sizeof rejected/sizeof rejected[0];i++) {
+            struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+            struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+            struct cm5_pcm pcm={0};
+            find(&m,CORE+0xec)->value=horza[h];
+            find(&m,CORE+0x18c)->value=colors[c];
+            find(&m,rejected[i].addr)->value=rejected[i].value;
+            assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+        }
+    puts("CM5-E2: 1080p50/60, firmware/modeset, fixed CTS/N, runtime drift and fail-closed preflight passed");
+}
+#ifdef CM5_PAULA_HDMI
+static void test_guard_trace(void) {
+    struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+    struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+    struct cm5_pcm pcm={0};
+    memset(probe,0,sizeof probe);
+    find(&m,CORE+0xec)->value=0x0210c780u;
+    find(&m,CORE+0x18c)->value=0x200u;
+    find(&m,0x107c720044)->value=0xe0810000u;
+    assert(cm5_pcm_open(&pcm,&io) && cm5_pcm_start(&pcm));
+    assert(cm5_pcm_session_matches(&pcm) && !probe[PP_DMA_SYNC_GROUPS]);
+    find(&m,CORE+0xec)->value=0x0058c780u;
+    assert(!cm5_pcm_session_matches(&pcm));
+    assert(probe[PP_DMA_SYNC_GROUPS]==(uint32_t)(CORE+0xec));
+    assert(probe[PP_DMA_SYNC_CHANNELS]==0x0058c780u);
+    assert(probe[PP_AUDIT_WRITES]==0x0210c780u);
+    assert(probe[PP_AUDIT_BYTES]==UINT32_MAX);
+    find(&m,0x107c720044)->value=0;
+    assert(!cm5_pcm_session_matches(&pcm));
+    assert(probe[PP_DMA_SYNC_GROUPS]==(uint32_t)(CORE+0xec));
+    puts("CM5-E2: live first-failure trace preserves selected mode and first mismatch");
+}
+#endif
+
 static void test_gate(void) {
     struct cm5_runtime_gate g={0};
     assert(!cm5_runtime_ready(&g) && !cm5_runtime_go(&g) && !cm5_runtime_take(&g));
@@ -193,16 +296,23 @@ static void test_gate(void) {
 }
 
 static void test_runtime(void) {
-    for(unsigned mode=0;mode<5;mode++) {
+    for(unsigned mode=0;mode<8;mode++) {
         struct mock m={.runtime=1};
         memcpy(m.r,initial,sizeof initial);
         if(mode==1) m.mode=5; /* intermittent backpressure */
         if(mode==2) m.drift=1;
         if(mode==3) m.mode=3; /* no progress */
         if(mode==4) find(&m,CORE+0xec)->value=0;
+        if(mode==5) m.drift=2; /* 60 -> supported 50 still loses ownership */
+        if(mode>=6) {
+            find(&m,CORE+0xec)->value=0x0210c780u;
+            find(&m,CORE+0x18c)->value=0x200u;
+            find(&m,0x107c720044)->value=0xe0810000u;
+            if(mode==6) m.drift=3; /* 50 -> supported 60 */
+        }
         struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
         unsigned result=cm5_runtime_pcm_test(&io);
-        if(mode<=1) {
+        if(mode<=1 || mode==7) {
             assert(!result && !m.result && !m.partial && !m.restored_skipped);
             assert(m.frames==CM5_RUNTIME_FRAMES && m.samples==2u*m.frames && m.words==m.samples);
             assert(m.elapsed_ms>=95999u && m.elapsed_ms<=96001u);
@@ -213,7 +323,7 @@ static void test_runtime(void) {
             if(mode==1) assert(m.waits>0);
             assert_restored(&m);
         }
-        if(mode==2) assert(result==6u && m.drift_seen && m.restored_skipped && m.frames<CM5_RUNTIME_FRAMES);
+        if(mode==2 || mode==5 || mode==6) assert(result==6u && m.drift_seen && m.restored_skipped && m.frames<CM5_RUNTIME_FRAMES);
         if(mode==3) { assert(result==3u && !m.frames && !m.restored_skipped); assert_restored(&m); }
         if(mode==4) assert(result==7u && !m.writes);
     }
@@ -263,6 +373,10 @@ int main(void) {
         if(mode==4) { assert(m.result==1 && !m.samples); assert_restored(&m); }
     }
     puts("CM5-C3 tests passed: 21-second PCM, channel isolation, FIFO waits, reject and timeout cleanup");
+    test_modes();
+#ifdef CM5_PAULA_HDMI
+    test_guard_trace();
+#endif
     test_gate();
     test_runtime();
 }

@@ -19,8 +19,13 @@ struct cm5_tone_io {
  * signed PCM is clipped to 24 bits. No implicit silence insertion.
  */
 enum cm5_pcm_result { CM5_PCM_WAIT, CM5_PCM_OK, CM5_PCM_FAULT };
+/* Mode registers owned by upstream video; snapshot only after validation. */
+struct cm5_pcm_mode {
+    uint32_t horza, color, vid_ctl;
+};
 struct cm5_pcm {
     const struct cm5_tone_io *io;
+    struct cm5_pcm_mode mode;
     uint32_t cfg, ctl, old[9], packet[9];
     uint32_t right_word, phase, final_ctl, final_stat, restored_cfg;
     uint64_t frames, words;
