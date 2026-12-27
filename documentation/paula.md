@@ -1007,3 +1007,34 @@ timeout, mode drift and restoration tests), plus
 validate PSCI startup, real HDMI pacing, contention, or hardware reset.
 Test physically on CM5 only. AI-assisted implementation with OpenAI
 ChatGPT under Björn Hutmacher's development direction.
+
+### CM5-D1: logical write capture diagnostic (experimental)
+
+The independent BCM2712/PiStorm build option `CM5_PAULA_CAPTURE_TEST`
+defaults to OFF. All other Paula and CM5 diagnostic options must be OFF.
+This is capture-only, not a supported CM5 Paula audio configuration.
+The existing CPU0 logical write hook observes guest Chip RAM and audio
+register writes without adding physical transactions or installing an HDMI
+worker. PPC-enabled boots leave capture disarmed. The queue is drained on
+CPU0, including CIA LED transitions; this stage does not seed CIA state
+from physical hardware, render PCM, or service the sample cache. A trace
+is bounded, disabled until explicitly armed, and cleared on guest bus reset.
+Existing CM4 behavior is unchanged by the option when OFF.
+
+Stream 0 adds diagnostic kind `PD_CM5_CHIP_WRITE | n`, where n is 1..4,
+a is the byte address and b is the right-aligned big-endian payload.
+Larger accesses are split into consecutive records of up to four bytes.
+These are **logical** CPU writes, not evidence that a posted Split-Bus
+transaction has completed electrically. Physical readback and cache
+service/ordering are separate validation stages. As before, odd or
+byte-wide custom register accesses are not reconstructed.
+
+The build advertises a separate six-cell `zyonee,paula-cm5-capture`
+capability rather than claiming the mixer ABI. Run the new
+`PaulaCM5CaptureTest` guest utility with all audio players stopped.
+It verifies capability and trace availability, obtains one audio channel,
+writes a muted register sequence and known Chip RAM values, then checks
+ordered trace records, physical guest readback and loss counters.
+The test does not check Copper/Blitter writes, interrupt timing, playback
+or cache coherency. See `scripts/paula/test_cm5_capture.sh` for the
+host-side decoder, trace limit, reset and no-extra-read regression.

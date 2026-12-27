@@ -43,6 +43,9 @@ int paula_mirror_snapshot_take(paula_mirror_snapshot *snapshot);
 uint32_t paula_mirror_pending(void);
 /* CPU0 boot only. Return zero without arming capture on allocation failure. */
 int paula_mirror_enable(void *(*allocate)(size_t));
+#ifdef CM5_PAULA_CAPTURE_TEST
+void paula_cm5_capture_reset(void);
+#endif
 /* CPU0 only; seed also called after a guest hardware RESET. */
 void paula_mirror_cia_seed(unsigned pra, unsigned ddra);
 void paula_mirror_cia_write(uint32_t address, unsigned value);

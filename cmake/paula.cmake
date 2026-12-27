@@ -148,3 +148,18 @@ if(CM5_HDMI_RUNTIME_TEST)
     add_compile_definitions(CM5_HDMI_RUNTIME_TEST=1)
     list(APPEND TARGET_FILES src/bcm2712/hdmi_audio_runtime.c src/bcm2712/hdmi_audio_pcm.c)
 endif()
+
+# CM5-D1: capture only, no renderer, additional bus reads or audio worker.
+option(CM5_PAULA_CAPTURE_TEST "BCM2712 logical Paula/Chip RAM capture diagnostic" OFF)
+if(CM5_PAULA_CAPTURE_TEST)
+    if(NOT "${TARGET}" STREQUAL "bcm2712" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "CM5_PAULA_CAPTURE_TEST requires bcm2712 / pistorm")
+    endif()
+    if(CM5_HDMI_PROBE OR CM5_HDMI_TONE OR CM5_HDMI_PCM_TEST OR CM5_BOOT_TRACE OR
+       CM5_HDMI_RUNTIME_TEST OR PAULA_CAPTURE OR PAULA_HDMI OR PAULA_HDMI_TEST OR
+       PAULA_DIAGNOSTICS OR PAULA_SAMPLE_AUDIT OR PAULA_PCM_CAPTURE OR PAULA_PROFILE)
+        message(FATAL_ERROR "CM5_PAULA_CAPTURE_TEST requires all other diagnostic and Paula flags OFF")
+    endif()
+    add_compile_definitions(CM5_PAULA_CAPTURE_TEST=1 PAULA_CAPTURE=1 PAULA_DIAGNOSTICS=1)
+    list(APPEND TARGET_FILES src/raspi/paula/paula_mirror.c src/raspi/paula/paula_probe.c)
+endif()

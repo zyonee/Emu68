@@ -336,6 +336,17 @@ int paula_mirror_enable(void *(*allocate)(size_t))
     return 1;
 }
 
+#ifdef CM5_PAULA_CAPTURE_TEST
+void paula_cm5_capture_reset(void)
+{
+    if (!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)) return;
+    paula_cm5_reset_trace();
+    paula_probe_init(0,0);
+    /* Existing allocation is retained; no reset-time allocation or bus I/O. */
+    paula_mirror_enable(0);
+}
+#endif
+
 /* Caller holds event_lock. All events use the same replay timeline. */
 static void mirror_enqueue_locked(uint32_t address, uint32_t value, unsigned width)
 {
@@ -721,6 +732,22 @@ void paula_mirror_write(uint32_t address, uint64_t hi, uint64_t lo, unsigned wid
         paula_mirror_invalidate(address, width);
         return;
     }
+#ifdef CM5_PAULA_CAPTURE_TEST
+    /* Posted Split-Bus writes: this is logical write evidence, not a
+     * claim that the FPGA has completed the physical transaction. */
+    if (paula_diag_active()) {
+        for (unsigned i=0;i<width && address+i<PAULA_MIRROR_CHIP_LIMIT;) {
+            unsigned start=i;
+            uint32_t word=0;
+            do {
+                unsigned shift=((width==16u?8u:width)-1u-(i&7u))*8u;
+                word=(word<<8)|(uint8_t)((i>=8u?lo:hi)>>shift);
+                ++i;
+            } while (i-start<4u && i<width && address+i<PAULA_MIRROR_CHIP_LIMIT);
+            paula_diag_event(0,PD_CM5_CHIP_WRITE|(i-start),address+start,word);
+        }
+    }
+#endif
     unsigned count = 0;
 #ifdef PAULA_EARLY_PREFETCH
     unsigned pending_bytes=0;

@@ -738,6 +738,12 @@ void make_emu68_node()
                     sizeof(paula_mixer_capability));
 #endif
 
+#ifdef CM5_PAULA_CAPTURE_TEST
+    const uint32_t paula_capture_capability[] = PAULA_CM5_CAPTURE_CAP_VALUES;
+    dt_add_property(e, PAULA_CM5_CAPTURE_CAP_PROPERTY, paula_capture_capability,
+                    sizeof(paula_capture_capability));
+#endif
+
     if (!dt_find_property(e, "logo-color"))
     {
         uint32_t color = 0;
@@ -1877,6 +1883,11 @@ void boot(void *dtree)
     const unsigned paula_state = __atomic_load_n(&paula_worker_state, __ATOMIC_ACQUIRE);
     /* Do not arm the capture ring when no audio worker can drain it. */
     if (paula_state == PAULA_CORE_READY)
+#elif defined(CM5_PAULA_CAPTURE_TEST)
+    /* D1 shares no capture state with a PPC producer. */
+    if (globals.ppc_enable) {
+        kprintf("[PAULA] CM5 capture test disabled with PPC enabled\n");
+    } else
 #endif
     {
         const int capture_ok = paula_mirror_enable(my_malloc);

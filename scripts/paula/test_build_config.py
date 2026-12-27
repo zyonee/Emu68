@@ -83,6 +83,19 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
                                       flag: 'ON'}, False)
     defs, sources, _ = configure('cm5_runtime', {'TARGET': 'bcm2712', 'CM5_HDMI_RUNTIME_TEST': 'OFF'})
     assert not defs and not sources
+    d1 = {'TARGET': 'bcm2712', 'CM5_PAULA_CAPTURE_TEST': 'ON'}
+    defs, sources, _ = configure('cm5_capture_test', d1)
+    assert defs == {'CM5_PAULA_CAPTURE_TEST=1', 'PAULA_CAPTURE=1', 'PAULA_DIAGNOSTICS=1'}
+    assert sources == {'src/raspi/paula/paula_mirror.c', 'src/raspi/paula/paula_probe.c'}
+    configure('cm4_capture_test', dict(d1, TARGET='raspi64'), False)
+    configure('classic_capture_test', dict(d1, VARIANT='pistorm-classic'), False)
+    for flag in ('CM5_HDMI_PROBE','CM5_HDMI_TONE','CM5_HDMI_PCM_TEST',
+                 'CM5_HDMI_RUNTIME_TEST','CM5_BOOT_TRACE','PAULA_CAPTURE',
+                 'PAULA_HDMI','PAULA_DIAGNOSTICS','PAULA_HDMI_TEST',
+                 'PAULA_SAMPLE_AUDIT','PAULA_PCM_CAPTURE','PAULA_PROFILE'):
+        configure('d1_' + flag, dict(d1, **{flag:'ON'}), False)
+    defs, sources, _ = configure('cm5_capture_test', dict(d1, CM5_PAULA_CAPTURE_TEST='OFF'))
+    assert not defs and not sources
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal

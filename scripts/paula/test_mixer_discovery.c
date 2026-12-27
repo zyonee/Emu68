@@ -28,5 +28,21 @@ int main(void)
         }
     assert(mixer_capability_matches(p,sizeof(words)));
     printf("Capability: valid unaligned data; absent, wrong size and %u single-bit corruptions rejected\n",n);
+    const uint32_t cm5[]=PAULA_CM5_CAPTURE_CAP_VALUES;
+    for (unsigned i=0;i<sizeof(cm5)/sizeof(*cm5);++i)
+        for (unsigned b=0;b<4;++b)
+            p[4*i+b]=(uint8_t)(cm5[i]>>(24-8*b));
+    assert(cm5_capture_capability_matches(p,sizeof(cm5)));
+    assert(!mixer_capability_matches(p,sizeof(cm5)));
+    assert(!cm5_capture_capability_matches(NULL,sizeof(cm5)));
+    for (unsigned i=0;i<sizeof(cm5);++i)
+        for (unsigned b=0;b<8;++b) {
+            p[i]^=1u<<b;
+            assert(!cm5_capture_capability_matches(p,sizeof(cm5)));
+            p[i]^=1u<<b;
+        }
+    for (unsigned i=0;i<sizeof(cm5);++i)
+        assert(!cm5_capture_capability_matches(p,i));
+    puts("CM5 capture capability: distinct ABI and corrupt data rejected");
     return 0;
 }

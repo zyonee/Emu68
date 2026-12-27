@@ -148,6 +148,14 @@ enum {
  * A discrepancy is observation-time evidence, never a replay write. */
 #define PD_READBACK_CHIP 0xC0000003u
 #define PD_SIGNATURE 0x50444934u
+/* CM5-D1: logical Chip RAM writes, low bits encode byte count (1..4). */
+#define PD_CM5_CHIP_WRITE 0xD0000000u
+#define PAULA_CM5_CAPTURE_CAP_PROPERTY "zyonee,paula-cm5-capture"
+#define PAULA_CM5_CAPTURE_CAP_VALUES { PAULA_PROBE_MAGIC, PAULA_PROBE_BASE, \
+    PAULA_PROBE_VERSION, PAULA_PROBE_WORDS, PD_SIGNATURE, 1u }
+#ifdef CM5_PAULA_CAPTURE_TEST
+void paula_cm5_reset_trace(void);
+#endif
 #ifdef PAULA_DIAGNOSTICS
 void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b);
 int paula_diag_active(void);

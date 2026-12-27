@@ -22,23 +22,32 @@
         : "r"(dt_a6) : "d1", "cc", "memory"); \
     dt_d0; \
 })
-static inline int host_advertises_mixer(void)
+static inline int host_advertises_capability(const char *name,
+                                            int (*matches)(const void *,uint32_t))
 {
     APTR base=OpenResource("devicetree.resource");
     if (!base) return 0;
     APTR key=(APTR)DT_CALL(-6,base,"/emu68",NULL);
     if (!key) return 0;
-    APTR property=(APTR)DT_CALL(-24,base,key,PAULA_MIXER_CAP_PROPERTY);
+    APTR property=(APTR)DT_CALL(-24,base,key,name);
     int supported=0;
     if (property) {
         ULONG length=DT_CALL(-36,base,property,NULL);
         const void *value=(const void *)DT_CALL(-48,base,property,NULL);
-        supported=mixer_capability_matches(value,length);
+        supported=matches(value,length);
     }
     (void)DT_CALL(-12,base,key,NULL);
     return supported;
 }
 #undef DT_CALL
+static inline int host_advertises_mixer(void)
+{
+    return host_advertises_capability(PAULA_MIXER_CAP_PROPERTY,mixer_capability_matches);
+}
+static inline int host_advertises_cm5_capture(void)
+{
+    return host_advertises_capability(PAULA_CM5_CAPTURE_CAP_PROPERTY,cm5_capture_capability_matches);
+}
 #define PAULA_GUEST_PROBE ((volatile uint32_t *)PAULA_PROBE_BASE)
 static inline int host_has_probe(void)
 {

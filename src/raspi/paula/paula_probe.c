@@ -60,6 +60,19 @@ void paula_diag_event(unsigned stream, uint32_t kind, uint32_t a, uint32_t b)
 
 #endif
 
+#ifdef CM5_PAULA_CAPTURE_TEST
+/* Serialized CPU0 reset; no other trace producer in this mode. */
+void paula_cm5_reset_trace(void)
+{
+    __atomic_store_n(&active,0,__ATOMIC_SEQ_CST);
+    for (unsigned i=0;i<2;++i) {
+        __atomic_store_n(&count[i],0,__ATOMIC_RELAXED);
+        __atomic_store_n(&lost[i],0,__ATOMIC_RELAXED);
+    }
+    selector=0;
+}
+#endif
+
 /* Keep the configuration vocabulary in one place. Exact matching also
  * rejects non-NUL-terminated properties and DT string lists. */
 static const char *const reconstruction_names[] = {
@@ -156,8 +169,12 @@ uint32_t paula_probe_get(unsigned index)
         return 0;
     }
 #endif
+#ifdef CM5_PAULA_CAPTURE_TEST
+    if (index>=PM_MAGIC && index<=PM_DEFAULTS) return 0;
+#else
     if (index==PM_MAGIC) return PAULA_MIXER_MAGIC;
     if (index==PM_VERSION) return PAULA_MIXER_VERSION;
+#endif
     if (index==PP_MAGIC) return PAULA_PROBE_MAGIC;
     if (index==PP_VERSION) return PAULA_PROBE_VERSION;
     if (index==PP_WORDS) return PAULA_PROBE_WORDS;
@@ -210,7 +227,7 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         unsigned spins=100000;
         while ((__atomic_load_n(&busy[0],__ATOMIC_SEQ_CST) || __atomic_load_n(&busy[1],__ATOMIC_SEQ_CST)) && --spins) {}
         if (value==1 && spins
-#ifdef PAULA_HDMI
+#if defined(PAULA_HDMI) || defined(CM5_PAULA_CAPTURE_TEST)
             && (paula_probe_get(PP_FLAGS)&PP_FLAG_ARMED)
 #endif
         ) {
@@ -229,8 +246,10 @@ int paula_probe_bus_write(uint64_t value, int size, uint64_t address)
         }
     }
 #endif
+#ifndef CM5_PAULA_CAPTURE_TEST
     if (size==4 && address==PAULA_PROBE_BASE+PM_REQUEST*4u &&
         paula_mixer_valid((uint32_t)value))
         __atomic_store_n(&metrics[PM_REQUEST],(uint32_t)value,__ATOMIC_RELEASE);
+#endif
     return 1;
 }

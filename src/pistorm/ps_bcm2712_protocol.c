@@ -38,6 +38,9 @@
 #include "bcm2712_fan.h"
 #include "bcm2712_rp1.h"
 #include "support.h"
+#ifdef CM5_PAULA_CAPTURE_TEST
+#include "../raspi/paula/paula_mirror.h"
+#endif
 
 extern struct M68KState *__m68k_state;
 extern const void *__boards_start;
@@ -1118,6 +1121,9 @@ void ps_reset_state_machine(void) {
 }
 
 static void bcm2712_restore_overlay_state(void) {
+#ifdef CM5_PAULA_CAPTURE_TEST
+    paula_cm5_capture_reset();
+#endif
     overlay   = 1u;
     board     = (struct ExpansionBoard **)&__boards_start;
     board_idx = 0;
