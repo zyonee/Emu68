@@ -53,29 +53,66 @@ static uint32_t subframe(int32_t sample, unsigned frame)
 #define W(a,v) io->write(io->ctx,(a),(v))
 #define REPORT(n,v) io->report(io->ctx,(n),(v))
 
+/* CM5-D2.1: latch the first failing guard comparison. The two retired
+ * DMA-sync counters and two sample-audit counters (unsupported on CM5)
+ * are reserved here for the register address, observed, expected and mask.
+ * The existing probe layout and C3/C4 test behaviour are unchanged. */
+#ifdef CM5_PAULA_HDMI
+#include "paula_probe.h"
+static void guard_failure(uint64_t addr, uint32_t observed,
+                          uint32_t expected, uint32_t mask)
+{
+    if (paula_probe_get(PP_DMA_SYNC_GROUPS)) return;
+    paula_probe_set(PP_DMA_SYNC_CHANNELS,observed);
+    paula_probe_set(PP_AUDIT_WRITES,expected);
+    paula_probe_set(PP_AUDIT_BYTES,mask);
+    paula_probe_set(PP_DMA_SYNC_GROUPS,(uint32_t)addr);
+}
+#else
+static inline void guard_failure(uint64_t addr, uint32_t observed,
+                                 uint32_t expected, uint32_t mask)
+{ (void)addr; (void)observed; (void)expected; (void)mask; }
+#endif
+
+static bool guard_reg(const struct cm5_tone_io *io, uint64_t addr,
+                      uint32_t expected, uint32_t mask)
+{
+    uint32_t observed=R(addr);
+    if ((observed&mask)==expected) return true;
+    guard_failure(addr,observed,expected,mask);
+    return false;
+}
+
 /* Read-only check shared by open and the runtime diagnostic. */
 static const char *mode_failure(const struct cm5_tone_io *io)
 {
     uint32_t pv=R(PV0);
     if (!io->hz || pv==UINT32_MAX || !(pv&1u)) {
+        guard_failure(PV0,pv,1u,1u);
         return "SKIP_PV_OR_TIMER";
     }
     uint32_t sched=R(CORE+0xe8u);
     if (sched==UINT32_MAX || (sched&3u)!=3u) {
+        guard_failure(CORE+0xe8u,sched,3u,3u);
         return "SKIP_NOT_HDMI";
     }
     uint32_t gate=R(DVP+8u);
     if (gate==UINT32_MAX || (gate&8u)) {
+        guard_failure(DVP+8u,gate,0u,8u);
         return "SKIP_MAI_GATE";
     }
     /* Exact mode/PHY readbacks from CM5-C1. RM+divider identify a
      * nominal 148.5 MHz TMDS clock; never retune to make this test pass. */
-    if (R(HD+0x44u)!=0x80010000u ||
-        R(CORE+0xecu)!=0x0058c780u || R(CORE+0xf0u)!=0x0094002cu ||
-        R(CORE+0xf4u)!=0x05000438u || R(CORE+0xf8u)!=0x00000024u ||
-        R(CORE+0x18cu)!=4u || (R(CORE+0x1e4u)&1u) ||
-        R(PHY+0x1cu)!=0x2036u || R(PHY+0x2cu)!=0x407u ||
-        R(RM+0x18u)!=0x98100000u) {
+    if (!guard_reg(io,HD+0x44u,0x80010000u,UINT32_MAX) ||
+        !guard_reg(io,CORE+0xecu,0x0058c780u,UINT32_MAX) ||
+        !guard_reg(io,CORE+0xf0u,0x0094002cu,UINT32_MAX) ||
+        !guard_reg(io,CORE+0xf4u,0x05000438u,UINT32_MAX) ||
+        !guard_reg(io,CORE+0xf8u,0x00000024u,UINT32_MAX) ||
+        !guard_reg(io,CORE+0x18cu,4u,UINT32_MAX) ||
+        !guard_reg(io,CORE+0x1e4u,0u,1u) ||
+        !guard_reg(io,PHY+0x1cu,0x2036u,UINT32_MAX) ||
+        !guard_reg(io,PHY+0x2cu,0x407u,UINT32_MAX) ||
+        !guard_reg(io,RM+0x18u,0x98100000u,UINT32_MAX)) {
         return "SKIP_MODE_NOT_C1";
     }
     return 0;
@@ -87,8 +124,19 @@ bool cm5_pcm_session_matches(const struct cm5_pcm *pcm)
     const struct cm5_tone_io *io=pcm->io;
     if (mode_failure(io)) return false;
     uint32_t cfg=R(CFG), ctl=R(MAI), stat=R(STAT);
-    return cfg==(pcm->cfg|SLOT) && ctl!=UINT32_MAX && (ctl&ENABLE) &&
-           stat!=UINT32_MAX && (stat&SLOT);
+    if (cfg!=(pcm->cfg|SLOT)) {
+        guard_failure(CFG,cfg,pcm->cfg|SLOT,UINT32_MAX);
+        return false;
+    }
+    if (ctl==UINT32_MAX || !(ctl&ENABLE)) {
+        guard_failure(MAI,ctl,ENABLE,ENABLE);
+        return false;
+    }
+    if (stat==UINT32_MAX || !(stat&SLOT)) {
+        guard_failure(STAT,stat,SLOT,SLOT);
+        return false;
+    }
+    return true;
 }
 
 bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
