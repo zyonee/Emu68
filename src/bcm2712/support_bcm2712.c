@@ -125,9 +125,17 @@ void bcm2712_tele_putc(char c) {
     bcm2712_uart10_putc(c);
 }
 
+#ifdef CM5_BOOT_TRACE
+#include "boot_trace.h"
+static void bcm2712_boot_trace_putc(char chr);
+#endif
+
 static void bcm2712_putc_cb(void *io_base, char chr) {
     (void)io_base;
     bcm2712_tele_putc(chr);
+#ifdef CM5_BOOT_TRACE
+    bcm2712_boot_trace_putc(chr);
+#endif
 }
 
 void put_char(uint8_t c) {
@@ -395,6 +403,94 @@ static void bcm2712_fb_putc(void *unused, char ch) {
     }
     g_text_x++;
 }
+
+#ifdef CM5_BOOT_TRACE
+/* Keep the existing logger and bus operations intact. The optional screen
+ * sink is restricted to CPU0, the original splash geometry, and 30 seconds
+ * or 256 numbered lines. No additional GPU mailbox calls are made. */
+static struct cm5_trace_cursor g_boot_trace;
+static void *g_trace_fb;
+static uint32_t g_trace_pitch, g_trace_width, g_trace_height;
+static uint64_t g_trace_start, g_trace_ticks;
+
+static void cm5_trace_clear_row(void *ctx, unsigned row)
+{
+    (void)ctx;
+    const uint16_t bg = LE16(bcm2712_map_color(235));
+    for (unsigned y = 0; y < 16u; ++y) {
+        uint16_t *p = (uint16_t *)((uintptr_t)g_trace_fb +
+                                 (row * 16u + 5u + y) * g_trace_pitch);
+        for (unsigned x = 0; x < 640u; ++x)
+            p[x] = bg;
+    }
+}
+
+static void cm5_trace_draw_glyph(void *ctx, unsigned row, unsigned col, char ch)
+{
+    (void)ctx;
+    g_text_x = col;
+    g_text_y = row;
+    bcm2712_fb_putc(NULL, ch);
+}
+
+static void bcm2712_boot_trace_putc(char chr)
+{
+    if (!g_trace_fb || bcm2712_cur_cpu_tag() != 1u)
+        return;
+    if (framebuffer != g_trace_fb || pitch != g_trace_pitch ||
+        fb_width != g_trace_width || fb_height != g_trace_height ||
+        bcm2712_cntpct() - g_trace_start >= g_trace_ticks) {
+        g_trace_fb = NULL;
+        return;
+    }
+    cm5_trace_putc(&g_boot_trace, chr, cm5_trace_clear_row,
+                   cm5_trace_draw_glyph, NULL);
+    if (chr == '\n')
+        dsb();
+}
+
+static void bcm2712_boot_trace_start(void)
+{
+    if (!framebuffer || fb_width < 640u || fb_height < 480u ||
+        pitch < fb_width * 2u || (pitch & 1u))
+        return;
+
+    bool acquired = bcm2712_print_lock_acquire();
+    g_trace_fb = framebuffer;
+    g_trace_pitch = pitch;
+    g_trace_width = fb_width;
+    g_trace_height = fb_height;
+    g_boot_trace = (struct cm5_trace_cursor){0};
+    g_trace_start = bcm2712_cntpct();
+    g_trace_ticks = (uint64_t)bcm2712_cntfrq() * 30u;
+
+    for (unsigned row = 0; row <= CM5_TRACE_ROWS; ++row)
+        cm5_trace_clear_row(NULL, row);
+    const char *title = "CM5 BOOT TRACE - CPU0 - 30s / 256 lines - highest number is newest";
+    for (unsigned i = 0; title[i]; ++i)
+        cm5_trace_draw_glyph(NULL, 0, i, title[i]);
+
+    /* Replay a short tail of the existing telemetry, including messages
+     * from before the splash existed. Ignore a truncated first line. */
+    uint32_t end = rd32le(BCM2712_TELEMETRY_VA + 0x08u);
+    if (end > BCM2712_TELE_LOG_CAP)
+        end = BCM2712_TELE_LOG_CAP;
+    volatile const uint8_t *log = (volatile const uint8_t *)
+        (BCM2712_TELEMETRY_VA + BCM2712_TELE_LOG_OFF);
+    uint32_t begin = end > 1000u ? end - 1000u : 0u;
+    if (begin) {
+        while (begin < end && log[begin++] != '\n') {}
+    }
+    for (uint32_t i = begin; i < end; ++i)
+        bcm2712_boot_trace_putc((char)log[i]);
+    bcm2712_boot_trace_putc('\n');
+    const char *ready = "[TRACE] Splash ready; live CPU0 log follows\n";
+    for (const char *p = ready; *p; ++p)
+        bcm2712_boot_trace_putc(*p);
+    dsb();
+    bcm2712_print_lock_release(acquired);
+}
+#endif
 
 static struct EmuLogo *bcm2712_rle_decode(uint8_t *logo_rle, uint32_t length) {
     uint32_t w = 0, h = 0;
@@ -1472,6 +1568,9 @@ static void cm5_hdmi_probe_boot(void)
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
     bcm2712_display_logo();
+#ifdef CM5_BOOT_TRACE
+    bcm2712_boot_trace_start();
+#endif
 #if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE)
     cm5_hdmi_probe_boot();
 #endif

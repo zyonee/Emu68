@@ -105,3 +105,17 @@ if(CM5_HDMI_TONE)
     add_compile_definitions(CM5_HDMI_TONE=1)
     list(APPEND TARGET_FILES src/bcm2712/hdmi_audio_tone.c)
 endif()
+
+# Local BCM2712 splash log. Independent of Paula capture and HDMI audio.
+option(CM5_BOOT_TRACE "Mirror bounded BCM2712 CPU0 boot logs to the splash" OFF)
+if(CM5_BOOT_TRACE)
+    if(NOT "${TARGET}" STREQUAL "bcm2712" OR NOT "${VARIANT}" STREQUAL "pistorm")
+        message(FATAL_ERROR "CM5_BOOT_TRACE requires bcm2712 / pistorm")
+    endif()
+    if(CM5_HDMI_PROBE OR CM5_HDMI_TONE OR PAULA_CAPTURE OR PAULA_HDMI OR
+       PAULA_HDMI_TEST OR PAULA_DIAGNOSTICS OR PAULA_SAMPLE_AUDIT OR
+       PAULA_PCM_CAPTURE OR PAULA_PROFILE)
+        message(FATAL_ERROR "CM5_BOOT_TRACE requires all Paula and CM5 HDMI flags OFF")
+    endif()
+    add_compile_definitions(CM5_BOOT_TRACE=1)
+endif()

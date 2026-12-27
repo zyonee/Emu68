@@ -52,6 +52,13 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
                                  'CM5_HDMI_PROBE': 'ON'}, False)
     configure('cm5_tone_diag', {'TARGET': 'bcm2712', 'CM5_HDMI_TONE': 'ON',
                                 'PAULA_DIAGNOSTICS': 'ON'}, False)
+    defs, sources, _ = configure('cm5_boot_trace', {'TARGET': 'bcm2712', 'CM5_BOOT_TRACE': 'ON'})
+    assert defs == {'CM5_BOOT_TRACE=1'} and not sources
+    configure('cm4_boot_trace', {'CM5_BOOT_TRACE': 'ON'}, False)
+    configure('cm5_boot_trace_classic', {'TARGET': 'bcm2712', 'VARIANT': 'pistorm-classic',
+                                        'CM5_BOOT_TRACE': 'ON'}, False)
+    for flag in ('CM5_HDMI_PROBE', 'CM5_HDMI_TONE', 'PAULA_DIAGNOSTICS'):
+        configure('trace_' + flag, {'TARGET': 'bcm2712', 'CM5_BOOT_TRACE': 'ON', flag: 'ON'}, False)
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal
@@ -84,4 +91,4 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert capture_diag == {'PAULA_CAPTURE=1', 'PAULA_DIAGNOSTICS=1'}
     configure('pcm_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}, False)
     configure('audit_no_diagnostics', {'PAULA_HDMI': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}, False)
-    print('32 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
+    print('38 CMake configurations passed: normal, off, stale cache, developer modes and invalid combinations')
