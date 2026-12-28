@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * CM5-U1: read-only device-tree discovery for experimental C790 support.
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * No peripheral accesses, no capture, no resource or clock configuration.
+ * U2A adds explicitly requested, read-only RP1 register inspection.
+ * No capture, register writes, resource or clock configuration.
  */
 #include <exec/types.h>
 #include <proto/exec.h>
@@ -126,7 +127,125 @@ static void dump_symbol(APTR symbols, const char *name)
     dump_path((const char *)p);
 }
 
-int main(void)
+/* Only the verified CM4 carrier routing on CM5 is supported here.
+ * RP1 registers are little endian, while this guest is big endian.
+ * Do not read FIFO data, clear-on-read interrupt registers or CSI blocks. */
+static uint32_t read_le32(uint32_t address)
+{
+    return __builtin_bswap32(*(volatile const uint32_t *)(uintptr_t)address);
+}
+
+static int match_cells(APTR key, const char *name,
+                       const uint32_t *cells, unsigned count)
+{
+    ULONG n;
+    const unsigned char *p = property(key, name, &n);
+    unsigned i;
+    if (!p || n != 4u * count) return 0;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = ((uint32_t)p[4*i] << 24) |
+                     ((uint32_t)p[4*i+1] << 16) |
+                     ((uint32_t)p[4*i+2] << 8) | p[4*i+3];
+        if (v != cells[i]) return 0;
+    }
+    return 1;
+}
+
+static int symbol_reg_matches(APTR symbols, const char *name,
+                              const uint32_t *cells, unsigned count)
+{
+    ULONG n;
+    const unsigned char *path = property(symbols, name, &n);
+    APTR key;
+    int ok;
+    if (!path || n < 2 || n > 256 || path[0] != '/' ||
+        path[n-1] != 0 || memchr(path, 0, n-1)) return 0;
+    key = open_key((const char *)path);
+    ok = match_cells(key, "reg", cells, count);
+    close_key(key);
+    return ok;
+}
+
+static int register_preflight(void)
+{
+    static const uint32_t mapping[] = {
+        0x1f, 0, 0xf3000000u, 0x00400000u
+    };
+    static const uint32_t gpio[] = {
+        0xc0, 0x400d0000u, 0, 0x0000c000u,
+        0xc0, 0x400e0000u, 0, 0x0000c000u,
+        0xc0, 0x400f0000u, 0, 0x0000c000u
+    };
+    static const uint32_t i2c6[] = {
+        0xc0, 0x40088000u, 0, 0x1000
+    };
+    static const struct { unsigned off; const char *name; } regs[] = {
+        {0x00, "IC_CON"}, {0x04, "IC_TAR"},
+        {0x14, "IC_SS_SCL_HCNT"}, {0x18, "IC_SS_SCL_LCNT"},
+        {0x1c, "IC_FS_SCL_HCNT"}, {0x20, "IC_FS_SCL_LCNT"},
+        {0x30, "IC_INTR_MASK"}, {0x34, "IC_RAW_INTR_STAT"},
+        {0x6c, "IC_ENABLE"}, {0x70, "IC_STATUS"},
+        {0x74, "IC_TXFLR"}, {0x78, "IC_RXFLR"},
+        {0x80, "IC_TX_ABRT_SOURCE"}, {0x9c, "IC_ENABLE_STATUS"},
+        {0xf4, "IC_COMP_PARAM_1"}, {0xf8, "IC_COMP_VERSION"}
+    };
+    static const unsigned pins[] = {34, 38, 39, 51, 52};
+    APTR key = open_key("/emu68/bcm2712-mmio");
+    int ok = match_cells(key, "rp1", mapping, 4);
+    unsigned i;
+    uint32_t type;
+    close_key(key);
+    key = open_key("/__symbols__");
+    ok = ok && symbol_reg_matches(key, "rp1_gpio", gpio, 12) &&
+         symbol_reg_matches(key, "i2c_csi_dsi0", i2c6, 4);
+    close_key(key);
+    if (!ok) {
+        puts("Unexpected RP1 mappings; no MMIO accessed.");
+        return 20;
+    }
+    key = open_key("/emu68/unicam");
+    if (key) {
+        ULONG n;
+        const unsigned char *p = property(key, "status", &n);
+        ok = p && n == 9 && !memcmp(p, "disabled", 9);
+        close_key(key);
+        if (!ok) {
+            puts("Unicam configuration present; disable its overlay and reboot.");
+            return 20;
+        }
+    }
+
+    puts("CM5-U2A: read-only register inspection; no pin or I2C changes.");
+    /* RP1 bank 2 covers GPIO34..53. GPIO51/52 are another possible
+     * I2C6 mux route: report them but never configure them. */
+    for (i = 0; i < sizeof(pins)/sizeof(pins[0]); ++i) {
+        unsigned pin = pins[i], local = pin - 34;
+        uint32_t status = read_le32(0xf30d8000u + 8u*local);
+        uint32_t ctrl = read_le32(0xf30d8004u + 8u*local);
+        uint32_t pad = read_le32(0xf30f8004u + 4u*local);
+        printf("GPIO%u status=%08lx ctrl=%08lx pad=%08lx fsel=%u\n",
+               pin, (unsigned long)status, (unsigned long)ctrl,
+               (unsigned long)pad, (unsigned)(ctrl & 31u));
+    }
+    printf("RIO2 OUT=%08lx OE=%08lx IN=%08lx\n",
+           (unsigned long)read_le32(0xf30e8000u),
+           (unsigned long)read_le32(0xf30e8004u),
+           (unsigned long)read_le32(0xf30e8008u));
+
+    type = read_le32(0xf30880fcu);
+    printf("I2C6 IC_COMP_TYPE=%08lx\n", (unsigned long)type);
+    if (type != 0x44570140u) {
+        puts("Unexpected controller ID; stopping without further I2C reads.");
+        return 20;
+    }
+    for (i = 0; i < sizeof(regs)/sizeof(regs[0]); ++i)
+        printf("I2C6 %-19s %08lx\n", regs[i].name,
+               (unsigned long)read_le32(0xf3088000u + regs[i].off));
+    puts("Preflight complete. No I2C transaction or register writes performed.");
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     static const char *const syms[] = {
         "rp1", "rp1_clocks", "rp1_gpio", "rp1_csi0", "rp1_csi1",
@@ -140,7 +259,12 @@ int main(void)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
-    puts("C790Probe CM5-U1 (device tree only; no MMIO or I2C)");
+    int mmio_requested = argc == 2 && !strcmp(argv[1], "MMIO");
+    if (argc != 1 && !mmio_requested) {
+        puts("Usage: C790Probe [MMIO]");
+        return 20;
+    }
+    puts("C790Probe CM5-U2A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -170,6 +294,8 @@ int main(void)
         puts("Not a BCM2712 device tree; stopping.");
         return 20;
     }
+
+    if (mmio_requested) return register_preflight();
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");

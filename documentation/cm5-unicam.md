@@ -71,3 +71,33 @@ The guest compiler and physical target must validate the probe.
 * https://github.com/michalsc/devicetree.resource/blob/9366c2489e219374674fc3780a35b89766a3a5eb/sfd/devicetree_lib.sfd
 * https://docs.kernel.org/next/admin-guide/media/raspberrypi-rp1-cfe.html
 * https://wiki.geekworm.com/C790
+
+## CM5-U2A: selected carrier and register preflight
+
+The PiStorm32-Lite CM4 carrier schematic routes the 15-pin J4 connector
+to CM4 CAM1, which uses CM5 MIPI0 on the same module pins. Control
+signals are I2C6 SDA/SCL on RP1 GPIO38/39, and CAM_GPIO on GPIO34.
+All are in RP1 GPIO bank 2. GPIO51/52 can also route I2C6, so their
+existing mux state is recorded. Do not select GPIO0/1 or I2C0.
+
+Run with unicam boot disabled:
+
+    sh scripts/unicam/amiga/build_probe.sh
+    USB:C790Probe MMIO > USB:CM5-U2A.txt
+
+The first command runs on the build host; copy the resulting executable
+to USB: before running the second command on the Amiga. No new kernel
+or overlay is required. With no argument, the original U1 device-tree
+dump is retained. The MMIO option checks the BCM2712 DT and all relevant
+published address ranges before reading RP1 registers. It reads only
+GPIO bank 2 and non-destructive I2C6 registers; it does not alter pin
+mux, pulls, clock rates, camera power, IRQ masks, or FIFOs. A reported
+DesignWare controller ID is not a TC358743 bridge chip ID.
+
+The next step requires interpreting the actual pin configuration and
+I2C controller state before attempting a bounded bridge-ID read.
+
+* https://github.com/PiStorm/cm4board/blob/master/CM4_PiStorm32Lite/CM4_PiStorm32Lite.kicad_sch
+* https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf
+* https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf
+* https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/pinctrl/pinctrl-rp1.c
