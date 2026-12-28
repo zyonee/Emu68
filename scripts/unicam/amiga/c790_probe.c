@@ -15,6 +15,7 @@
 #include "c790_bridge.h"
 #include "c790_rxcheck.h"
 #include "c790_rxphy.h"
+#include "c790_dma_audit.h"
 
 static APTR dtbase;
 
@@ -386,6 +387,91 @@ static int receiver_phy(void)
     return r.result?20:0;
 }
 
+/* U5A: report the reservation, guest RAM and both levels of PCIe
+ * DMA description. No MMIO access, no buffer access, no DMA writes. */
+static int dma_info(void)
+{
+    static const uint32_t marker[]={1}, hi[]={0x10};
+    static const uint32_t mapping[]={0x1f,0,0xf3000000u,0x00400000u};
+    static const uint32_t socmap[]={0x10,0,0xf6000000u,0x02000000u};
+    static const uint32_t ranges[]={
+        0x10,0,0x43000000,0x10,0,0x10,0,
+        0xc0,0x40000000,0x02000000,0,0,0,0x410000,
+        0,0,0x02000000,0x10,0,0x10,0
+    };
+    APTR key,root,mem;
+    ULONG n;
+    const unsigned char *p;
+    uint32_t base=0,size=0,ac=0,sc=0;
+    int ok=1;
+    key=open_key("/emu68/unicam");
+    if(key) { close_key(key); puts("Legacy unicam node present; remove overlay."); ok=0; }
+    key=open_key("/emu68");
+    puts("/emu68");
+    dump_prop(key,"c790-dma-test",0);
+    dump_prop(key,"unicam-mem",0);
+    dump_prop(key,"vc4-mem",0);
+    if(!match_cells(key,"c790-dma-test",marker,1)) ok=0;
+    p=property(key,"unicam-mem",&n);
+    if(p&&n==8) { base=c790_dma_be32(p); size=c790_dma_be32(p+4); }
+    if(!c790_dma_bounds(base,size)) ok=0;
+    p=property(key,"vc4-mem",&n);
+    if(!p||!c790_dma_other_disjoint(base,p,n)) ok=0;
+    close_key(key);
+    key=open_key("/emu68/cma@0");
+    if(key) {
+        puts("/emu68/cma@0"); dump_prop(key,"reg",0);
+        p=property(key,"reg",&n);
+        if(!p||!c790_dma_other_disjoint(base,p,n)) ok=0;
+        close_key(key);
+    }
+    root=open_key("/");
+    p=property(root,"#address-cells",&n);
+    if(p&&n==4) ac=c790_dma_be32(p);
+    p=property(root,"#size-cells",&n);
+    if(p&&n==4) sc=c790_dma_be32(p);
+    close_key(root);
+    mem=open_key("/memory");
+    if(!mem) mem=open_key("/memory@0");
+    puts("/memory");
+    dump_prop(mem,"reg",0);
+    dump_prop(mem,"#address-cells",0);
+    dump_prop(mem,"#size-cells",0);
+    p=property(mem,"#address-cells",&n);
+    if(p&&n==4) ac=c790_dma_be32(p);
+    p=property(mem,"#size-cells",&n);
+    if(p&&n==4) sc=c790_dma_be32(p);
+    p=property(mem,"reg",&n);
+    printf("Memory cells: address=%lu size=%lu\n",(unsigned long)ac,(unsigned long)sc);
+    if(!c790_dma_memory_disjoint(p,n,ac,sc,base)) ok=0;
+    close_key(mem);
+    key=open_key("/emu68/bcm2712-mmio");
+    if(!match_cells(key,"rp1",mapping,4)||
+       !match_cells(key,"soc-axi",socmap,4)) ok=0;
+    close_key(key);
+    key=open_key("/axi/pcie@1000120000/rp1");
+    puts("/axi/pcie@1000120000/rp1");
+    dump_prop(key,"dma-ranges",0);
+    if(!match_cells(key,"dma-ranges",ranges,21)) ok=0;
+    close_key(key);
+    key=open_key("/axi/pcie@1000120000");
+    puts("/axi/pcie@1000120000");
+    dump_prop(key,"reg",0); dump_prop(key,"dma-ranges",0);
+    dump_prop(key,"#address-cells",0); dump_prop(key,"#size-cells",0);
+    close_key(key);
+    key=open_key("/emu68/bcm2712-xhci");
+    puts("/emu68/bcm2712-xhci");
+    dump_prop(key,"dma-hi",0);
+    if(!match_cells(key,"dma-hi",hi,1)) ok=0;
+    close_key(key);
+    printf("DMAINFO result=%u base=%08lx size=%08lx\n",
+           ok?0:1,(unsigned long)base,(unsigned long)size);
+    if(ok) printf("Candidate RP1 address hi=00000010 lo=%08lx; not programmed.\n",
+                  (unsigned long)base);
+    puts("No MMIO, buffer access or DMA performed.");
+    return ok?0:20;
+}
+
 static int register_preflight(int mode)
 {
     static const uint32_t mapping[] = {
@@ -548,11 +634,12 @@ int main(int argc, char **argv)
     int rxcheck = argc == 2 && !strcmp(argv[1], "RXCHECK");
     int rxtrial = argc == 2 && !strcmp(argv[1], "RXTRIAL");
     int rxphy = argc == 2 && !strcmp(argv[1], "RXPHY");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY]");
+    int dmainfo = argc == 2 && !strcmp(argv[1], "DMAINFO");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO]");
         return 20;
     }
-    puts("C790Probe CM5-U4C");
+    puts("C790Probe CM5-U5A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -583,6 +670,7 @@ int main(int argc, char **argv)
         return 20;
     }
 
+    if (dmainfo) return dma_info();
     if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy)
         return register_preflight(rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 

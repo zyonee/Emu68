@@ -429,3 +429,53 @@ References:
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe/dphy.c
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe/csi2.c
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743.c
+
+## CM5-U5A: isolated test buffer and DMA address audit
+
+U4C hardware result=0, clock_on=1, phy_touched=1, muted=1.
+DPHY RESETN/SHUTDOWN/RSTZ=1, LANES=0 (one lane). When muted,
+RX=0x10000, STOP=0x10001 and CSI status=0. Streaming produced
+RX=0x30000, STOP=0, STATUS=0x00800000 (unmatched packets).
+The unmatched counter grew from zero to 185264 with last DT=0x24
+(RGB888) and VC=0. Other discard counters remained zero.
+This demonstrates CSI-2 packet reception, not image integrity or
+actual packet geometry; do not infer the frame rate from that count.
+
+Before programming a DMA address, reserve an isolated 8 MiB region
+using the existing Emu68 unicam-mem reservation, **without** the
+legacy /emu68/unicam node. The kernel's mmu_init reserves this below
+1 GiB and removes it and a preceding 2 MiB guard hole from the guest
+RAM description. boot maps it identity-wise with MMU_ATTR_UNCACHED.
+The diagnostic overlay only requests memory; it enables no device.
+Do not use the legacy unicam overlay simultaneously.
+
+The BCM2712 support code configures PCIe2 RC_BAR2 for inbound
+0x10_00000000 -> physical address zero; existing RP1 DMA drivers
+use BCM2712_RP1_AXI_HOST_DRAM_BASE=0x1000000000. The previously
+observed RP1 DT dma-ranges agrees, but live PCIe2 setup can differ
+from this initialization path. Validate the live address conversion
+and CSI address/length encoding before any DMA experiment.
+
+DMAINFO inspects only the live DT: opt-in marker and resolved buffer
+bounds, disjoint updated guest /memory ranges and guard hole, VC4/CMA
+reservations, RP1 mapping and observed dma-ranges, and xHCI dma-hi.
+It also reports the PCIe2 parent properties for review. A successful
+report is only a candidate address, not proof of actual DMA routing.
+No MMIO, buffer reads or writes nor DMA is performed.
+
+Build from the repository root:
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+    dtc -@ -I dts -O dtb -o build/unicam-tools/c790-dma-test.dtbo scripts/unicam/c790-dma-test.dts
+
+Install only the diagnostic overlay in the boot partition overlays/
+and C790Probe on USB:. Keep legacy unicam disabled and add:
+    dtoverlay=c790-dma-test
+
+Cold boot (mandatory after RXPHY). From RTG Workbench run:
+    USB:C790Probe DMAINFO > USB:CM5-U5A.txt
+
+INIT is unnecessary. Do not run RXPHY as part of this test.
+Remove the diagnostic overlay and cold boot to release its memory.
+The reservation and address are experimental and only for this branch;
+no kernel changes, Paula changes or HVS changes are introduced.

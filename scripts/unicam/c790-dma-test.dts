@@ -1,0 +1,17 @@
+/dts-v1/;
+/plugin/;
+
+/* Development only. Reuse Emu68's existing uncached unicam reservation,
+ * without creating the legacy /emu68/unicam device configuration.
+ * Never load together with unicam.dtbo. No device or DMA is enabled. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                unicam-mem = <0 0x00800000>;
+                c790-dma-test = <1>;
+            };
+        };
+    };
+};
