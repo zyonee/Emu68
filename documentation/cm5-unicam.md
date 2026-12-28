@@ -527,3 +527,38 @@ From a cold boot with c790-dma-test.dtbo still enabled:
 
 If bridge init fails, stop and send the logs. Send CM5-U5B.txt and,
 if generated, CM5-U5B.raw. Do not retry CAPTURE without a cold boot.
+
+## CM5-U5B.1: verify disabled DMA descriptor latch
+
+U5B hardware confirmed exact live PCIe2 BAR2 high/low=0x10/0x15,
+UBUS remap=0/1, link up and MISC_CTRL size field=21. Input 800x601
+progressive, stride=2400. PHY release and bridge mute passed.
+Length, stride and frame size read back correctly but ADDR1=0
+before ADDR0 was written (expected 1). The test refused to arm DMA
+and did not export a file.
+
+The RP1 CSI2 reference driver writes ADDR1 before ADDR0, which
+triggers double buffering. The preliminary readback may expose
+the old latched value rather than the staged register; this is a
+hypothesis, not a confirmed hardware property yet.
+Latch the exact in-reservation address with CH_CTRL=0 and the
+bridge muted. Wait two ticks and verify disabled CTRL, both address
+words, length and stride. If the upper bits remain zero or any
+field disagrees, do not enable DMA. Otherwise stage the identical
+descriptor, enable channel 0 and latch it again, verifying CTRL
+and both address words before releasing the bridge. Log pre-latch,
+disabled-latch and active readback; keep the existing timeout,
+guard checks and mute/FORCE cleanup. Mark an active arm attempt
+before writing CTRL, so even a failed active readback triggers
+the stop latch using the already verified destination.
+
+Host regression reproduces the initial zero and a correct upper
+value only after the ADDR0 latch, as well as a persistent zero
+which must never arm DMA. No PCIe remap or alternate address is
+attempted. The U5A overlay and existing kernel remain unchanged.
+
+From a cold boot on RTG Workbench:
+    USB:C790Probe INIT > USB:CM5-U5B.1-init.txt
+    USB:C790Probe CAPTURE > USB:CM5-U5B.1.txt
+
+The raw output, if validated, is USB:CM5-U5B.1.raw.

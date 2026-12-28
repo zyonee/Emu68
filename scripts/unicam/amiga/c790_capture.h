@@ -20,8 +20,8 @@ struct c790_capture {
     uint32_t base, width,height,stride,addr_lo,addr_hi;
     uint32_t pcie[6];
     uint32_t status,debug,frame_id,discard[4],ctrl_after;
-    uint32_t programmed[6];
-    unsigned touched, armed, ack, stopped, polls;
+    uint32_t programmed[6], idle[5], active_hi, active_ctrl;
+    unsigned touched, idle_latched, armed, ack, stopped, polls;
 };
 
 /* Exact PCIe2 mapping configured by Emu68's BCM2712 support code.
@@ -61,6 +61,7 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
        o->read(b+0x28)!=0x08020000u) return 0;
     c->touched=1;
     o->write(b+0x28,0);
+    if(o->read(b+0x28)!=0) return 0;
     o->write(b+0x38,0);
     o->write(b,C790_CH_MASK);
     o->write(b+0x24,1); /* EOP_IS_EOL */
@@ -74,17 +75,44 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
     c->programmed[2]=o->read(b+0x3c);
     c->programmed[3]=o->read(b+0x40);
     if(c->programmed[0]!=(C790_CAP_LEN>>4) ||
-       c->programmed[1]!=(c->stride>>4) || c->programmed[2]!=c->addr_hi ||
+       c->programmed[1]!=(c->stride>>4) ||
        c->programmed[3]!=((c->height<<16)|c->width)) return 0;
-    /* DMA_EN, PACK_LINE, FS and FE_ACK status, DT=0x24, VC=0.
-     * MIPI interrupt routing stays off. ADDR0 latches buffer last. */
+
+    /* U5B on hardware: ADDR1 read zero before ADDR0 was written.
+     * Linux documents ADDR0 as the double-buffer latch. First
+     * trigger it with the channel disabled and source muted.
+     * Do not infer the upper address from the intended write. */
+    if(o->read(b+0x28)!=0) return 0;
+    o->write(b+0x2c,c->addr_lo);
+    c->idle_latched=1;
+    o->delay(2);
+    c->idle[0]=o->read(b+0x28);
+    c->idle[1]=o->read(b+0x2c);
+    c->idle[2]=o->read(b+0x3c);
+    c->idle[3]=o->read(b+0x34);
+    c->idle[4]=o->read(b+0x30);
+    if(c->idle[0]!=0 || c->idle[1]!=c->addr_lo ||
+       c->idle[2]!=c->addr_hi || c->idle[3]!=(C790_CAP_LEN>>4) ||
+       c->idle[4]!=(c->stride>>4)) return 0;
+
+    /* Program the same verified descriptor again. DMA_EN and
+     * PACK_LINE, FS and FE_ACK status, DT=0x24, VC=0. MIPI IRQ
+     * routing stays off; transmitter remains muted at this point. */
+    o->write(b+0x34,C790_CAP_LEN>>4);
+    o->write(b+0x30,c->stride>>4);
+    o->write(b+0x3c,c->addr_hi);
+    c->armed=1; /* arm attempted: cleanup must latch FORCE even on mismatch */
     o->write(b+0x28,C790_CH_ACTIVE);
     c->programmed[4]=o->read(b+0x28);
-    if(c->programmed[4]!=C790_CH_ACTIVE) return 0;
-    c->armed=1;
+    /* If the CTRL readback is also buffered, the final latch
+     * may be needed. Permit only disabled or exact desired state. */
+    if(c->programmed[4]!=0 && c->programmed[4]!=C790_CH_ACTIVE) return 0;
     o->write(b+0x2c,c->addr_lo);
     c->programmed[5]=o->read(b+0x2c);
-    return c->programmed[5]==c->addr_lo;
+    c->active_hi=o->read(b+0x3c);
+    c->active_ctrl=o->read(b+0x28);
+    return c->programmed[5]==c->addr_lo &&
+           c->active_hi==c->addr_hi && c->active_ctrl==C790_CH_ACTIVE;
 }
 
 static inline int c790_capture_observe(const struct c790_phy_ops *o,void *arg)
