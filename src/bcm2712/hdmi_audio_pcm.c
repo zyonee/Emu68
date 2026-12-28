@@ -1,5 +1,5 @@
 /* Independent fork: CM5-C3. Hardware ownership and nonblocking PCM
- * submission, restricted to HDMI0 1080p50/60 at the CM5-C1 clock.
+ * submission, restricted to validated HDMI0 progressive modes and clocks.
  * No video/PHY/clock reprogramming and no MAI FIFO data reads.
  */
 #include "hdmi_audio_pcm.h"
@@ -25,7 +25,7 @@ static const uint64_t regs[]={MAI+4u,MAI+8u,MAI+16u,CORE+0xa4u,CORE+0xa8u,
         CORE+0xc0u,CORE+0xd0u,CORE+0xd4u,CORE+0xd8u};
 static const uint32_t setup[]={0x10101010u,(9u<<8)|(2u<<16),2250u<<8,
         0x10u,(3u<<26)|3u,(1u<<24)|(1u<<29)|(15u<<10)|3u,
-        (1u<<24)|6144u,148500u,148500u};
+        (1u<<24)|6144u}; /* CTS registers use the validated mode clock. */
 
 static bool wait_mask(const struct cm5_tone_io *io, uint64_t addr,
                       uint32_t mask, uint32_t want, uint64_t timeout)
@@ -83,49 +83,135 @@ static bool guard_reg(const struct cm5_tone_io *io, uint64_t addr,
     return false;
 }
 
-/* From bcm2712_hdmi.c: positive sync, 1920 active pixels, horizontal
- * front porch 88 (60 Hz) or 528 (50 Hz). Both use the same 148.5 MHz
- * TMDS clock, sync width, back porch and vertical timing. */
-#define HORZA_1080P60 0x0058c780u
-#define HORZA_1080P50 0x0210c780u
+/* CM5-E3: exact signatures of the progressive modes in upstream
+ * bcm2712_hdmi.c. Clock is the nominal TMDS rate in kHz at 8 bpc,
+ * no pixel repetition or scrambling. Divider and RM values are derived
+ * from vc6_get_vco_freq / vc6_get_rm_offset, not guessed from resolution.
+ * These are independent read-only signatures, not modeset instructions.
+ * Keep in sync with upstream's mode table and PLL calculation. */
+struct mode_signature {
+    uint16_t width,height,refresh;
+    uint32_t clock_khz,horza,horzb,verta,vertb,divider,rm;
+};
+static const struct mode_signature modes[]={
+    {  640,  480, 50,  25200, 0x00a00280u, 0x00400060u, 0x020a01e0u, 0x00000021u, 0x00000427u, 0x96c00000u },
+    {  640,  480, 60,  25175, 0x00100280u, 0x00300060u, 0x020a01e0u, 0x00000021u, 0x00000427u, 0x96ba38e3u },
+    {  800,  600, 50,  33000, 0x0028c320u, 0x00580080u, 0x04010258u, 0x00000014u, 0x0000041eu, 0x96eaaaaau },
+    {  800,  600, 60,  40000, 0x0028c320u, 0x00580080u, 0x04010258u, 0x00000017u, 0x00000418u, 0x9638e38eu },
+    { 1024,  768, 50,  54000, 0x00180400u, 0x00a00088u, 0x06030300u, 0x0000001bu, 0x00000412u, 0x96800000u },
+    { 1024,  768, 60,  65000, 0x00180400u, 0x00a00088u, 0x06030300u, 0x0000001du, 0x0000040fu, 0x9691c71cu },
+    { 1280,  720, 50,  74250, 0x01b8c500u, 0x00dc0028u, 0x050502d0u, 0x00000014u, 0x0000040du, 0x96580000u },
+    { 1280,  720, 60,  74250, 0x006ec500u, 0x00dc0028u, 0x050502d0u, 0x00000014u, 0x0000040du, 0x96580000u },
+    { 1280,  800, 50,  59250, 0x00304500u, 0x00500020u, 0x06030320u, 0x0000000eu, 0x00000411u, 0x9750e38eu },
+    { 1280,  800, 60,  71000, 0x00304500u, 0x00500020u, 0x06030320u, 0x0000000eu, 0x0000040eu, 0x97025ed0u },
+    { 1280, 1024, 50,  90000, 0x0030c500u, 0x00f80070u, 0x03010400u, 0x00000026u, 0x0000040bu, 0x96eaaaaau },
+    { 1280, 1024, 60, 108000, 0x0030c500u, 0x00f80070u, 0x03010400u, 0x00000026u, 0x00000409u, 0x96800000u },
+    { 1360,  768, 50,  71250, 0x0040c550u, 0x01000070u, 0x06030300u, 0x00000012u, 0x0000040eu, 0x97171c71u },
+    { 1360,  768, 60,  85500, 0x0040c550u, 0x01000070u, 0x06030300u, 0x00000012u, 0x0000040cu, 0x97c00000u },
+    { 1366,  768, 50,  60250, 0x00304556u, 0x00500020u, 0x05030300u, 0x0000000eu, 0x00000410u, 0x965097b4u },
+    { 1366,  768, 60,  72000, 0x00304556u, 0x00500020u, 0x05030300u, 0x0000000eu, 0x0000040eu, 0x97555555u },
+    { 1440,  900, 50,  88750, 0x005085a0u, 0x00e80098u, 0x06030384u, 0x00000019u, 0x0000040bu, 0x96992f68u },
+    { 1440,  900, 60, 106500, 0x005085a0u, 0x00e80098u, 0x06030384u, 0x00000019u, 0x00000409u, 0x96300000u },
+    { 1600,  900, 50,  90000, 0x0018c640u, 0x00600050u, 0x03010384u, 0x00000060u, 0x0000040bu, 0x96eaaaaau },
+    { 1600,  900, 60, 108000, 0x0018c640u, 0x00600050u, 0x03010384u, 0x00000060u, 0x00000409u, 0x96800000u },
+    { 1680, 1050, 50,  99250, 0x00304690u, 0x00500020u, 0x0603041au, 0x00000015u, 0x0000040au, 0x96f97b42u },
+    { 1680, 1050, 60, 119000, 0x00304690u, 0x00500020u, 0x0603041au, 0x00000015u, 0x00000408u, 0x96097b42u },
+    { 1920, 1080, 50, 148500, 0x0210c780u, 0x0094002cu, 0x05040438u, 0x00000024u, 0x00000407u, 0x98100000u },
+    { 1920, 1080, 60, 148500, 0x0058c780u, 0x0094002cu, 0x05040438u, 0x00000024u, 0x00000407u, 0x98100000u },
+    { 1920, 1200, 50, 128500, 0x00304780u, 0x00500020u, 0x060304b0u, 0x0000001au, 0x00000408u, 0x97cbda12u },
+    { 1920, 1200, 60, 154000, 0x00304780u, 0x00500020u, 0x060304b0u, 0x0000001au, 0x00000406u, 0x95638e38u },
+};
 #define COLOR_FIRMWARE 4u
 #define COLOR_MODESET 0x200u
 #define VID_BASE 0x80010000u
-/* Upstream sets these additional video control bits when applying a
- * vc5-hdmi mode: UNDERFLOW_ENABLE, FRAME_COUNTER_RESET and CLRRGB.
- * Permit their readback variations only for the explicit modeset color
- * configuration; latch the actual value for subsequent checks. */
 #define VID_MODESET_BITS ((1u<<30)|(1u<<29)|(1u<<23))
 #define VID_RUNTIME_VARIATION (1u<<19)
+#define VFP_MASK 0x007f0000u
+
+static const uint64_t timing_regs[]={CORE+0xecu,CORE+0xf0u,CORE+0xf4u,
+                                      CORE+0xf8u,PHY+0x2cu,RM+0x18u};
+static bool legacy_mode(const struct mode_signature *m)
+{ return m->width==1920u && m->height==1080u; }
+
+static void expected_timing(const struct mode_signature *m, uint32_t v[6])
+{
+    v[0]=m->horza; v[1]=m->horzb; v[2]=m->verta; v[3]=m->vertb;
+    v[4]=m->divider; v[5]=m->rm;
+}
+
+/* The E2 hardware path observed VERTA0 with VFP zero. Keep that exact
+ * alternate signature for 1080p. For other modes accept cleared VFP
+ * only if the independent PV0 vertical timing confirms the intended VFP. */
+static bool verta_matches(const struct mode_signature *m, uint32_t v,
+                          uint32_t pv_vertb)
+{
+    if(v==m->verta) return true;
+    return v==(m->verta&~VFP_MASK) &&
+        (legacy_mode(m) || pv_vertb==((m->verta&VFP_MASK)|m->height));
+}
 
 static bool mode_registers(const struct cm5_tone_io *io,
                            const struct cm5_pcm_mode *selected,
                            struct cm5_pcm_mode *detected)
 {
-    if (selected) {
-        /* No runtime migration even between two supported modes. */
-        return guard_reg(io,HD+0x44u,selected->vid_ctl,~VID_RUNTIME_VARIATION) &&
-               guard_reg(io,CORE+0xecu,selected->horza,UINT32_MAX) &&
-               guard_reg(io,CORE+0x18cu,selected->color,UINT32_MAX);
+    if(selected) {
+        const struct mode_signature *m=&modes[selected->index];
+        if(!guard_reg(io,HD+0x44u,selected->vid_ctl,~VID_RUNTIME_VARIATION) ||
+           !guard_reg(io,CORE+0x18cu,selected->color,UINT32_MAX)) return false;
+        uint32_t expected[6]; expected_timing(m,expected);
+        expected[2]=selected->verta;
+        for(unsigned j=0;j<6;j++)
+            if(!guard_reg(io,timing_regs[j],expected[j],UINT32_MAX)) return false;
+        if(!legacy_mode(m) &&
+           (!guard_reg(io,CORE+0x114u,0u,15u) ||
+            !guard_reg(io,PV0+0x18u,(m->verta&VFP_MASK)|m->height,UINT32_MAX)))
+            return false;
+        return true;
     }
-
-    uint32_t horza=R(CORE+0xecu);
-    if (horza!=HORZA_1080P60 && horza!=HORZA_1080P50) {
-        guard_failure(CORE+0xecu,horza,HORZA_1080P60,UINT32_MAX);
+    uint32_t actual[6];
+    for(unsigned j=0;j<6;j++) actual[j]=R(timing_regs[j]);
+    /* Do not read extra registers on the already hardware-tested path. */
+    uint32_t pv_vertb=0;
+    if(actual[0]!=0x0058c780u && actual[0]!=0x0210c780u)
+        pv_vertb=R(PV0+0x18u);
+    unsigned best=0,best_score=0,found=0,index=0;
+    for(unsigned i=0;i<sizeof modes/sizeof modes[0];i++) {
+        const struct mode_signature *m=&modes[i];
+        uint32_t expected[6]; expected_timing(m,expected);
+        unsigned score=0;
+        for(unsigned j=0;j<6;j++)
+            score+=(j==2?verta_matches(m,actual[j],pv_vertb):actual[j]==expected[j]);
+        if(score>best_score) { best=i; best_score=score; }
+        if(score==6u) { found++; index=i; }
+    }
+    if(found!=1u) {
+        uint32_t expected[6]; expected_timing(&modes[best],expected);
+        for(unsigned j=0;j<6;j++) {
+            if(j==2?verta_matches(&modes[best],actual[j],pv_vertb):actual[j]==expected[j]) continue;
+            guard_failure(timing_regs[j],actual[j],expected[j],UINT32_MAX);
+            break;
+        }
         return false;
     }
+    const struct mode_signature *m=&modes[index];
     uint32_t color=R(CORE+0x18cu);
-    if (color!=COLOR_FIRMWARE && color!=COLOR_MODESET) {
-        guard_failure(CORE+0x18cu,color,COLOR_FIRMWARE,UINT32_MAX);
+    /* Additional modes require the upstream explicit RGB modeset state.
+     * Firmware-negotiated modes beyond 1080p remain unqualified. */
+    if(color!=COLOR_MODESET && !(legacy_mode(m) && color==COLOR_FIRMWARE)) {
+        guard_failure(CORE+0x18cu,color,COLOR_MODESET,UINT32_MAX);
         return false;
     }
     uint32_t vid_mask=color==COLOR_MODESET ? ~VID_MODESET_BITS : UINT32_MAX;
     uint32_t vid=R(HD+0x44u);
-    if ((vid&vid_mask)!=VID_BASE) {
+    if((vid&vid_mask)!=VID_BASE) {
         guard_failure(HD+0x44u,vid,VID_BASE,vid_mask);
         return false;
     }
-    *detected=(struct cm5_pcm_mode){horza,color,vid};
+    if(!legacy_mode(m) &&
+       (!guard_reg(io,CORE+0x114u,0u,15u) ||
+        !guard_reg(io,PV0+0x18u,(m->verta&VFP_MASK)|m->height,UINT32_MAX)))
+        return false;
+    *detected=(struct cm5_pcm_mode){index,color,vid,actual[2]};
     return true;
 }
 
@@ -149,17 +235,10 @@ static const char *mode_failure(const struct cm5_tone_io *io,
         guard_failure(DVP+8u,gate,0u,8u);
         return "SKIP_MAI_GATE";
     }
-    /* Preserve C1's common timing and clock checks. Only the exact
-     * porch and source-backed 8-bpc modeset state have been extended.
-     * D2.2 allows the observed bit 19 variation only while running. */
+    /* Common 54 MHz reference clock and unscrambled HDMI transport. */
     if (!mode_registers(io,selected,detected) ||
-        !guard_reg(io,CORE+0xf0u,0x0094002cu,UINT32_MAX) ||
-        !guard_reg(io,CORE+0xf4u,0x05000438u,UINT32_MAX) ||
-        !guard_reg(io,CORE+0xf8u,0x00000024u,UINT32_MAX) ||
         !guard_reg(io,CORE+0x1e4u,0u,1u) ||
-        !guard_reg(io,PHY+0x1cu,0x2036u,UINT32_MAX) ||
-        !guard_reg(io,PHY+0x2cu,0x407u,UINT32_MAX) ||
-        !guard_reg(io,RM+0x18u,0x98100000u,UINT32_MAX)) {
+        !guard_reg(io,PHY+0x1cu,0x2036u,UINT32_MAX)) {
         return "SKIP_MODE_UNSUPPORTED";
     }
     return 0;
@@ -195,7 +274,13 @@ bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
     pcm->io=io;
     const char *reason=mode_failure(io,0,&pcm->mode);
     if (reason) { REPORT(reason,1u); return false; }
-    REPORT("MODE_REFRESH_HZ",pcm->mode.horza==HORZA_1080P50?50u:60u);
+    const struct mode_signature *mode=&modes[pcm->mode.index];
+    /* ACR: Fs=TMDS*N/(128*CTS). With N=6144 and Fs=48000,
+     * CTS is exactly the validated nominal TMDS rate in kHz. */
+    REPORT("MODE_REFRESH_HZ",mode->refresh);
+    REPORT("MODE_WIDTH",mode->width);
+    REPORT("MODE_HEIGHT",mode->height);
+    REPORT("MODE_TMDS_KHZ",mode->clock_khz);
     uint32_t cfg=R(CFG), ctl=R(MAI);
     if (cfg==UINT32_MAX || !(cfg&(1u<<16)) || ctl==UINT32_MAX ||
         (ctl&(ENABLE|BUSY|FULL)) || !(ctl&EMPTY)) {
@@ -216,7 +301,8 @@ bool cm5_pcm_open(struct cm5_pcm *pcm, const struct cm5_tone_io *io)
         /* Packet RAM may legitimately contain all ones; keep its raw value. */
     }
     W(MAI,RESET_FLUSH_ERRORS);
-    for (unsigned i=0;i<9;i++) W(regs[i],setup[i]);
+    for (unsigned i=0;i<sizeof setup/sizeof setup[0];i++) W(regs[i],setup[i]);
+    W(CORE+0xd4u,mode->clock_khz); W(CORE+0xd8u,mode->clock_khz);
     W(RAM,0x000a0184u); W(RAM+4u,0x00000170u);
     for (unsigned i=2;i<9;i++) W(RAM+4u*i,0);
     pcm->active=true;

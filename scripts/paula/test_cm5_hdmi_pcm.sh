@@ -1,5 +1,5 @@
 #!/bin/sh
-# AI-generated CM5-C2/C3/C4/E2 host regression; run from source root.
+# AI-generated CM5-C2/C3/C4/E2/E3 host regression; run from source root.
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM

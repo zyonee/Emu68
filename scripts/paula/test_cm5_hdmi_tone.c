@@ -19,6 +19,7 @@ void paula_probe_set(unsigned index, uint32_t value) { probe[index]=value; }
 struct reg { uint64_t addr; uint32_t value; int writable; };
 static const struct reg initial[]={
     {0x107c410000,0x07174001,0},{CORE+0xe8,0xcb00b,0},
+    {0x107c410018,0x00040438,0},{CORE+0x114,0,0},
     {0x107c700008,0,0},{0x107c720044,0x80010000,0},
     {CORE+0xec,0x0058c780,0},{CORE+0xf0,0x0094002c,0},
     {CORE+0xf4,0x05000438,0},{CORE+0xf8,0x24,0},
@@ -34,7 +35,7 @@ struct mock {struct reg r[sizeof initial/sizeof initial[0]]; uint64_t t;
     unsigned writes, samples, result, frames, mode;
     unsigned nonzero[3][2], words, waits, partial, ctl_reads;
     unsigned continuous, raw, block, bad_read, stuck_slot;
-    unsigned runtime, drift, drift_seen, restored_skipped, elapsed_ms, refresh_hz;
+    unsigned runtime, drift, drift_seen, restored_skipped, elapsed_ms, refresh_hz, width, height, clock_khz;
     unsigned runtime_nonzero[18][2];
     uint32_t first[8];};
 static struct reg *find(struct mock *m,uint64_t a) {
@@ -117,6 +118,9 @@ static void report(void *ctx,const char *s,uint32_t v) {
     if(!strcmp(s,"RESTORE_SKIPPED"))m->restored_skipped=v;
     if(!strcmp(s,"ELAPSED_MS"))m->elapsed_ms=v;
     if(!strcmp(s,"MODE_REFRESH_HZ"))m->refresh_hz=v;
+    if(!strcmp(s,"MODE_WIDTH"))m->width=v;
+    if(!strcmp(s,"MODE_HEIGHT"))m->height=v;
+    if(!strcmp(s,"MODE_TMDS_KHZ"))m->clock_khz=v;
 }
 static void assert_restored(struct mock *m) {
     for(unsigned i=0;i<sizeof initial/sizeof initial[0];i++)
@@ -246,6 +250,112 @@ static void test_modes(void) {
         }
     puts("CM5-E2: 1080p50/60, firmware/modeset, fixed CTS/N, runtime drift and fail-closed preflight passed");
 }
+/* Independent upstream timing fixtures; calculate the PLL signature
+ * and timing words rather than reusing the backend lookup table. */
+static void test_general_modes(void) {
+    static const unsigned timings[][12]={
+        {640, 480, 50, 25200000, 160, 96, 64, 10, 2, 33, 0, 0},
+        {640, 480, 60, 25175000, 16, 96, 48, 10, 2, 33, 0, 0},
+        {800, 600, 50, 33000000, 40, 128, 88, 1, 4, 20, 1, 1},
+        {800, 600, 60, 40000000, 40, 128, 88, 1, 4, 23, 1, 1},
+        {1024, 768, 50, 54000000, 24, 136, 160, 3, 6, 27, 0, 0},
+        {1024, 768, 60, 65000000, 24, 136, 160, 3, 6, 29, 0, 0},
+        {1280, 720, 50, 74250000, 440, 40, 220, 5, 5, 20, 1, 1},
+        {1280, 720, 60, 74250000, 110, 40, 220, 5, 5, 20, 1, 1},
+        {1280, 800, 50, 59250000, 48, 32, 80, 3, 6, 14, 1, 0},
+        {1280, 800, 60, 71000000, 48, 32, 80, 3, 6, 14, 1, 0},
+        {1280, 1024, 50, 90000000, 48, 112, 248, 1, 3, 38, 1, 1},
+        {1280, 1024, 60, 108000000, 48, 112, 248, 1, 3, 38, 1, 1},
+        {1360, 768, 50, 71250000, 64, 112, 256, 3, 6, 18, 1, 1},
+        {1360, 768, 60, 85500000, 64, 112, 256, 3, 6, 18, 1, 1},
+        {1366, 768, 50, 60250000, 48, 32, 80, 3, 5, 14, 1, 0},
+        {1366, 768, 60, 72000000, 48, 32, 80, 3, 5, 14, 1, 0},
+        {1440, 900, 50, 88750000, 80, 152, 232, 3, 6, 25, 0, 1},
+        {1440, 900, 60, 106500000, 80, 152, 232, 3, 6, 25, 0, 1},
+        {1600, 900, 50, 90000000, 24, 80, 96, 1, 3, 96, 1, 1},
+        {1600, 900, 60, 108000000, 24, 80, 96, 1, 3, 96, 1, 1},
+        {1680, 1050, 50, 99250000, 48, 32, 80, 3, 6, 21, 1, 0},
+        {1680, 1050, 60, 119000000, 48, 32, 80, 3, 6, 21, 1, 0},
+        {1920, 1080, 50, 148500000, 528, 44, 148, 4, 5, 36, 1, 1},
+        {1920, 1080, 60, 148500000, 88, 44, 148, 4, 5, 36, 1, 1},
+        {1920, 1200, 50, 128500000, 48, 32, 80, 3, 6, 26, 1, 0},
+        {1920, 1200, 60, 154000000, 48, 32, 80, 3, 6, 26, 1, 0},
+    };
+    for(unsigned i=0;i<sizeof timings/sizeof timings[0];i++) {
+        const unsigned *t=timings[i];
+        unsigned w=t[0],h=t[1],refresh=t[2],pclk=t[3];
+        const uint64_t lane=(uint64_t)pclk*10u;
+        unsigned lo=(8000000000ULL+lane-1)/lane;
+        unsigned hi=(12000000000ULL-1)/lane;
+        unsigned div=(lo+hi)/2;
+        uint32_t rm=0x80000000u|(uint32_t)((lane*div*(1ULL<<21))/54000000u);
+        uint32_t horza=t[4]*65536u+t[11]*32768u+t[10]*16384u+w;
+        uint32_t verta=t[8]*16777216u+t[7]*65536u+h;
+        for(unsigned vfp=0;vfp<2;vfp++) {
+            struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+            struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+            struct cm5_pcm pcm={0};
+            find(&m,CORE+0xec)->value=horza;
+            find(&m,CORE+0xf0)->value=t[6]*65536u+t[5];
+            find(&m,CORE+0xf4)->value=vfp?verta:verta&~0x007f0000u;
+            find(&m,CORE+0xf8)->value=t[9];
+            find(&m,0x107c701d2c)->value=1024u+div;
+            find(&m,0x107c702018)->value=rm;
+            find(&m,0x107c410018)->value=t[7]*65536u+h;
+            find(&m,CORE+0x18c)->value=0x200u;
+            find(&m,0x107c720044)->value=0xe0810000u;
+            /* Incompatible single-field values must never write anything. */
+            const uint64_t addr[]={CORE+0xec,CORE+0xf0,CORE+0xf4,CORE+0xf8,
+                                   0x107c701d2c,0x107c702018};
+            for(unsigned j=0;j<6;j++) {
+                struct reg *r=find(&m,addr[j]); uint32_t old=r->value;
+                r->value=UINT32_MAX;
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+                r->value=old;
+            }
+            if(h!=1080) {
+                find(&m,CORE+0x114)->value=1;
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+                find(&m,CORE+0x114)->value=0;
+                find(&m,0x107c410018)->value=0;
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+                find(&m,0x107c410018)->value=t[7]*65536u+h;
+                find(&m,CORE+0x18c)->value=4;
+                find(&m,0x107c720044)->value=0x80010000u;
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+                find(&m,CORE+0x18c)->value=0x200u;
+                find(&m,0x107c720044)->value=0xe0810000u;
+            }
+            assert(cm5_pcm_open(&pcm,&io));
+            assert(m.width==w && m.height==h && m.refresh_hz==refresh && m.clock_khz==pclk/1000u);
+            assert(find(&m,CORE+0xd0)->value==((1u<<24)|6144u));
+            assert(find(&m,CORE+0xd4)->value==pclk/1000u);
+            assert(find(&m,CORE+0xd8)->value==pclk/1000u);
+            assert(cm5_pcm_start(&pcm) && cm5_pcm_session_matches(&pcm));
+            unsigned writes=m.writes;
+            for(unsigned j=0;j<6;j++) {
+                struct reg *r=find(&m,addr[j]); uint32_t old=r->value;
+                r->value^=1u;
+                assert(!cm5_pcm_session_matches(&pcm));
+                r->value=old;
+            }
+            /* A 50/60 pair can share all timing words and differ only
+             * in PLL setup (1280x800 is one example). Runtime must not
+             * silently switch even to a second supported clock. */
+            if(w==1280 && h==800) {
+                find(&m,0x107c701d2c)->value=refresh==50?0x40eu:0x411u;
+                find(&m,0x107c702018)->value=refresh==50?0x97025ed0u:0x9750e38eu;
+                assert(!cm5_pcm_session_matches(&pcm));
+                find(&m,0x107c701d2c)->value=1024u+div;
+                find(&m,0x107c702018)->value=rm;
+            }
+            assert(cm5_pcm_session_matches(&pcm) && m.writes==writes);
+            assert(cm5_pcm_submit(&pcm,1,-1)==CM5_PCM_OK);
+            assert(cm5_pcm_close(&pcm)); assert_restored(&m);
+        }
+    }
+    puts("CM5-E3: 26 source modes, both VFP readbacks, PLL and ACR, fail-closed and drift checks passed");
+}
 #ifdef CM5_PAULA_HDMI
 static void test_guard_trace(void) {
     struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
@@ -374,6 +484,7 @@ int main(void) {
     }
     puts("CM5-C3 tests passed: 21-second PCM, channel isolation, FIFO waits, reject and timeout cleanup");
     test_modes();
+    test_general_modes();
 #ifdef CM5_PAULA_HDMI
     test_guard_trace();
 #endif

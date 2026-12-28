@@ -21,7 +21,7 @@ struct cm5_tone_io {
 enum cm5_pcm_result { CM5_PCM_WAIT, CM5_PCM_OK, CM5_PCM_FAULT };
 /* Mode registers owned by upstream video; snapshot only after validation. */
 struct cm5_pcm_mode {
-    uint32_t horza, color, vid_ctl;
+    uint32_t index, color, vid_ctl, verta;
 };
 struct cm5_pcm {
     const struct cm5_tone_io *io;
