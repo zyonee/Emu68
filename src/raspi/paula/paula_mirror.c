@@ -918,7 +918,7 @@ extern uint8_t paula_mirror_host_read(uint32_t address);
 #define PHYSICAL_READ(a) ps_read_8_int(a)
 #endif
 
-void paula_mirror_service(void)
+static void paula_mirror_service_one(void)
 {
     if (!paula_mirror_service_pending()) return;
 
@@ -951,9 +951,9 @@ void paula_mirror_service(void)
     paula_probe_flag(PP_FLAG_CACHE_WORKER,1);
     const uint32_t address = page * PAULA_MIRROR_PAGE_SIZE;
 
-    /* Only CPU0 invokes this function, at an ordinary JIT dispatch point.
-     * The unbuffered Classic bus is already CPU0-owned. No other core
-     * performs sample reads, and no extra GPIO ownership is introduced. */
+    /* Only CPU0 invokes this function, at an ordinary guest dispatch point.
+     * On CM5 with PPC enabled the outer service holds the existing guest
+     * bus ticket until all cache and history metadata is published. */
 #if defined(CM5_PAULA_CACHE_TEST) || defined(CM5_PAULA_HDMI)
     uint8_t page_data[PAULA_MIRROR_PAGE_SIZE];
 #ifdef PAULA_MIRROR_HOST_TEST
@@ -1024,4 +1024,40 @@ void paula_mirror_service(void)
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return;
     }
+}
+
+/* Keep the lock at the transaction boundary, not inside the page reader:
+ * a guest write to a loading page is deliberately not copied into the cache.
+ * Releasing before ready publication could therefore lose a PPC write.
+ * CPU1 never acquires the bus ticket. The CM5 PPC startup/read restrictions
+ * remain in force; this prepares the cache for a later coexistence stage. */
+#if defined(CM5_PAULA_HDMI) && !defined(PAULA_MIRROR_HOST_TEST)
+#include "globals.h"
+#include "ps_bus_lock.h"
+#define SERVICE_PPC_ENABLED() (globals.ppc_enable)
+#define SERVICE_BUS_LOCK() ps_bus_lock()
+#define SERVICE_BUS_UNLOCK() ps_bus_unlock()
+#elif defined(CM5_PAULA_HDMI) && defined(PAULA_PPC_LOCK_HOST_TEST)
+extern int paula_host_ppc_enabled(void);
+extern void paula_host_bus_lock(void);
+extern void paula_host_bus_unlock(void);
+#define SERVICE_PPC_ENABLED() paula_host_ppc_enabled()
+#define SERVICE_BUS_LOCK() paula_host_bus_lock()
+#define SERVICE_BUS_UNLOCK() paula_host_bus_unlock()
+#endif
+
+void paula_mirror_service(void)
+{
+#ifdef SERVICE_PPC_ENABLED
+    if (SERVICE_PPC_ENABLED()) {
+        if (!paula_mirror_service_pending()) return;
+        SERVICE_BUS_LOCK();
+        /* Recheck pending after acquiring; one page maximum. Every return
+         * from the inner transaction comes through the same unlock. */
+        paula_mirror_service_one();
+        SERVICE_BUS_UNLOCK();
+        return;
+    }
+#endif
+    paula_mirror_service_one();
 }

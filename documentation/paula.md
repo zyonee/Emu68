@@ -1188,3 +1188,29 @@ the physical mode. C790/Unicam support is independent of this work.
 No claim of complete hardware Paula accuracy is made: the existing
 CPU-originated register capture, Copper/Blitter observation, replay
 timing, analog response and modulation limitations still apply.
+
+## CM5-P2: serialize sample-cache publication for PPC (preparation)
+
+For future simultaneous execution in the independent fork, CPU0's
+CM5 live sample-cache service uses the existing Emu68 guest bus ticket
+when PPC is enabled. The lock spans selection/claim, the checked page
+read, live/history baseline copy, request retirement and publication
+of ready state. A PPC write that would otherwise be ignored while
+the page is still loading must wait until publication. Posted-write
+draining and error checks remain in the existing page reader. CPU1
+does not acquire the bus lock, and no lock is acquired when PPC is
+disabled or the service is idle. The service processes at most one
+page per ticket; this is not a measured bound on elapsed bus hold time.
+
+All existing CM5 PPC exclusions remain active, including the page
+reader's PPC rejection. P2 does not enable simultaneous operation
+or change reset handling, the guest ABI, overlays, core assignments,
+the renderer, the Split-Bus protocol or the BCM2711 cache path.
+Before lifting the exclusions, resolve reset quiescence and verify
+all guest write producers are serialized with the same ticket.
+Host regression uses the real mirror/queue and a deterministic
+mock of guest-bus ownership. It checks delayed competing writes,
+history, cross-page write-through, timeout, retry, queue priority,
+stop while waiting and queue wrap. It does not validate target
+memory barriers, bus latency or simultaneous hardware execution.
+Run `sh scripts/paula/test_cm5_ppc_lock.sh` (also in the release suite).
