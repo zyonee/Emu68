@@ -78,9 +78,9 @@ Main overlay controlling behavior of Emu68 with following parameters:
 | ``interpreter``       | Enable interpreter which activates when instruction cache is disabled. Alias: ``INT``         |
 | ``vbr_move``          | Requests 68040.library to move VBR to FAST memory                                             |
 | ``z3_disable``        | Disables all virtual Zorro boards of Emu68, including the one with boot-time drivers          |
-| ``m68k_jit_size=num`` | Size of the M68k JIT cache in megabytes, default is 64                                        |
+| ``m68k_jit_size=num`` | Size of the M68k JIT cache in MB, at least 4, rounded up to an even number, default is 64     |
 | ``ppc_enable``        | Activates PPC JIT translator running in parallel on another AArch64 CPU core                  |
-| ``ppc_jit_size=num``  | Size of the PPC JIT cache in megabytes, default is 64. Used only if PPC is enabled            |
+| ``ppc_jit_size=num``  | Size of the PPC JIT cache in MB, limits and default as above. Used only if PPC is enabled     |
 | ``ICNT=num``          | Maximal number of m68k instructions per JIT block, 1 to 256, default is 256                   |
 | ``CCRD=num``          | Maximal scan depth for CCR optimizer in instructions, 0 (off) to 31, default is 20            |
 | ``IRNG=num``          | Maximal distance for branch inlining in bytes, 0 (off) to 65535, default is 8191              |
@@ -125,12 +125,12 @@ CPU1 belongs to asynchronous serial logging if enabled; CPU3 belongs to PPC
 emulation if enabled. CPU0 and CPU2 are not supported. An invalid core or a
 conflict disables Paula instead of moving it to another core. Invalid latency
 and HDMI port values fall back to 50 ms and auto, respectively.
-On BCM2712, auto means HDMI0 only. PPC-enabled boots disable Paula by
-default. The independent fork's opt-in CM5-P3 build
-(`CM5_PAULA_PPC_EXPERIMENTAL=ON`) permits CPU1 Paula alongside CPU3 PPC;
-CM5-P5 attempts guarded warm-reset rearm after fresh PPC and audio pause
-acknowledgements and link restoration. Failure disables Paula until a full
-Emu68 reboot. This is not a qualified release configuration.
+On BCM2712, auto means HDMI0 only. Normal live builds with diagnostics OFF
+permit CPU1 Paula alongside CPU3 PPC (CM5-P7); use the normal `ppc` overlay.
+Guest reset rearm requires fresh audio/PPC pause confirmation and link
+restoration. Failure disables Paula until a full Emu68 reboot.
+Diagnostic live builds still exclude PPC; the old CMake coexistence opt-in
+is retired. See [CM5-P7](paula.md#cm5-p7-consolidate-the-ppc-coexistence-build-policy).
 Use the `vc5-hdmi` overlay for supported physical output modes (not RTG
 canvas size); DVI, scrambling and runtime physical mode changes are not
 supported by Paula. See [CM5 release candidate](paula.md#cm5-e4-dual-platform-release-candidate).
@@ -308,6 +308,15 @@ This overlay swaps the internal floppy drive DF0 with another one. Use only one 
 This is a parameter-less overlay. When loaded, Emu68 will shadow IDE interface registers
 effectively disallowing AmigaOS to detect any harddrive on the IDE bus. Useful if your
 amiga tends to hang for a long time attempting to detect a non existing harddisk.
+
+### softreset.dtbo
+
+This is a parameter-less overlay. It selects what happens when the Amiga gets reset externally, e.g. with
+Ctrl-Amiga-Amiga. Without the overlay the whole RaspberryPi is restarted. When loaded, only the M68k and PPC, the
+peripherals of the RaspberryPi, the PiStorm firmware (PiStorm32-lite and PiStorm16) and the Amiga are reset, which is
+much faster. If the M68k or PPC does not react to the reset, the whole RaspberryPi is restarted nevertheless.
+
+The overlay has no effect on Pi5, which never restarts entirely on external reset.
 
 ### ntsc.dtbo
 

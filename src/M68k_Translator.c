@@ -278,8 +278,6 @@ uint32_t prologue_size = 0;
 uint32_t epilogue_size = 0;
 uint32_t conditionals_count = 0;
 
-void M68K_PrintContext(void *);
-
 // Bad hack: two registers holding addresses of Load96bit and Save96bit
 uint8_t reg_Load96;
 uint8_t reg_Save96;
@@ -820,6 +818,9 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
                 default:
                     kprintf("[JIT] I don't know how to deal with fixup type 0x%08x\n", eb2->eb_Fixup1Type);
+                    /* The jump has no valid target, stop here instead of running it */
+                    *eb2->eb_Fixup1Location = udf(0x0bad);
+                    break;
             }
 
             switch (eb2->eb_Fixup2Type)
@@ -840,6 +841,9 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
                 default:
                     kprintf("[JIT] I don't know how to deal with fixup type 0x%08x\n", eb2->eb_Fixup2Type);
+                    /* The jump has no valid target, stop here instead of running it */
+                    *eb2->eb_Fixup2Location = udf(0x0bad);
+                    break;
             }
         }
         else
@@ -873,6 +877,9 @@ static inline uintptr_t M68K_Translate(struct TranslatorContext *ctx)
 
                 default:
                     kprintf("[JIT] I don't know how to deal with fixup type 0x%08x\n", eb->eb_FixupType);
+                    /* The jump has no valid target, stop here instead of running it */
+                    *eb->eb_FixupLocation = udf(0x0bad);
+                    break;
             }
         }
 
@@ -1266,6 +1273,22 @@ void M68K_InitializeCache()
         NEWLIST(&ICache[i]);
 }
 
+/*
+    Throw all translation units away at once. Must not be called from translated code. The caller has to
+    start a new epoch and to invalidate the LRU cache of the execution loop.
+*/
+void M68K_ResetCache()
+{
+    tlsf_reset(jit_tlsf);
+    NEWLIST(&LRU);
+
+    for (int i=0; i < EMU68_HASHSIZE; i++)
+        NEWLIST(&ICache[i]);
+
+    __m68k_state->JIT_UNIT_COUNT = 0;
+    __m68k_state->JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
+}
+
 void M68K_DumpStats()
 {
     struct M68KTranslationUnit *unit = NULL;
@@ -1314,8 +1337,6 @@ void M68K_DumpStats()
 
 void EMIT_InjectPrintContext(struct TranslatorContext *ctx)
 {
-    extern void M68K_PrintContext(void*);
-
     union {
         uint64_t u64;
         uint16_t u16[4];

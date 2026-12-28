@@ -111,12 +111,14 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert not defs and not sources
     live = {'TARGET': 'bcm2712', 'PAULA_HDMI': 'ON'}
     defs, sources, _ = configure('cm5_live', live)
-    assert defs == STANDARD | {'PAULA_CAPTURE=1', 'PAULA_HDMI=1', 'CM5_PAULA_HDMI=1', 'PAULA_HDMI_PORT=0'}
+    assert defs == STANDARD | {'PAULA_CAPTURE=1', 'PAULA_HDMI=1', 'CM5_PAULA_HDMI=1', 'PAULA_HDMI_PORT=0',
+                              'CM5_PAULA_PPC_EXPERIMENTAL=1'}
     assert sources == {'src/bcm2712/hdmi_audio_live.c', 'src/bcm2712/hdmi_audio_pcm.c',
         'src/bcm2712/hdmi_audio_runtime.c', 'src/raspi/paula/paula.cpp',
         'src/raspi/paula/paula_live.cpp', 'src/raspi/paula/paula_boot.c',
         'src/raspi/paula/paula_mirror.c', 'src/raspi/paula/paula_probe.c'}
     cm5_live_defs, cm5_live_sources = defs, sources
+    cm5_diag_defs = cm5_live_defs - {'CM5_PAULA_PPC_EXPERIMENTAL=1'}
     configure('cm5_live_classic', dict(live, VARIANT='pistorm-classic'), False)
     configure('cm5_live_port1', dict(live, PAULA_HDMI_PORT='1'), False)
     configure('cm5_live_audit', dict(live, PAULA_DIAGNOSTICS='ON', PAULA_SAMPLE_AUDIT='ON'), False)
@@ -128,7 +130,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
         configure('cm5_live_conflict_' + flag, dict(live, **{flag: 'ON'}), False)
     defs, sources, _ = configure('cm5_live_profile_pcm', dict(live, PAULA_DIAGNOSTICS='ON',
         PAULA_PCM_CAPTURE='ON', PAULA_PROFILE='ON'))
-    assert defs == cm5_live_defs | {'PAULA_DIAGNOSTICS=1', 'PAULA_PCM_CAPTURE=1', 'PAULA_PROFILE=1'}
+    assert defs == cm5_diag_defs | {'PAULA_DIAGNOSTICS=1', 'PAULA_PCM_CAPTURE=1', 'PAULA_PROFILE=1'}
     assert sources == cm5_live_sources
     # Reuse the developer build cache, just as when switching to the RC.
     defs, sources, _ = configure('cm5_live_profile_pcm', dict(live,
@@ -138,34 +140,45 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert not defs and not sources
     defs, sources, _ = configure('cm5_live_profile_pcm', {'PAULA_HDMI': 'ON'})
     assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
-    p3 = dict(live, CM5_PAULA_PPC_EXPERIMENTAL='ON')
-    defs, sources, _ = configure('cm5_ppc', p3)
-    assert defs == cm5_live_defs | {'CM5_PAULA_PPC_EXPERIMENTAL=1'}
-    assert sources == cm5_live_sources
-    defs, sources, _ = configure('cm5_ppc_profile', dict(p3, PAULA_PROFILE='ON'))
-    assert defs == cm5_live_defs | {'CM5_PAULA_PPC_EXPERIMENTAL=1', 'PAULA_PROFILE=1'}
-    assert sources == cm5_live_sources
-    for name, updates in (
-        ('cm4', {'TARGET': 'raspi64'}),
-        ('classic', {'VARIANT': 'pistorm-classic'}),
-        ('nohdmi', {'PAULA_HDMI': 'OFF'}),
-        ('diagnostics', {'PAULA_DIAGNOSTICS': 'ON'}),
-        ('pcm', {'PAULA_DIAGNOSTICS': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}),
-        ('sample_audit', {'PAULA_DIAGNOSTICS': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}),
-    ):
-        configure('cm5_ppc_' + name, dict(p3, **updates), False)
-    for flag in developer_flags:
-        configure('cm5_ppc_conflict_' + flag, dict(p3, **{flag: 'ON'}), False)
-    # A stale opt-in must not accidentally carry into a disabled build.
-    configure('cm5_ppc', {'PAULA_HDMI': 'OFF'}, False)
-    defs, sources, _ = configure('cm5_ppc', dict(live, CM5_PAULA_PPC_EXPERIMENTAL='OFF'))
-    assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
+    # P7 automatically selects the existing hardware-tested path only for
+    # non-diagnostic BCM2712 live builds, even in a stale developer cache.
+    defs, sources, _ = configure('cm5_profile', dict(live, PAULA_PROFILE='ON'))
+    assert (defs, sources) == (cm5_live_defs | {'PAULA_PROFILE=1'}, cm5_live_sources)
+    defs, sources, _ = configure('cm5_diag', dict(live, PAULA_DIAGNOSTICS='ON'))
+    assert (defs, sources) == (cm5_diag_defs | {'PAULA_DIAGNOSTICS=1'}, cm5_live_sources)
+    for value in ('ON', 'OFF'):
+        old = {'CM5_PAULA_PPC_EXPERIMENTAL': value}
+        defs, sources, log = configure('cm5_legacy', dict(live, **old))
+        assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
+        assert 'Retired Paula CMake settings ignored' in log
+        assert 'CM5_PAULA_PPC_EXPERIMENTAL' in log
+        defs, sources, _ = configure('cm5_legacy', {'PAULA_DIAGNOSTICS': 'ON'})
+        assert (defs, sources) == (cm5_diag_defs | {'PAULA_DIAGNOSTICS=1'}, cm5_live_sources)
+        defs, sources, _ = configure('cm5_legacy', {'PAULA_DIAGNOSTICS': 'OFF', 'PAULA_HDMI': 'OFF'})
+        assert not defs and not sources
+        defs, sources, _ = configure('cm5_legacy', {'PAULA_HDMI': 'ON'})
+        assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
+        # Changing targets with a legacy option cannot inject CM5 code.
+        defs, sources, _ = configure('cm4_legacy', dict(old, TARGET='raspi64', PAULA_HDMI='ON'))
+        assert 'CM5_PAULA_PPC_EXPERIMENTAL=1' not in defs
+        assert not any(src.startswith('src/bcm2712/') for src in sources)
+        for flag in developer_flags:
+            defs, sources, _ = configure('cm5_legacy_' + flag, dict(old, TARGET='bcm2712', **{flag:'ON'}))
+            assert 'CM5_PAULA_PPC_EXPERIMENTAL=1' not in defs
+            configure('cm5_legacy_conflict_' + flag, dict(live, **old, **{flag:'ON'}), False)
+        configure('cm5_legacy_audit', dict(live, **old, PAULA_DIAGNOSTICS='ON',
+                  PAULA_SAMPLE_AUDIT='ON'), False)
+        configure('cm5_legacy_classic', dict(live, **old, VARIANT='pistorm-classic'), False)
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal
     assert {'src/raspi/paula/paula.cpp', 'src/raspi/paula/paula_live.cpp',
             'src/raspi/paula/paula_boot.c', 'src/raspi/paula/paula_mirror.c',
             'src/raspi/paula/paula_probe.c', 'src/raspi/hdmi_cm4_test.c'} == sources
+    for value in ('ON', 'OFF'):
+        defs, legacy_sources, _ = configure('cm4_legacy', {'TARGET': 'raspi64',
+            'PAULA_HDMI': 'ON', 'CM5_PAULA_PPC_EXPERIMENTAL': value})
+        assert (defs, legacy_sources) == (normal, sources)
     stale, stale_sources, log = configure('stale', {'PAULA_HDMI': 'ON',
         'PAULA_SAMPLE_HISTORY': 'OFF', 'PAULA_EARLY_PREFETCH': 'OFF',
         'PAULA_DMA_BLOCK_QUEUE': 'OFF', 'PAULA_DMA_SYNC': 'ON',

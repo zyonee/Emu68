@@ -128,6 +128,8 @@ void bzero(void *ptr, size_t sz);
 void platform_init();
 void platform_post_init();
 void platform_report_stealth();
+void platform_reset_peripherals();
+void reset_hardware();
 void setup_serial();
 bool is_serial_up();
 

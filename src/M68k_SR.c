@@ -328,8 +328,8 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
             }
         }
     }
-    /* FDIV */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0020 || (opcode2 & 0xa07b) == 0x0060))
+    /* FDIV, FSGLDIV, FSDIV, FDDIV */
+    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa03b) == 0x0020)
     {
         length = 2;
         if (opcode2 & 0x4000)
@@ -494,7 +494,7 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
         }
     }
     /* FMOVE to MEM */
-    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xe07f) == 0x6000)
+    else if (M68K_IsFMoveToMem(opcode, opcode2))
     {
         length = 2;
         need_ea = 1;
@@ -544,8 +544,8 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
         length = 2;
         need_ea = 1;
     }
-    /* FMUL */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0023 || (opcode2 & 0xa07b) == 0x0063))
+    /* FMUL, FSGLMUL, FSMUL, FDMUL */
+    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa03b) == 0x0023)
     {
         length = 2;
         if (opcode2 & 0x4000)
@@ -641,6 +641,20 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
                     opsize = 4;
                     break;
             }
+        }
+    }
+    /* FDBcc, has to be checked before FScc */
+    else if ((opcode & 0xfff8) == 0xf248 && (opcode2 & 0xffc0) == 0)
+    {
+        length = 3;
+    }
+    /* FTRAPcc overlaps FScc and has an optional immediate operand. */
+    else if (opcode >= 0xf27a && opcode <= 0xf27c && (opcode2 & 0xffc0) == 0) {
+        length = 2;
+        if (opcode == 0xf27a) {
+            length += 1;
+        } else if (opcode == 0xf27b) {
+            length += 2;
         }
     }
     /* FScc */
@@ -904,7 +918,6 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 #if EMU68_CCR_BREAK_AT_UNIT_END
     // Reduce CCR scanner depth at the end of translation unit
     // so that it does not exceed the JIT block
-    extern uint32_t insn_count;
     uint32_t var_EMU68_M68K_INSN_DEPTH = (__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (var_EMU68_M68K_INSN_DEPTH == 0)
         var_EMU68_M68K_INSN_DEPTH = JCCB_INSN_DEPTH_MASK + 1;
@@ -965,7 +978,14 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
                     lo16 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[2]);
                     insn_stream = (uint16_t*)(uintptr_t)(lo16 | (hi16 << 16));
                 } else {
-                    insn_stream = (uint16_t*)(uintptr_t)((uint32_t)cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]));
+                    int16_t target = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+
+                    /* Absolute words are sign-extended. Avoid probing the top 32 KiB. */
+                    if (target < 0) {
+                        break;
+                    }
+
+                    insn_stream = (uint16_t*)(uintptr_t)target;
                 }
 
                 D(kprintf("[JIT]   %02d: Absolute jump to %08x\n", scan_depth, insn_stream));
@@ -1077,7 +1097,7 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
             }
             else if ((opcode & 0xf0f8) == 0x50c8)
             {
-                int32_t branch_offset = (int16_t)(insn_stream[1]);
+                int32_t branch_offset = (int16_t)cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
                 uint16_t *insn_stream_2 = insn_stream + 2;
 
                 // Mark the flags which conditional jump needs by itself
