@@ -308,6 +308,16 @@ static int receiver_status(int trial)
         printf("MUX before=%08lx after=%08lx INTE before=%08lx CLOCK after=%08lx\n",
                (unsigned long)t.mux_before,(unsigned long)t.mux_after,
                (unsigned long)t.irq_before,(unsigned long)t.clock_after);
+        if (t.clock_touched) {
+            printf("CLOCK enable: first=%08lx last=%08lx polls=%u fail=%u\n",
+                   (unsigned long)t.clock_first,(unsigned long)t.clock_last,
+                   t.clock_polls,t.clock_failure);
+            printf("CLOCK enable: DIV=%08lx SEL=%08lx\n",
+                   (unsigned long)t.div_enabled,(unsigned long)t.sel_enabled);
+            if (t.clock_restore_attempted)
+                printf("CLOCK restore: DIV=%08lx SEL=%08lx\n",
+                       (unsigned long)t.div_after,(unsigned long)t.sel_after);
+        }
         if (t.result==C790_RX_RESTORE)
             puts("RESTORE FAILED: power-cycle before further tests.");
         r=t.active.level?t.active:t.before;
@@ -501,7 +511,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL]");
         return 20;
     }
-    puts("C790Probe CM5-U4B.1");
+    puts("C790Probe CM5-U4B.3");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

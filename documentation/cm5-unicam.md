@@ -327,3 +327,39 @@ aliases. The RXTRIAL transaction itself is unchanged.
 Rebuild C790Probe (no kernel rebuild required) and repeat RXTRIAL:
 
     USB:C790Probe RXTRIAL > USB:CM5-U4B.1.txt
+
+## CM5-U4B.2: preserve clock enable failure evidence
+
+U4B.1 passed the live DT guards but returned RXTRIAL result=2,
+clock_touched=1, mux_touched=0, restored=1. The previous report
+only retained the initial and restored clock values; it did not
+show the actual rejected enable readback. Record first and last
+CTRL reads, bounded poll count, DIV and SEL before cleanup, and
+the failing check (1=CTRL, 2=DIV/SEL). Also validate DIV and SEL
+against the original values after clock restoration. The required
+enable value and existing mux/receiver access guards are unchanged.
+No new register writes are introduced.
+
+Rebuild C790Probe and run:
+
+    USB:C790Probe RXTRIAL > USB:CM5-U4B.2.txt
+
+## CM5-U4B.3: accept hardware-observed clock enable readback
+
+U4B.2 returned stable CTRL=0x10000800 after writing 0x800;
+DIV=1, SEL=1, with CTRL=0 after restoration. Linux clk-rp1
+checks bit 11 for clock enable. The additional bit 28 appears
+with the enabled clock on this CM5, but its precise meaning
+is not established here. Allow only bit 28 as an additional
+readback bit, retaining the exact expected enable and source
+configuration. Reject every other unexpected control bit;
+require divider and selector both equal to 1. No change to
+the clock writes, device-tree guards, mux or restoration.
+Host mocks reproduce the hardware value, reject unrelated bits
+and test the full transaction and restoration.
+
+Rebuild C790Probe and run:
+
+    USB:C790Probe RXTRIAL > USB:CM5-U4B.3.txt
+
+Reference: https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/clk/clk-rp1.c

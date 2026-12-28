@@ -13,11 +13,19 @@ struct c790_rx_snapshot {
     unsigned level; /* 0: clocks only; 1: mux only; 2: receiver read */
 };
 
+/* Linux clk-rp1 tests bit 11 for clock enable. The CM5 readback
+ * also sets bit 28 while enabled (U4B.2 hardware log). Its meaning
+ * is not established by that source, so allow only that extra bit
+ * and keep the exact xosc/divider/selector qualification. */
+static int c790_mipi_ctrl_enabled(uint32_t ctrl)
+{
+    return (ctrl & ~0x10000000u)==0x800u;
+}
+
 static int c790_clock_active(const uint32_t r[3])
 {
-    return r[0] != UINT32_MAX && (r[0] & (1u<<11)) &&
-           r[1] && r[1] != UINT32_MAX &&
-           r[2] && r[2] != UINT32_MAX;
+    return c790_mipi_ctrl_enabled(r[0]) &&
+           r[1]==1u && r[2]==1u;
 }
 
 /* The RP1 system clock is critical and always enabled in hardware.
@@ -66,6 +74,9 @@ enum c790_rx_result {
 struct c790_rx_trial {
     struct c790_rx_snapshot before, active;
     uint32_t mux_before, irq_before, clock_after, mux_after;
+    uint32_t clock_first, clock_last, div_enabled, sel_enabled;
+    uint32_t div_after, sel_after;
+    unsigned clock_polls, clock_failure, clock_restore_attempted; /* 1=CTRL, 2=DIV/SEL */
     unsigned clock_touched, mux_touched, restored;
     enum c790_rx_result result;
 };
@@ -92,11 +103,22 @@ static inline struct c790_rx_trial c790_rx_trial_run(uint32_t (*read)(uint32_t),
         return r;
     r.clock_touched=1;
     write(clock,0x800);
-    if (!c790_rx_poll(read,clock,0x800)) {
+    /* Preserve actual readbacks even if the enable attempt is rejected. */
+    for (r.clock_polls=1;r.clock_polls<=256;++r.clock_polls) {
+        r.clock_last=read(clock);
+        if (r.clock_polls==1) r.clock_first=r.clock_last;
+        if (c790_mipi_ctrl_enabled(r.clock_last)) break;
+    }
+    if (r.clock_polls>256) r.clock_polls=256;
+    r.div_enabled=read(0xf30180c8u);
+    r.sel_enabled=read(0xf30180d0u);
+    if (!c790_mipi_ctrl_enabled(r.clock_last)) {
+        r.clock_failure=1;
         r.result=C790_RX_CLOCK;
         goto cleanup;
     }
-    if (read(0xf30180c8u)!=1 || read(0xf30180d0u)!=1) {
+    if (r.div_enabled!=1 || r.sel_enabled!=1) {
+        r.clock_failure=2;
         r.result=C790_RX_CLOCK;
         goto cleanup;
     }
@@ -134,10 +156,14 @@ cleanup:
         }
         r.mux_after=read(mux);
     }
+    r.clock_restore_attempted=1;
     write(clock,0);
     r.restored=c790_rx_poll(read,clock,0);
     r.clock_after=read(clock);
-    if (!r.restored || r.clock_after!=0) {
+    r.div_after=read(0xf30180c8u);
+    r.sel_after=read(0xf30180d0u);
+    if (!r.restored || r.clock_after!=0 ||
+        r.div_after!=r.before.mipi[1] || r.sel_after!=r.before.mipi[2]) {
         r.restored=0;
         r.result=C790_RX_RESTORE;
     }
