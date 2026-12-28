@@ -421,10 +421,10 @@ static volatile uint32_t g_ppc_running = 0u;
 static volatile uint32_t g_ppc_paused  = 0u;
 static volatile uint32_t g_ppc_resume  = 0u;
 
-extern "C" void PPC_PauseForReset(void)
+extern "C" bool PPC_PauseForResetChecked(void)
 {
     if (!__atomic_load_n(&g_ppc_running, __ATOMIC_ACQUIRE) || !g_ppc_state) {
-        return;
+        return false;
     }
     __atomic_store_n(&g_ppc_paused, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ppc_resume, 0u, __ATOMIC_RELEASE);
@@ -439,10 +439,17 @@ extern "C" void PPC_PauseForReset(void)
         __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
         if ((now - t0) >= limit) {
             kprintf("[PPC] WARNING: PauseForReset timeout!\n");
-            break;
+            return false;
         }
         __asm__ volatile("yield");
     }
+    return true; /* Fresh acquire of CPU3's parked acknowledgement. */
+}
+
+/* Preserve the upstream interface and timeout behavior for other callers. */
+extern "C" void PPC_PauseForReset(void)
+{
+    (void)PPC_PauseForResetChecked();
 }
 
 extern "C" void PPC_ResumeAfterReset(void)

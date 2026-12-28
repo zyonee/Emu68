@@ -1165,8 +1165,6 @@ void ps_reset_state_machine(void) {
 static void bcm2712_restore_overlay_state(void) {
 #ifdef CM5_PAULA_CAPTURE_TEST
     paula_cm5_capture_reset();
-#elif defined(CM5_PAULA_HDMI)
-    cm5_live_guest_reset_end();
 #endif
     overlay   = 1u;
     board     = (struct ExpansionBoard **)&__boards_start;
@@ -1211,13 +1209,56 @@ static void bcm2712_mask_all_gic_spis(void) {
 
 extern void PPC_PauseForReset(void);
 extern void PPC_ResumeAfterReset(void);
+#if defined(CM5_PAULA_HDMI) && defined(CM5_PAULA_PPC_EXPERIMENTAL)
+extern bool PPC_PauseForResetChecked(void);
+#endif
+
+/* Preserve normal reset behavior; only the experimental audio path consumes
+ * a fresh PPC pause result. No bus ticket is held while waiting for either core. */
+static bool bcm2712_pause_reset_workers(void)
+{
+#if defined(CM5_PAULA_HDMI) && defined(CM5_PAULA_PPC_EXPERIMENTAL)
+    if (globals.ppc_enable) {
+        const bool paused = PPC_PauseForResetChecked();
+        cm5_live_guest_reset_begin(paused);
+        return paused;
+    }
+#endif
+#ifdef CM5_PAULA_HDMI
+    cm5_live_guest_reset_begin(false);
+#endif
+    PPC_PauseForReset();
+    return false;
+}
+
+#ifdef CM5_PAULA_HDMI
+static void bcm2712_rearm_reset_audio(bool ppc_paused, uint16_t old_sig)
+{
+    if (!cm5_live_reset_pending()) return;
+    bool link_ready = false;
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+    if (globals.ppc_enable && ppc_paused && g_saved_pio_valid &&
+        old_sig && g_gateware_sig == old_sig) {
+        /* The reset's existing tagged handshake succeeded with the expected
+         * signature; additionally require bus idle and released /KBRESET. */
+        const uint32_t mask = SPLIT_MASK_BUS_IDLE | SPLIT_MASK_KBRESET_N;
+        link_ready = (split_wait_bus_idle_rio() & mask) == mask;
+    }
+#else
+    (void)old_sig;
+#endif
+    cm5_live_guest_reset_end(ppc_paused, link_ready);
+}
+#endif
 
 void ps_pulse_reset(void) {
-#ifdef CM5_PAULA_HDMI
-    cm5_live_guest_reset_begin();
-#endif
     g_ignore_kbreset = 1;
-    PPC_PauseForReset();
+#ifdef CM5_PAULA_HDMI
+    const uint16_t old_sig = g_gateware_sig;
+    const bool ppc_paused = bcm2712_pause_reset_workers();
+#else
+    (void)bcm2712_pause_reset_workers();
+#endif
     if (g_posted_cmds > 0u) {
         (void)split_wait_bus_idle_rio();
     }
@@ -1266,6 +1307,9 @@ void ps_pulse_reset(void) {
         __m68k_state->INTF.IPL = rio_now & 7u;
     }
 
+#ifdef CM5_PAULA_HDMI
+    bcm2712_rearm_reset_audio(ppc_paused, old_sig);
+#endif
     g_ignore_kbreset = 0;
     PPC_ResumeAfterReset();
     kprintf("[BCM2712] Amiga /RESET released (overlay=1, prefetch=1)\n");
@@ -1276,11 +1320,13 @@ void ps_send_reset(void) {
 }
 
 void bcm2712_handle_kbreset(struct M68KState *ctx) {
-#ifdef CM5_PAULA_HDMI
-    cm5_live_guest_reset_begin();
-#endif
     g_ignore_kbreset = 1;
-    PPC_PauseForReset();
+#ifdef CM5_PAULA_HDMI
+    const uint16_t old_sig = g_gateware_sig;
+    const bool ppc_paused = bcm2712_pause_reset_workers();
+#else
+    (void)bcm2712_pause_reset_workers();
+#endif
     if (g_posted_cmds > 0u) {
         (void)split_wait_bus_idle_rio();
     }
@@ -1361,6 +1407,9 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
     wr32le(BCM2712_DMA_MIRROR_VA, rio_now);
     ctx->INTF.IPL = rio_now & 7u;
 
+#ifdef CM5_PAULA_HDMI
+    bcm2712_rearm_reset_audio(ppc_paused, old_sig);
+#endif
     g_ignore_kbreset = 0;
     PPC_ResumeAfterReset();
     kprintf("[BCM2712] Keyboard RESET complete -> ISP=0x%08x PC=0x%08x\n", ctx->ISP.u32, ctx->PC);

@@ -29,50 +29,8 @@ void cm5_live_disarm(void)
     cm5_live_signal();
 }
 
-/* Called on CPU0 before physical reset. CPU1 acknowledges only after it
- * relinquishes all renderer/cache references and closes its PCM session.
- * Never clear shared queues if the acknowledgement times out. */
-void cm5_live_guest_reset_begin(void)
-{
-    const enum cm5_live_reset_action action =
-        cm5_live_reset_policy(cm5_live_state(),globals.ppc_enable);
-    if (action==CM5_RESET_DISARM) {
-        /* No queue clearing, allocation or rearm, even if a PPC producer
-         * was already inside capture. Storage remains allocated. */
-        cm5_boot_flag(CM5_BF_RESET_DISARM);
-        cm5_live_disarm();
-        kprintf("[PAULA] PPC guest reset: audio disabled until full Emu68 reboot\n");
-        return;
-    }
-    if (action!=CM5_RESET_PAUSE || !change(CM5_LIVE_RUN,CM5_LIVE_PAUSE)) return;
-    cm5_live_signal();
-    const uint64_t start=bcm2712_cntpct();
-    while (cm5_live_state()==CM5_LIVE_PAUSE &&
-           bcm2712_cntpct()-start<bcm2712_cntfrq())
-        __asm__ volatile("yield");
-    if (cm5_live_state()!=CM5_LIVE_PAUSED) {
-        cm5_live_disarm();
-        return;
-    }
-}
-
-/* CPU0 after the physical reset and Split-Bus restoration. The worker is
- * still parked, including throughout the hardware reset hold interval. */
-void cm5_live_guest_reset_end(void)
-{
-#ifdef CM5_PAULA_PPC_EXPERIMENTAL
-    if (globals.ppc_enable) return;
-#endif
-    if (cm5_live_state()!=CM5_LIVE_PAUSED) return;
-    paula_cm5_probe_reset_runtime();
-    if (!paula_mirror_enable(NULL)) {
-        cm5_live_disarm();
-        return;
-    }
-    paula_mirror_cia_seed(0,0);
-    (void)change(CM5_LIVE_PAUSED,CM5_LIVE_RUN);
-    cm5_live_signal();
-}
+static void cm5_reset_yield(void) { __asm__ volatile("yield"); }
+#include "hdmi_audio_reset.inc"
 
 static uint32_t read_reg(void *ctx,uint64_t pa)
 { (void)ctx; return rd32le(BCM2712_PA_TO_KVA(pa)); }

@@ -134,6 +134,11 @@ enum {
 #define CM5_BF_CPU3_INIT_DONE (1u<<14)
 #define CM5_BF_CPU3_RELEASED (1u<<15)
 #define CM5_BF_CPU3_TIMED_WAIT (1u<<16)
+/* Sticky evidence over this Emu68 boot; never used as permission to rearm. */
+#define CM5_BF_RESET_PPC_ACK (1u<<17)
+#define CM5_BF_RESET_AUDIO_ACK (1u<<18)
+#define CM5_BF_RESET_LINK_READY (1u<<19)
+#define CM5_BF_RESET_REARMED (1u<<20)
 #ifdef CM5_PAULA_PPC_EXPERIMENTAL
 void paula_cm5_boot_flags_or(uint32_t bits);
 #endif

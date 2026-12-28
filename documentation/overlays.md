@@ -128,8 +128,9 @@ and HDMI port values fall back to 50 ms and auto, respectively.
 On BCM2712, auto means HDMI0 only. PPC-enabled boots disable Paula by
 default. The independent fork's opt-in CM5-P3 build
 (`CM5_PAULA_PPC_EXPERIMENTAL=ON`) permits CPU1 Paula alongside CPU3 PPC;
-a guest reset then disables Paula until a full Emu68 reboot. This is not
-a qualified release configuration.
+CM5-P5 attempts guarded warm-reset rearm after fresh PPC and audio pause
+acknowledgements and link restoration. Failure disables Paula until a full
+Emu68 reboot. This is not a qualified release configuration.
 Use the `vc5-hdmi` overlay for supported physical output modes (not RTG
 canvas size); DVI, scrambling and runtime physical mode changes are not
 supported by Paula. See [CM5 release candidate](paula.md#cm5-e4-dual-platform-release-candidate).

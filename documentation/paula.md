@@ -1233,14 +1233,14 @@ the same ticket. This is not proof of coverage for every PPC access,
 notably exclusive load/store instructions targeting physical Chip RAM.
 No direct PPC hardware access or upstream JIT behavior is changed.
 
-When PPC is configured and the live session is active, a guest reset
-requests permanent audio stop and disarms capture, retaining allocation
+In the original P3 through P3.2 builds, when PPC is configured and the
+live session is active, a guest reset requests permanent audio stop and disarms capture, retaining allocation
 and queue contents; no destructive queue reset or automatic rearm.
 The existing worker stop path relinquishes HDMI independently. This
 does not guarantee PPC quiescence or change upstream PPC reset handling.
 A full Emu68 reboot is required to restore audio. A cold initial guest
 reset before the session is armed is unaffected. Ordinary no-PPC reset
-behavior remains unchanged.
+behavior remains unchanged. See CM5-P5 below for the guarded replacement.
 
 Use 1080p60 for the first CM5 hardware test. First test PPC off, then
 with `dtoverlay=ppc` and the normal Paula overlay. Verify actual PPC
@@ -1248,7 +1248,7 @@ execution separately, then concurrent playback and PPC computation
 before exercising additional shared-bus workloads. Compare PaulaPerf
 snapshots, cache/replay loss and HDMI guard status. Do not treat a
 configured PPC flag as proof of PPC execution. Keep the prior verified
-kernel available. Warm-reset/rearm qualification is deferred.
+kernel available. Warm-reset/rearm qualification is handled in CM5-P5.
 
 ### CM5-P3.1: boot decision observation
 
@@ -1276,3 +1276,52 @@ upstream fallback and skip Paula. CPU3's entry, InitPPC entry/completion,
 and boot-lock release are reported by independent atomic flag updates,
 including late completion. This observes initialization, not guest PPC
 execution. The longer wait is a hypothesis test, not a confirmed fix.
+
+### CM5-P4: concurrent workload hardware evidence
+
+On A1200/PiStorm32-Lite/CM5, Dhrystone 2.1 (5,000,000 iterations)
+reported 1,880,406 M68k and 4,716,981 PPC Dhrystones/s without playback,
+and 1,877,581 M68k and 4,716,981 PPC Dhrystones/s during BLEP playback.
+Both verification checks passed. PaulaPerf before/after showed 914,594
+additional nonzero PCM frames, zero added event drops, cache misses,
+history failures, silent frames or resynchronizations; no HDMI error.
+Rendering intervals averaged 0.395 and 0.384 microseconds per frame.
+These are one benchmark pair and sampled rendering intervals, not a
+general PPC throughput or shared-bus contention guarantee. The P3.2
+warm reset disabled Paula as designed; DhryPPC passed after reboot.
+
+### CM5-P5: guarded PPC-enabled warm-reset rearm
+
+Still opt-in, using the existing experimental build option. CPU0 first
+requests the existing PPC reset pause. A new checked return value confirms
+a fresh CPU3 parked acknowledgement, after its JIT has stopped and its
+reset cleanup has completed; absence of a running PPC, or timeout, is
+not proof of quiescence. Other reset callers retain the upstream void
+interface and timeout policy. Next CPU1 pauses and closes the PCM session,
+acknowledging only after relinquishing renderer/cache references. CPU0
+then disables capture and performs the existing hardware reset. Neither
+core's acknowledgement is awaited while holding the guest bus ticket.
+
+After Split-Bus restoration, overlay and CPU0 reset work, require the
+saved PIO configuration, matching nonzero gateware handshake signature,
+BUS_IDLE and released KBRESET before rearming with PPC. These checks
+are evidence of reset recovery, not exhaustive hardware validation.
+Before releasing PPC, reset the existing Paula queues and diagnostics,
+retain allocated storage and mixer requests/defaults, seed reset CIA
+state, and release CPU1 into a fresh guarded HDMI session. No new sample
+storage allocation or direct CPU1 bus access. A missing acknowledgement,
+failed link check or failed mirror rearm permanently disarms Paula for
+this Emu68 boot; no destructive queue clearing on missing quiescence.
+A late acknowledgement cannot revive it. Existing PPC timeout behavior
+outside Paula is not changed. The startup P3B1 flag word adds sticky
+milestones for PPC parked, audio parked, link ready and rearmed; these
+are diagnostic evidence only and never authorize future resets.
+Each reset requires fresh acknowledgements. A successful rearm milestone
+does not by itself prove the subsequent HDMI session opened successfully.
+
+Host policy/state tests exercise the actual CPU0 reset controller using
+mock acknowledgements and hardware state, including failure and repeated
+reset paths. Physical CM5 validation is required for both software and
+keyboard warm resets, sustained playback after reset, and PPC execution.
+No physical CM4 validation. Existing non-PPC warm reset rearm still
+uses the CPU1 acknowledgement, now after overlay/JIT restore.

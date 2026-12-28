@@ -71,6 +71,10 @@ def cm5_boot_report(words):
     print(f'  Cache allocation attempted={bool(flags & (1 << 9))}; '
           f'GO attempted={bool(flags & (1 << 11))}; '
           f'PPC reset disarm={bool(flags & (1 << 10))}')
+    if flags & (0xf << 17):
+        print(f'  P5 reset milestones (sticky): CPU3 parked={bool(flags & (1 << 17))}; '
+              f'CPU1 parked={bool(flags & (1 << 18))}; '
+              f'link ready={bool(flags & (1 << 19))}; rearmed={bool(flags & (1 << 20))}')
 
 
 def decode(path, cm5=False):
