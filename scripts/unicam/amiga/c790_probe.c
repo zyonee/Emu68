@@ -17,6 +17,7 @@
 #include "c790_rxphy.h"
 #include "c790_dma_audit.h"
 #include "c790_capture.h"
+#include "c790_cli.h"
 
 static APTR dtbase;
 
@@ -568,11 +569,11 @@ static int capture_frame(void)
     }
     /* Export exactly the bounded region only after FE_ACK, mute,
      * disabled DMA and intact guards. Inspect channel order on host. */
-    f=fopen("USB:CM5-U5B.2.raw","wb");
+    f=fopen("USB:CM5-U5B.3.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     i=(uint32_t)fwrite((const void *)(uintptr_t)(c.base+C790_CAP_OFF),1,C790_CAP_LEN,f);
     if(fclose(f)!=0||i!=C790_CAP_LEN) { puts("Raw output incomplete."); return 20; }
-    puts("Raw capture saved to USB:CM5-U5B.2.raw; power-cycle before further tests.");
+    puts("Raw capture saved to USB:CM5-U5B.3.raw; power-cycle before further tests.");
     return 0;
 }
 
@@ -732,20 +733,20 @@ int main(int argc, char **argv)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
-    int mmio_requested = argc == 2 && !strcmp(argv[1], "MMIO");
-    int read_id = argc == 2 && !strcmp(argv[1], "READID");
-    int init = argc == 2 && !strcmp(argv[1], "INIT");
-    int status = argc == 2 && !strcmp(argv[1], "STATUS");
-    int rxcheck = argc == 2 && !strcmp(argv[1], "RXCHECK");
-    int rxtrial = argc == 2 && !strcmp(argv[1], "RXTRIAL");
-    int rxphy = argc == 2 && !strcmp(argv[1], "RXPHY");
-    int dmainfo = argc == 2 && !strcmp(argv[1], "DMAINFO");
-    int capture = argc == 2 && !strcmp(argv[1], "CAPTURE");
+    int mmio_requested = argc == 2 && c790_cli_match(argv[1], "MMIO");
+    int read_id = argc == 2 && c790_cli_match(argv[1], "READID");
+    int init = argc == 2 && c790_cli_match(argv[1], "INIT");
+    int status = argc == 2 && c790_cli_match(argv[1], "STATUS");
+    int rxcheck = argc == 2 && c790_cli_match(argv[1], "RXCHECK");
+    int rxtrial = argc == 2 && c790_cli_match(argv[1], "RXTRIAL");
+    int rxphy = argc == 2 && c790_cli_match(argv[1], "RXPHY");
+    int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
+    int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
     if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !capture) {
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5B.2");
+    puts("C790Probe CM5-U5B.3");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

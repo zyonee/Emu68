@@ -596,3 +596,17 @@ From a cold boot on RTG Workbench:
     USB:C790Probe CAPTURE > USB:CM5-U5B.2.txt
 
 The raw output, if validated, is USB:CM5-U5B.2.raw.
+
+## CM5-U5B.3: case-insensitive diagnostic commands
+
+U5B.2 hardware reported exact active CTRL=0x2000b201 but both
+active address words remained zero. All three muted receiver snapshots
+matched the expected quiet signature; shutdown succeeded and no
+stream was released or raw file written. The active-address gate is
+retained pending further evidence about RP1 register semantics.
+
+All C790Probe command names now accept upper, lower or mixed ASCII
+case, with exact full-token matching. Extra arguments, prefixes and
+unknown commands are still rejected. Device-tree strings remain
+case-sensitive. No capture, address validation or ownership changes.
+The CLI-only update does not require rerunning DMA hardware tests.
