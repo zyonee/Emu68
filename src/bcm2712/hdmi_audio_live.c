@@ -4,6 +4,7 @@
 #include "bcm2712_rp1.h"
 #include "hdmi_audio_pcm.h"
 #include "hdmi_audio_live.h"
+#include "paula_boot_diag.h"
 #include "paula_boot.h"
 #include "paula_probe.h"
 #include "../raspi/paula/paula_live.h"
@@ -38,6 +39,7 @@ void cm5_live_guest_reset_begin(void)
     if (action==CM5_RESET_DISARM) {
         /* No queue clearing, allocation or rearm, even if a PPC producer
          * was already inside capture. Storage remains allocated. */
+        cm5_boot_flag(CM5_BF_RESET_DISARM);
         cm5_live_disarm();
         kprintf("[PAULA] PPC guest reset: audio disabled until full Emu68 reboot\n");
         return;

@@ -7,6 +7,13 @@
 #endif
 
 static uint32_t metrics[PAULA_PROBE_WORDS];
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+/* CPU0 and CPU3 can publish independent startup flags concurrently. */
+void paula_cm5_boot_flags_or(uint32_t bits)
+{
+    __atomic_fetch_or(&metrics[PP_CM5_BOOT_FLAGS],bits,__ATOMIC_RELAXED);
+}
+#endif
 #ifdef PAULA_DIAGNOSTICS
 /* Each stream has exactly one producer. Control never waits for a producer. */
 static uint32_t trace[2][PD_CAPACITY][5];
@@ -122,8 +129,13 @@ int paula_probe_init_mixer(const char *mode, uint32_t length,
      * reconstruction selection and all other bits unchanged. */
     startup=(startup & ~0x3fffu) | (volume<=100 ? volume : 100u) |
             ((stereo<=100 ? stereo : 100u)<<7);
-    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i)
+    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i) {
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+        /* Secondary startup occurs before mixer initialization. */
+        if (i>=PP_CM5_BOOT_MAGIC && i<=PP_CM5_BOOT_CPU1_RC) continue;
+#endif
         __atomic_store_n(&metrics[i],0u,__ATOMIC_RELAXED);
+    }
     __atomic_store_n(&metrics[PM_DEFAULTS],startup,__ATOMIC_RELEASE);
     __atomic_store_n(&metrics[PM_REQUEST],startup,__ATOMIC_RELEASE);
     return valid;
@@ -146,9 +158,13 @@ void paula_cm5_probe_reset_runtime(void)
     pcm_selector=0;
 #endif
 #endif
-    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i)
+    for (unsigned i=0;i<PAULA_PROBE_WORDS;++i) {
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+        if (i>=PP_CM5_BOOT_MAGIC && i<=PP_CM5_BOOT_CPU1_RC) continue;
+#endif
         if (i!=PM_DEFAULTS && i!=PM_REQUEST)
             __atomic_store_n(&metrics[i],0,__ATOMIC_RELAXED);
+    }
 }
 #endif
 

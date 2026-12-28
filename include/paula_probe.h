@@ -97,6 +97,48 @@ enum {
 #define PP_FLAG_MAI_FAILED 16u
 #define PP_FLAG_CACHE_WORKER 32u
 
+/* CM5-P3.1 only: the CM5 experimental build excludes physical sample
+ * audit, so reuse its inactive words 55..60. Guard words 51..54 remain
+ * untouched. The signature distinguishes old snapshots and other builds. */
+#define PP_CM5_BOOT_MAGIC 55u
+#define PP_CM5_BOOT_STAGE 56u
+#define PP_CM5_BOOT_FLAGS 57u
+#define PP_CM5_BOOT_CPU2_RC 58u
+#define PP_CM5_BOOT_CPU3_RC 59u
+#define PP_CM5_BOOT_CPU1_RC 60u
+#define CM5_BOOT_SIGNATURE 0x50334231u /* P3B1 */
+enum {
+    CM5_B_CONFIG=1, CM5_B_POLICY_REJECTED, CM5_B_REQUIRED_NOT_READY,
+    CM5_B_ASYNC_LOG, CM5_B_AFFINITY_REJECTED, CM5_B_BOOT_LOCK_BUSY,
+    CM5_B_STACK_FAILED, CM5_B_REQUEST_FAILED, CM5_B_CPU_ON_FAILED,
+    CM5_B_READY_TIMEOUT, CM5_B_CPU1_READY, CM5_B_CAPTURE_FAILED,
+    CM5_B_CAPTURE_READY, CM5_B_GO_FAILED, CM5_B_GO,
+    CM5_B_OVERLAY_DISABLED
+};
+#define CM5_BF_PPC (1u<<0)
+#define CM5_BF_REQUESTED (1u<<1)
+#define CM5_BF_ALLOWED (1u<<2)
+#define CM5_BF_CPU2_ATTEMPT (1u<<3)
+#define CM5_BF_CPU2_ACK (1u<<4)
+#define CM5_BF_CPU3_ATTEMPT (1u<<5)
+#define CM5_BF_CPU3_ACK (1u<<6)
+#define CM5_BF_AFFINITY (1u<<7)
+#define CM5_BF_CPU1_ON (1u<<8)
+#define CM5_BF_CAPTURE_ATTEMPT (1u<<9)
+#define CM5_BF_RESET_DISARM (1u<<10)
+#define CM5_BF_GO_ATTEMPT (1u<<11)
+/* P3.2: CPU3 publishes these milestones with atomic OR, independently
+ * of CPU0's observations. A late CPU3 can still update the report. */
+#define CM5_BF_CPU3_ENTRY (1u<<12)
+#define CM5_BF_CPU3_INIT_BEGIN (1u<<13)
+#define CM5_BF_CPU3_INIT_DONE (1u<<14)
+#define CM5_BF_CPU3_RELEASED (1u<<15)
+#define CM5_BF_CPU3_TIMED_WAIT (1u<<16)
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+void paula_cm5_boot_flags_or(uint32_t bits);
+#endif
+
+
 /* Stage 4D: bounded trace, first 8192 records per stream. */
 #define PD_MAGIC 101u
 #define PD_CONTROL 102u

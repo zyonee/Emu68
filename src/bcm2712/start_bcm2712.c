@@ -22,6 +22,7 @@
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
 #include "bcm2712_rp1.h"
 #include "hdmi_audio_runtime.h"
+#include "paula_boot_diag.h"
 #ifdef CM5_PAULA_HDMI
 #include "paula_boot.h"
 #include "paula_ppc_policy.h"
@@ -553,6 +554,7 @@ static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
 #endif
     of_node_t *diag=dt_find_node("/emu68/diag");
     if (diag && dt_find_property(diag,"async-log")) {
+        cm5_boot_note(CM5_B_ASYNC_LOG);
         kprintf("[CM5-C4] CPU1 reserved for async logging; skipped\n");
         return;
     }
@@ -561,16 +563,22 @@ static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
     register uint64_t x2 __asm__("x2")=0;
     register uint64_t x3 __asm__("x3")=0;
     __asm__ volatile("smc #0" : "+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3) :: "memory");
-    if (x0!=1u) {
-        kprintf("[CM5-C4] CPU1 not confirmed OFF; skipped (rc=%d)\n",(int)x0);
+    const uint64_t affinity_rc=x0;
+    cm5_boot_flag(CM5_BF_AFFINITY);
+    cm5_boot_rc(PP_CM5_BOOT_CPU1_RC,(uint32_t)affinity_rc);
+    if (affinity_rc!=1u) {
+        cm5_boot_note(CM5_B_AFFINITY_REJECTED);
+        kprintf("[CM5-C4] CPU1 not confirmed OFF; skipped (rc=%d)\n",(int)affinity_rc);
         return;
     }
     if (__atomic_test_and_set(lock,__ATOMIC_ACQUIRE)) {
+        cm5_boot_note(CM5_B_BOOT_LOCK_BUSY);
         kprintf("[CM5-C4] Secondary boot lock busy; skipped\n");
         return;
     }
     void *mem=tlsf_malloc(tlsf,65536);
     if (!mem || !cm5_runtime_request(&cm5_runtime_gate)) {
+        cm5_boot_note(mem ? CM5_B_REQUEST_FAILED : CM5_B_STACK_FAILED);
         if (mem) tlsf_free(tlsf,mem);
         __atomic_clear(lock,__ATOMIC_RELEASE);
         kprintf("[CM5-C4] CPU1 stack/request unavailable; skipped\n");
@@ -585,18 +593,22 @@ static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
     x3=0;
     __asm__ volatile("smc #0" : "+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3) :: "memory");
     int64_t rc=(int64_t)x0;
+    cm5_boot_flag(CM5_BF_CPU1_ON);
+    cm5_boot_rc(PP_CM5_BOOT_CPU1_RC,(uint32_t)rc);
     if (rc==0) {
         uint64_t start=bcm2712_cntpct();
         while (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_REQUESTED &&
                bcm2712_cntpct()-start<bcm2712_cntfrq())
             __asm__ volatile("yield");
         if (cm5_runtime_state(&cm5_runtime_gate)==CM5_RT_READY) {
+            cm5_boot_note(CM5_B_CPU1_READY);
             kprintf("[CM5-C4] CPU1 ready; waiting for M68K startup\n");
             return;
         }
     }
     /* A delayed CPU1 must not start audio or use a freed stack. Retain the
      * stack until cold reboot. No other secondary starts after this. */
+    cm5_boot_note(rc ? CM5_B_CPU_ON_FAILED : CM5_B_READY_TIMEOUT);
     cm5_runtime_cancel(&cm5_runtime_gate);
     __atomic_clear(lock,__ATOMIC_RELEASE);
     __asm__ volatile("sev" ::: "memory");
@@ -692,6 +704,26 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
         bool acknowledged=false;
 #endif
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+        /* InitPPC performs heap allocations and MMU setup before releasing
+         * boot_lock. Five million polls are not a real elapsed-time budget.
+         * CPU3 is the final required core, and CPU1 must not be started
+         * unless this exact lock acknowledgement is observed. */
+        const bool timed_ppc = core==3u && psci_rc==0 && required_ready &&
+                               paula_boot.enabled;
+        if (timed_ppc) {
+            cm5_boot_flag(CM5_BF_CPU3_TIMED_WAIT);
+            const uint64_t start=bcm2712_cntpct();
+            const uint64_t limit=5ULL*bcm2712_cntfrq();
+            while (bcm2712_cntpct()-start<limit) {
+                if (!__atomic_test_and_set(boot_lock_ptr,__ATOMIC_ACQUIRE)) {
+                    acknowledged=true;
+                    break;
+                }
+                __asm__ volatile("yield");
+            }
+        } else
+#endif
         for (uint32_t wait = 0; wait < 5000000u; wait++) {
             if (!__atomic_test_and_set(boot_lock_ptr, __ATOMIC_ACQUIRE)) {
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
@@ -703,13 +735,23 @@ void bcm2712_start_secondary_cores(volatile uint8_t *boot_lock_ptr,
         }
         __atomic_clear(boot_lock_ptr, __ATOMIC_RELEASE);
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
+        cm5_boot_flag(core==2u ? CM5_BF_CPU2_ATTEMPT : CM5_BF_CPU3_ATTEMPT);
+        cm5_boot_rc(core==2u ? PP_CM5_BOOT_CPU2_RC : PP_CM5_BOOT_CPU3_RC,(uint32_t)psci_rc);
+        if (acknowledged)
+            cm5_boot_flag(core==2u ? CM5_BF_CPU2_ACK : CM5_BF_CPU3_ACK);
         if (!acknowledged || psci_rc!=0) required_ready=false;
 #endif
     }
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     if (required_ready)
         cm5_start_runtime_cpu1(boot_lock_ptr,temp_stack_ptr,sec_pa);
-    else
+    else {
+        /* Do not replace a disabled/rejected overlay reason. */
+#ifdef CM5_PAULA_HDMI
+        if (paula_boot.enabled)
+#endif
+            cm5_boot_note(CM5_B_REQUIRED_NOT_READY);
         kprintf("[CM5-C4] Required secondary startup not confirmed; skipped\n");
+    }
 #endif
 }

@@ -26,6 +26,53 @@ PP_SNAPSHOT_RETRIES = 44
 PP_HISTORY_FAILURES = 63
 
 
+CM5_BOOT_STAGES = {
+    1: 'configuration resolved', 2: 'CPU/HDMI/PPC policy rejected',
+    3: 'required secondary startup not confirmed', 4: 'CPU1 reserved for async logging',
+    5: 'CPU1 affinity rejected', 6: 'secondary boot lock busy',
+    7: 'CPU1 stack allocation failed', 8: 'CPU1 request failed',
+    9: 'CPU1 PSCI CPU_ON failed', 10: 'CPU1 ready timeout',
+    11: 'CPU1 ready', 12: 'sample cache allocation failed',
+    13: 'capture ready', 14: 'runtime GO failed', 15: 'runtime GO published',
+    16: 'Paula overlay disabled or invalid',
+}
+
+
+def signed32(value):
+    return value - (1 << 32) if value & (1 << 31) else value
+
+
+def cm5_boot_report(words):
+    if words[55] != 0x50334231:
+        return
+    stage, flags, cpu2, cpu3, cpu1 = words[56:61]
+    print(f'  P3.1 startup: {CM5_BOOT_STAGES.get(stage, "unknown")} '
+          f'(stage={stage}, flags=0x{flags:08x})')
+    print(f'  PPC configured={bool(flags & 1)}; Paula requested={bool(flags & 2)}; '
+          f'policy allowed={bool(flags & 4)}')
+    for core, rc, attempt, ack in [(2, cpu2, 3, 4), (3, cpu3, 5, 6)]:
+        if flags & (1 << attempt):
+            print(f'  CPU{core}: PSCI CPU_ON={signed32(rc)}; '
+                  f'boot-lock acknowledgement={bool(flags & (1 << ack))}')
+        else:
+            print(f'  CPU{core}: not attempted')
+    if flags & (0x1f << 12):
+        print(f'  CPU3 progress: entry={bool(flags & (1 << 12))}; '
+              f'InitPPC entered={bool(flags & (1 << 13))}; '
+              f'InitPPC completed={bool(flags & (1 << 14))}; '
+              f'boot lock released={bool(flags & (1 << 15))}; '
+              f'extended wait={bool(flags & (1 << 16))}')
+    if flags & (1 << 8):
+        print(f'  CPU1: PSCI CPU_ON={signed32(cpu1)}')
+    elif flags & (1 << 7):
+        print(f'  CPU1: PSCI AFFINITY_INFO={signed32(cpu1)}')
+    else:
+        print('  CPU1: not attempted')
+    print(f'  Cache allocation attempted={bool(flags & (1 << 9))}; '
+          f'GO attempted={bool(flags & (1 << 11))}; '
+          f'PPC reset disarm={bool(flags & (1 << 10))}')
+
+
 def decode(path, cm5=False):
     words = [int(x, 16) for x in path.read_text().split()]
     if len(words) != 128 or words[:3] != [0x5041554c, 1, 128]:
@@ -66,6 +113,7 @@ def decode(path, cm5=False):
                   f'actual=0x{actual:08x}, expected=0x{expect:08x}, mask=0x{mask:08x}')
         else:
             print('  CM5 guard failure: none latched')
+        cm5_boot_report(words)
 
 
 def main():

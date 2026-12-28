@@ -1249,3 +1249,30 @@ before exercising additional shared-bus workloads. Compare PaulaPerf
 snapshots, cache/replay loss and HDMI guard status. Do not treat a
 configured PPC flag as proof of PPC execution. Keep the prior verified
 kernel available. Warm-reset/rearm qualification is deferred.
+
+### CM5-P3.1: boot decision observation
+
+The experimental P3 build records the CPU0 startup decision in otherwise
+inactive physical sample-audit words 55–60 of the existing 128-word
+PaulaPerf bank. Signature P3B1 identifies the layout. Records survive
+mixer initialization and guest reset without changing mixer or probe ABI,
+the HDMI guard words 51–54, or any core startup decisions.
+Use `PaulaPerf > USB:CM5-P3.1-PPC-enabled.txt` even if audio is inactive.
+Decode with `python3 scripts/paula/read_performance.py --cm5 <file>`.
+The CPU2/3 acknowledgement records the existing boot-lock observation,
+not proof of PPC execution. CPU1 result is the last PSCI call (affinity
+or CPU_ON, identified by flags). No extra PSCI calls, bus reads or delays.
+
+### CM5-P3.2: bounded PPC initialization wait
+
+P3.1 hardware snapshots report successful CPU3 PSCI CPU_ON but no
+boot-lock acknowledgement; CPU1 is never attempted. For the opt-in live
+Paula/PPC configuration only, after a successful CPU3 request and a
+confirmed CPU2 startup, wait up to five seconds using the architectural
+counter instead of the upstream five-million-poll limit. Do not waive
+the acknowledgement requirement, change core assignments or reuse an
+unconfirmed secondary's stack for Paula. On timeout, keep the existing
+upstream fallback and skip Paula. CPU3's entry, InitPPC entry/completion,
+and boot-lock release are reported by independent atomic flag updates,
+including late completion. This observes initialization, not guest PPC
+execution. The longer wait is a hypothesis test, not a confirmed fix.
