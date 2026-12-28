@@ -40,6 +40,7 @@
 #include "support.h"
 #if defined(CM5_PAULA_CAPTURE_TEST) || defined(CM5_PAULA_HDMI)
 #include "../raspi/paula/paula_mirror.h"
+#include "../bcm2712/paula_ppc_policy.h"
 #ifdef CM5_PAULA_HDMI
 #include "../bcm2712/hdmi_audio_live.h"
 #endif
@@ -464,7 +465,10 @@ int bcm2712_paula_read_page(uint32_t address, uint8_t *page)
 {
     uint64_t mpidr;
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(mpidr));
-    if (((mpidr|(mpidr>>8))&3u) || globals.ppc_enable || !page ||
+    /* Live refill holds the guest bus ticket through ready publication
+     * whenever PPC is enabled. Keep the capture-only test excluded. */
+    if (((mpidr|(mpidr>>8))&3u) ||
+        !cm5_paula_page_ppc_allowed(globals.ppc_enable) || !page ||
         address>PAULA_MIRROR_CHIP_LIMIT-PAULA_MIRROR_PAGE_SIZE ||
         (address&(PAULA_MIRROR_PAGE_SIZE-1u))) return 0;
 

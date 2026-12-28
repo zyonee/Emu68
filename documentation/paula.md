@@ -1153,7 +1153,7 @@ reporting remain present without profiling or diagnostic traces.
 
 CM5 requires dedicated CPU1, HDMI0, progressive RGB 8-bit HDMI
 without scrambling. Unsupported modes, DVI, HDMI1, occupied CPU1 and
-PPC-enabled boot are not supported. Hotplug, physical mode changes
+PPC-enabled boot are not supported in normal release builds. Hotplug, physical mode changes
 during audio, other HDMI audio owners and automatic worker migration
 are not supported. The read-only guard is a fail-closed check, not an
 ownership interlock with arbitrary drivers. Cold reboot after changing
@@ -1214,3 +1214,38 @@ history, cross-page write-through, timeout, retry, queue priority,
 stop while waiting and queue wrap. It does not validate target
 memory barriers, bus latency or simultaneous hardware execution.
 Run `sh scripts/paula/test_cm5_ppc_lock.sh` (also in the release suite).
+
+
+### CM5-P3: experimental Paula/PPC coexistence
+
+Independent fork only. Build with `TARGET=bcm2712`, `VARIANT=pistorm`,
+`PAULA_HDMI=ON`, `CM5_PAULA_PPC_EXPERIMENTAL=ON` and
+`PAULA_DIAGNOSTICS=OFF`. The new option defaults OFF and is not supported
+on BCM2711 or in developer capture/tone builds. Ordinary profiling is
+optional. CPU0 remains M68k and the single cache refill dispatcher;
+CPU1 remains the exclusive HDMI/renderer worker, CPU2 housekeeping, and
+CPU3 PPC. No automatic migration or core sharing. Async logging still
+takes priority; existing PSCI startup and HDMI preflight remain required.
+
+A PPC-enabled live refill uses the P2 guest ticket through ready
+publication. Ordinary trapped guest writes run their capture hooks under
+the same ticket. This is not proof of coverage for every PPC access,
+notably exclusive load/store instructions targeting physical Chip RAM.
+No direct PPC hardware access or upstream JIT behavior is changed.
+
+When PPC is configured and the live session is active, a guest reset
+requests permanent audio stop and disarms capture, retaining allocation
+and queue contents; no destructive queue reset or automatic rearm.
+The existing worker stop path relinquishes HDMI independently. This
+does not guarantee PPC quiescence or change upstream PPC reset handling.
+A full Emu68 reboot is required to restore audio. A cold initial guest
+reset before the session is armed is unaffected. Ordinary no-PPC reset
+behavior remains unchanged.
+
+Use 1080p60 for the first CM5 hardware test. First test PPC off, then
+with `dtoverlay=ppc` and the normal Paula overlay. Verify actual PPC
+execution separately, then concurrent playback and PPC computation
+before exercising additional shared-bus workloads. Compare PaulaPerf
+snapshots, cache/replay loss and HDMI guard status. Do not treat a
+configured PPC flag as proof of PPC execution. Keep the prior verified
+kernel available. Warm-reset/rearm qualification is deferred.

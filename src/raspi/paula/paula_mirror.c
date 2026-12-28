@@ -1029,8 +1029,8 @@ static void paula_mirror_service_one(void)
 /* Keep the lock at the transaction boundary, not inside the page reader:
  * a guest write to a loading page is deliberately not copied into the cache.
  * Releasing before ready publication could therefore lose a PPC write.
- * CPU1 never acquires the bus ticket. The CM5 PPC startup/read restrictions
- * remain in force; this prepares the cache for a later coexistence stage. */
+ * CPU1 never acquires the bus ticket. This transaction is required
+ * by the opt-in CM5 PPC coexistence path. */
 #if defined(CM5_PAULA_HDMI) && !defined(PAULA_MIRROR_HOST_TEST)
 #include "globals.h"
 #include "ps_bus_lock.h"

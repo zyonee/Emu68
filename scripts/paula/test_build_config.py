@@ -138,6 +138,28 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
     assert not defs and not sources
     defs, sources, _ = configure('cm5_live_profile_pcm', {'PAULA_HDMI': 'ON'})
     assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
+    p3 = dict(live, CM5_PAULA_PPC_EXPERIMENTAL='ON')
+    defs, sources, _ = configure('cm5_ppc', p3)
+    assert defs == cm5_live_defs | {'CM5_PAULA_PPC_EXPERIMENTAL=1'}
+    assert sources == cm5_live_sources
+    defs, sources, _ = configure('cm5_ppc_profile', dict(p3, PAULA_PROFILE='ON'))
+    assert defs == cm5_live_defs | {'CM5_PAULA_PPC_EXPERIMENTAL=1', 'PAULA_PROFILE=1'}
+    assert sources == cm5_live_sources
+    for name, updates in (
+        ('cm4', {'TARGET': 'raspi64'}),
+        ('classic', {'VARIANT': 'pistorm-classic'}),
+        ('nohdmi', {'PAULA_HDMI': 'OFF'}),
+        ('diagnostics', {'PAULA_DIAGNOSTICS': 'ON'}),
+        ('pcm', {'PAULA_DIAGNOSTICS': 'ON', 'PAULA_PCM_CAPTURE': 'ON'}),
+        ('sample_audit', {'PAULA_DIAGNOSTICS': 'ON', 'PAULA_SAMPLE_AUDIT': 'ON'}),
+    ):
+        configure('cm5_ppc_' + name, dict(p3, **updates), False)
+    for flag in developer_flags:
+        configure('cm5_ppc_conflict_' + flag, dict(p3, **{flag: 'ON'}), False)
+    # A stale opt-in must not accidentally carry into a disabled build.
+    configure('cm5_ppc', {'PAULA_HDMI': 'OFF'}, False)
+    defs, sources, _ = configure('cm5_ppc', dict(live, CM5_PAULA_PPC_EXPERIMENTAL='OFF'))
+    assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal

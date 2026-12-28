@@ -24,6 +24,7 @@
 #include "hdmi_audio_runtime.h"
 #ifdef CM5_PAULA_HDMI
 #include "paula_boot.h"
+#include "paula_ppc_policy.h"
 #endif
 #endif
 
@@ -547,7 +548,8 @@ static void cm5_start_runtime_cpu1(volatile uint8_t *lock,
                                   uintptr_t entry)
 {
 #ifdef CM5_PAULA_HDMI
-    if (!paula_boot.enabled || paula_boot.core!=1u || globals.ppc_enable) return;
+    if (!paula_boot.enabled || paula_boot.core!=1u ||
+        !cm5_paula_ppc_allowed(globals.ppc_enable)) return;
 #endif
     of_node_t *diag=dt_find_node("/emu68/diag");
     if (diag && dt_find_property(diag,"async-log")) {

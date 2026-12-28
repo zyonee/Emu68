@@ -1,5 +1,6 @@
 /* Independent fork: BCM2712 HDMI0 Paula runtime. MPL-2.0. */
 #include "support.h"
+#include "globals.h"
 #include "bcm2712_rp1.h"
 #include "hdmi_audio_pcm.h"
 #include "hdmi_audio_live.h"
@@ -32,7 +33,16 @@ void cm5_live_disarm(void)
  * Never clear shared queues if the acknowledgement times out. */
 void cm5_live_guest_reset_begin(void)
 {
-    if (!change(CM5_LIVE_RUN,CM5_LIVE_PAUSE)) return;
+    const enum cm5_live_reset_action action =
+        cm5_live_reset_policy(cm5_live_state(),globals.ppc_enable);
+    if (action==CM5_RESET_DISARM) {
+        /* No queue clearing, allocation or rearm, even if a PPC producer
+         * was already inside capture. Storage remains allocated. */
+        cm5_live_disarm();
+        kprintf("[PAULA] PPC guest reset: audio disabled until full Emu68 reboot\n");
+        return;
+    }
+    if (action!=CM5_RESET_PAUSE || !change(CM5_LIVE_RUN,CM5_LIVE_PAUSE)) return;
     cm5_live_signal();
     const uint64_t start=bcm2712_cntpct();
     while (cm5_live_state()==CM5_LIVE_PAUSE &&
@@ -48,6 +58,9 @@ void cm5_live_guest_reset_begin(void)
  * still parked, including throughout the hardware reset hold interval. */
 void cm5_live_guest_reset_end(void)
 {
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+    if (globals.ppc_enable) return;
+#endif
     if (cm5_live_state()!=CM5_LIVE_PAUSED) return;
     paula_cm5_probe_reset_runtime();
     if (!paula_mirror_enable(NULL)) {

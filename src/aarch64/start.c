@@ -2,6 +2,7 @@
 #include "../bcm2712/hdmi_audio_runtime.h"
 #ifdef CM5_PAULA_HDMI
 #include "../bcm2712/hdmi_audio_live.h"
+#include "../bcm2712/paula_ppc_policy.h"
 #endif
 #endif
 #ifdef PAULA_HDMI
@@ -476,10 +477,15 @@ static void paula_configure_boot(void)
     if (errors & PAULA_BOOT_BAD_PORT) kprintf("[PAULA] Invalid HDMI port; using auto\n");
 #ifdef CM5_PAULA_HDMI
     if (paula_boot.enabled && (paula_boot.core!=1u ||
-        (!paula_boot.port_auto && paula_boot.port!=0u) || globals.ppc_enable)) {
-        kprintf("[PAULA] CM5 requires CPU1, HDMI0/auto and PPC disabled; skipped\n");
+        (!paula_boot.port_auto && paula_boot.port!=0u) ||
+        !cm5_paula_ppc_allowed(globals.ppc_enable))) {
+        kprintf("[PAULA] CM5 CPU/HDMI port/PPC policy rejected; skipped\n");
         paula_boot.enabled=0;
     }
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+    if (paula_boot.enabled && globals.ppc_enable)
+        kprintf("[PAULA] Experimental PPC coexistence; guest reset disables audio until reboot\n");
+#endif
 #endif
     kprintf("[PAULA] Boot: enabled=%d core=%d latency=%d ms port=%s\n",
             paula_boot.enabled,paula_boot.core,paula_boot.latency_ms,
@@ -2255,9 +2261,12 @@ __asm__ volatile(
     /* Save the context to CTX_POINTER_ASM, it will be fetched in main loop */
     __asm__ volatile("mov "CTX_POINTER_ASM", %0"::"r"(&__m68k));
 
-    /* Fire PPC */
+    /* Fire PPC only after the optional audio startup state is published
+     * in coexistence builds. Neither worker needs the other's boot lock. */
     extern spinlock_t PPCStart;
+#ifndef CM5_PAULA_PPC_EXPERIMENTAL
     spinlock_release(&PPCStart);
+#endif
 
 #if defined(CM5_HDMI_RUNTIME_TEST) || defined(CM5_PAULA_HDMI)
     /* All guest context, cache and housekeeping setup has completed.
@@ -2275,6 +2284,9 @@ __asm__ volatile(
         cm5_live_disarm();
 #endif
     }
+#endif
+#ifdef CM5_PAULA_PPC_EXPERIMENTAL
+    spinlock_release(&PPCStart);
 #endif
     /* Start M68k now */
 #ifndef PISTORM_ANY_MODEL

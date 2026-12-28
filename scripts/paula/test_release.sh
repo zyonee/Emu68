@@ -11,6 +11,7 @@ sh scripts/paula/test_cm5_hdmi_pcm.sh
 sh scripts/paula/test_cm5_capture.sh
 sh scripts/paula/test_cm5_cache.sh
 sh scripts/paula/test_cm5_ppc_lock.sh
+sh scripts/paula/test_cm5_ppc_policy.sh
 sh scripts/paula/test_cm5_live.sh
 for test in boot_config startup_overlay analog_filter manual_audio volume_attach \
     period_attach hardware_volume copper_observation chip_observation subframe_timing \
