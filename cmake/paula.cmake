@@ -1,4 +1,4 @@
-# Independent PiStorm32 / BCM2711 Paula HDMI fork feature.
+# Independent PiStorm32 / BCM2711 and BCM2712 Paula HDMI fork feature.
 # See documentation/paula.md for provenance, limitations and build options.
 option(PAULA_CAPTURE "Enable experimental PiStorm32 Paula capture diagnostics" OFF)
 option(PAULA_DIAGNOSTICS "Enable bounded Paula event tracing" OFF)

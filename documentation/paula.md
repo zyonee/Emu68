@@ -4,13 +4,14 @@
 
 **The Paula HDMI integration and its subsequent development in this fork were AI-generated using OpenAI ChatGPT.** Björn Hutmacher (GitHub: `zyonee`) directed the development, defined requirements, selected features, built and tested the generated patches on physical Amiga/PiStorm hardware, and reported results. He is not claiming to have authored the integration code. The AI-generated changes have been iteratively tested; this is not a claim of independent human source-code review.
 
-This work builds on the original **PaulaStorm** project (whose README also identifies it as AI-coded), specifically the supplied `paulastorm-main.zip` snapshot with Git archive ID `8cdf0141ca3c0b797aceb3d190134f8fd5fce6a8`. That project targets PiStorm Classic on a Pi 3A+; this fork adapts the approach to PiStorm32 and BCM2711 HDMI audio. Its Paula renderer derives from [amiga-paula-8364-emulator](https://github.com/akustikrausch/amiga-paula-8364-emulator) by Akustikrausch (Andreas Wendorf). The original MIT copyright notice and license are retained in [`src/raspi/paula/LICENSE`](../src/raspi/paula/LICENSE). Existing Emu68 licensing and attribution are unchanged. The Emu68 source baseline for this integration is `b10239e71f4009dacf387bf6a7a495b2edcae45b`.
+This work builds on the original **PaulaStorm** project (whose README also identifies it as AI-coded), specifically the supplied `paulastorm-main.zip` snapshot with Git archive ID `8cdf0141ca3c0b797aceb3d190134f8fd5fce6a8`. That project targets PiStorm Classic on a Pi 3A+; this fork adapts the approach to PiStorm32 and BCM2711/BCM2712 HDMI audio. Its Paula renderer derives from [amiga-paula-8364-emulator](https://github.com/akustikrausch/amiga-paula-8364-emulator) by Akustikrausch (Andreas Wendorf). The original MIT copyright notice and license are retained in [`src/raspi/paula/LICENSE`](../src/raspi/paula/LICENSE). Existing Emu68 licensing and attribution are unchanged. The Emu68 source baseline for this integration is `b10239e71f4009dacf387bf6a7a495b2edcae45b`.
 
 This is an **independent fork feature**, not an official Emu68 or PiStorm feature or an upstream-supported change. The upstream contributor rules explicitly reject chipset emulation on the PiStorm target and additional magic-address control interfaces. The fork intentionally diverges in these areas; no change to upstream policy or approval is implied. The supported AmigaOS tools check firmware capabilities; historical raw-probe utilities and hardware tests are for the matching development build only.
 
 ## Building and enabling
 
-Use the existing raspi64 / pistorm build procedure and add `-DPAULA_HDMI=ON`. The default build without this option does not include live Paula support. Sample history, early prefetch and the ordered DMA block queue are now mandatory parts of the live build. They were formerly experimental CMake options.
+Use the existing raspi64 / pistorm (BCM2711) or bcm2712 / pistorm
+(BCM2712) build procedure and add `-DPAULA_HDMI=ON`. The default build without this option does not include live Paula support. Sample history, early prefetch and the ordered DMA block queue are now mandatory parts of the live build. They were formerly experimental CMake options.
 
 Install the kernel and matching `overlays/paula.dtbo` to the Pi boot partition. Preserve your existing `config.txt` and other overlays. Add:
 
@@ -26,7 +27,9 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,
 
 See the [overlay reference](overlays.md#pauladtbo) for the complete parameter table. With no overlay, or `enabled=off`, live capture, allocation and the worker are not activated. The optional boot tone is a separate developer feature: a tone-only build (`PAULA_HDMI_TEST=ON`, `PAULA_HDMI=OFF`) can still use HDMI independently of the overlay. In live builds the tone is gated by successful live capture startup.
 
-The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and sub-frame replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 only without PPC emulation. Conflicts disable Paula, never move it to another core.
+The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and sub-frame replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 on BCM2711 only without PPC emulation. BCM2712 supports CPU1 and
+HDMI0 only, and PPC must be off. Conflicts disable Paula, never move it to
+another core. See CM5-E4 below for the tested physical modes and release checks.
 
 ### Migration from development stages
 
@@ -784,7 +787,7 @@ under the development direction of Björn Hutmacher (zyonee). No independent
 human hardware review or physical measurement is claimed.
 
 
-## Stage 8F: release candidate consolidation
+## Stage 8F: release candidate consolidation (BCM2711)
 
 Stage 8F changes guest tools, tests and documentation only. No firmware,
 overlay, FPGA image, renderer, probe ABI, reconstruction defaults, clock
@@ -1052,15 +1055,15 @@ C790/Unicam or hardware Paula replacement.
   unsupported core selection or explicit HDMI1 disables this CM5 feature.
 * Enable with `dtoverlay=paula,enabled=on,core=1,hdmi_port=0,reconstruction=blep`.
   Absent overlay/enable, no live capture or optional CPU1 startup is requested.
-* HDMI0 only, 48 kHz stereo; the C1/C3 validated 1080p60 register state is
-  required. No PHY, video, PLL or clock changes, hotplug or dynamic modeset
+* HDMI0 only, 48 kHz stereo; at D2 the C1/C3 validated 1080p60 register
+  state was required. E2/E3/E3.1 subsequently extended the guard (see E4). No PHY, video, PLL or clock changes, hotplug or dynamic modeset
   support. A visible mode/ownership change or FIFO failure stops the worker
   and disables capture until cold boot. See `PP_MAI_ERROR`: 3 FIFO timeout,
   4 restore failed, 5 PCM failure, 6 changed mode, 7 open/preflight failed.
 * Cache fills run at CPU0 dispatch points, one page per service, using 64
   aligned tagged longword reads after observed Split-Bus idle. A timeout,
   even if recovered by the normal bus machinery, rejects the whole page.
-  This conservative implementation is not yet performance-qualified.
+  This conservative implementation was not yet performance-qualified at D2.
 * The physical reset paths park the audio worker before discarding sample
   and replay metadata. On acknowledgement timeout, disable capture and stop
   rather than reset queues with a potentially active reader.
@@ -1075,3 +1078,113 @@ C790/Unicam or hardware Paula replacement.
   and the CM4 boot tone are excluded from live BCM2712 builds. Host tests
   cover the cache publication model; actual Split-Bus throughput, audio
   quality and reboot behaviour require CM5 hardware validation.
+
+## CM5-E4: dual-platform release candidate
+
+This stage consolidates the CM5 hardware results and tests the transition
+from developer options to the normal live-audio build. It changes no
+renderer, bus, HDMI register programming, CPU allocation, guest ABI or
+overlay parameters. The independent fork remains experimental.
+
+### BCM2712 qualification
+
+The CM5/PiStorm32-Lite A1200 tests through E3.1 covered native module
+playback, AHI Paula playback, mixer controls, multitasking and these
+physical HDMI0 output modes:
+
+| Physical mode | 50 Hz | 60 Hz |
+| --- | --- | --- |
+| 1280x720 | E3 passed | E3 passed |
+| 1280x800 | E3.1 passed | E3.1 passed |
+| 1920x1080 | E3/E3.1 passed | E3 passed |
+
+The E3.1 change fixes the mode-specific sync polarity check for
+1280x800. The host PCM fixtures cover all 26 explicit progressive
+mode signatures; the other 20 combinations are not hardware-qualified.
+Firmware-negotiated modes beyond 1080p are not qualified by the guard.
+The physical HDMI mode is distinct from the guest RTG canvas size.
+
+The E3.1 profiled BLEP snapshots at 1080p50, 1280x800p50 and
+1280x800p60 contain about 7.9 million frames in total, with average
+worker rendering time 0.409–0.415 microseconds per frame and reported
+peak at most 3.056 microseconds. No over-budget frames, event drops,
+cache misses, history failures, MAI errors or guard failures were
+recorded in those snapshots. Two cumulative replay-silent frames
+were reported at 1080p50. This is measured renderer work, not total
+CPU0/cache/HDMI transport load or a guarantee of glitch-free playback.
+
+### Normal build and configuration
+
+For BCM2712 use the normal target build with these additional options
+(explicit OFF values also clear options left in a developer CMake cache):
+
+```sh
+cmake -S . -B build-cm5-master \
+  -DTARGET=bcm2712 -DVARIANT=pistorm \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchains/aarch64-linux-gnu.cmake" \
+  -DCMAKE_INSTALL_PREFIX="$PWD/build-cm5-master/install" \
+  -DENABLE_DISASM=OFF -DENABLE_SWD_68K=OFF \
+  -DPAULA_HDMI=ON -DPAULA_CAPTURE=OFF -DPAULA_HDMI_PORT=0 \
+  -DPAULA_DIAGNOSTICS=OFF -DPAULA_PROFILE=OFF \
+  -DPAULA_SAMPLE_AUDIT=OFF -DPAULA_PCM_CAPTURE=OFF \
+  -DPAULA_HDMI_TEST=OFF -DCM5_HDMI_PROBE=OFF -DCM5_HDMI_TONE=OFF \
+  -DCM5_HDMI_PCM_TEST=OFF -DCM5_HDMI_RUNTIME_TEST=OFF \
+  -DCM5_BOOT_TRACE=OFF -DCM5_PAULA_CAPTURE_TEST=OFF \
+  -DCM5_PAULA_CACHE_TEST=OFF
+cmake --build build-cm5-master -j"$(nproc)"
+cmake --install build-cm5-master
+```
+
+Install Emu68-pistorm5.gz and its matching overlays, keeping the proven
+boot configuration and a backup of the working kernel. For example:
+
+```ini
+kernel=Emu68-pistorm5.gz
+dtoverlay=vc5-hdmi,width=1920,height=1080,refresh=50
+dtoverlay=paula,enabled=on,core=1,hdmi_port=0,reconstruction=blep,latency=50
+```
+
+Use only one active physical mode override. Leave PPC and asynchronous
+logging disabled for CM5 Paula. No boot test tone is expected. Missing
+or disabled Paula overlay leaves audio capture and worker inactive.
+Basic runtime counters, mixer controls, guard checks and failure
+reporting remain present without profiling or diagnostic traces.
+
+CM5 requires dedicated CPU1, HDMI0, progressive RGB 8-bit HDMI
+without scrambling. Unsupported modes, DVI, HDMI1, occupied CPU1 and
+PPC-enabled boot are not supported. Hotplug, physical mode changes
+during audio, other HDMI audio owners and automatic worker migration
+are not supported. The read-only guard is a fail-closed check, not an
+ownership interlock with arbitrary drivers. Cold reboot after changing
+the physical mode. C790/Unicam support is independent of this work.
+
+### Release acceptance
+
+* Run `sh scripts/paula/test_release.sh <previous-tested-ref>` and
+  `sh scripts/paula/test_live_performance.sh` from the source root.
+* Cross-build the normal BCM2712 target and, separately, the BCM2711
+  raspi64/pistorm target with live Paula and developer flags OFF.
+  The latter is a compile check only; no CM4 hardware test is required
+  for this CM5 development stage.
+* On CM5 cold boot with normal live audio at 1080p50 and 1080p60,
+  verify native and AHI Paula playback, mixer changes, multitasking,
+  RTG, storage and USB. Repeat a 1280x800 mode as a polarity regression.
+* Use the matching AmigaOS PaulaPerf utility to save snapshots during
+  active playback. For example, `PaulaPerf > USB:CM5-E4-1080p50.txt`.
+  Decode on the host using
+  `python3 scripts/paula/read_performance.py --cm5 <snapshot>`.
+  Flags 0x7, growing rendered/submitted/nonzero counts, zero MAI
+  error and no latched guard failure are expected. Check drop, replay
+  and cache counters rather than treating FIFO polls as underruns.
+  No active performance interval is normal with profiling OFF.
+* Cold boot without the Paula overlay and verify normal operation and
+  inactive audio/mixer state. Re-enable the overlay for daily use.
+* Tag only the exact source that passes the target build and these
+  hardware checks. Retain the previous CM4 release candidate and its
+  test history; this does not establish CM4 hardware compatibility of
+  the new merged branch or independent Pi 5 compatibility.
+
+No claim of complete hardware Paula accuracy is made: the existing
+CPU-originated register capture, Copper/Blitter observation, replay
+timing, analog response and modulation limitations still apply.

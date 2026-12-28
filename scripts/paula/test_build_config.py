@@ -116,12 +116,28 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${defs}\\n${TARGET_FILES}\\n")
         'src/bcm2712/hdmi_audio_runtime.c', 'src/raspi/paula/paula.cpp',
         'src/raspi/paula/paula_live.cpp', 'src/raspi/paula/paula_boot.c',
         'src/raspi/paula/paula_mirror.c', 'src/raspi/paula/paula_probe.c'}
+    cm5_live_defs, cm5_live_sources = defs, sources
     configure('cm5_live_classic', dict(live, VARIANT='pistorm-classic'), False)
     configure('cm5_live_port1', dict(live, PAULA_HDMI_PORT='1'), False)
     configure('cm5_live_audit', dict(live, PAULA_DIAGNOSTICS='ON', PAULA_SAMPLE_AUDIT='ON'), False)
     configure('cm5_live_cm4_test', dict(live, PAULA_HDMI_TEST='ON'), False)
-    configure('cm5_live_profile_pcm', dict(live, PAULA_DIAGNOSTICS='ON',
+    developer_flags = ('CM5_HDMI_PROBE', 'CM5_HDMI_TONE', 'CM5_HDMI_PCM_TEST',
+                       'CM5_HDMI_RUNTIME_TEST', 'CM5_BOOT_TRACE',
+                       'CM5_PAULA_CAPTURE_TEST', 'CM5_PAULA_CACHE_TEST')
+    for flag in developer_flags:
+        configure('cm5_live_conflict_' + flag, dict(live, **{flag: 'ON'}), False)
+    defs, sources, _ = configure('cm5_live_profile_pcm', dict(live, PAULA_DIAGNOSTICS='ON',
         PAULA_PCM_CAPTURE='ON', PAULA_PROFILE='ON'))
+    assert defs == cm5_live_defs | {'PAULA_DIAGNOSTICS=1', 'PAULA_PCM_CAPTURE=1', 'PAULA_PROFILE=1'}
+    assert sources == cm5_live_sources
+    # Reuse the developer build cache, just as when switching to the RC.
+    defs, sources, _ = configure('cm5_live_profile_pcm', dict(live,
+        PAULA_DIAGNOSTICS='OFF', PAULA_PCM_CAPTURE='OFF', PAULA_PROFILE='OFF'))
+    assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
+    defs, sources, _ = configure('cm5_live_profile_pcm', {'PAULA_HDMI': 'OFF'})
+    assert not defs and not sources
+    defs, sources, _ = configure('cm5_live_profile_pcm', {'PAULA_HDMI': 'ON'})
+    assert (defs, sources) == (cm5_live_defs, cm5_live_sources)
     normal, sources, _ = configure('normal', {'PAULA_HDMI': 'ON'})
     assert STANDARD <= normal and {'PAULA_CAPTURE=1', 'PAULA_HDMI=1'} <= normal
     assert not {'PAULA_DIAGNOSTICS=1', 'PAULA_PROFILE=1', 'PAULA_HDMI_TEST=1'} & normal

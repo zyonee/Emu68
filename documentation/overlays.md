@@ -107,9 +107,9 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto
 | Parameter | Values | Default |
 | --- | --- | --- |
 | `enabled` | `on`, `off` (or bare `enabled` to enable) | off |
-| `core` | 1 or 3 | 1 |
+| `core` | BCM2711: 1 or 3; BCM2712: 1 only | 1 |
 | `latency` | 0–50 milliseconds | 50 |
-| `hdmi_port` | `auto`, `0`, `1` | auto |
+| `hdmi_port` | BCM2711: `auto`, `0`, `1`; BCM2712: `auto`, `0` | auto |
 | `reconstruction` | `default`, `nearest`, `linear`, `cubic`, `sinc`, `blep` | nearest |
 | `volume` | 0–100 percent (linear amplitude) | 100 |
 | `stereo` | 0–100 percent (0 mono, 100 original hard pan) | 100 |
@@ -125,7 +125,11 @@ CPU1 belongs to asynchronous serial logging if enabled; CPU3 belongs to PPC
 emulation if enabled. CPU0 and CPU2 are not supported. An invalid core or a
 conflict disables Paula instead of moving it to another core. Invalid latency
 and HDMI port values fall back to 50 ms and auto, respectively.
-Auto prefers the CMake `PAULA_HDMI_PORT` (normally 0), using the other port if
+On BCM2712, PPC-enabled boots also disable Paula, and auto means HDMI0 only.
+Use the `vc5-hdmi` overlay for supported physical output modes (not RTG
+canvas size); DVI, scrambling and runtime physical mode changes are not
+supported by Paula. See [CM5 release candidate](paula.md#cm5-e4-dual-platform-release-candidate).
+On BCM2711, auto prefers the CMake `PAULA_HDMI_PORT` (normally 0), using the other port if
 its HDMI packet RAM is enabled and the preferred port is not. An explicit port
 never falls back to the other port. HDMI firmware setup and clock requirements
 are unchanged; a busy or unavailable selected port is not driven.
