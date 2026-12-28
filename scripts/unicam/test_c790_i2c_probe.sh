@@ -20,3 +20,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_cli.
 "$tmp/cli"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_pcie_audit.c -o "$tmp/pcie"
 "$tmp/pcie"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_isolation.c -o "$tmp/isolation"
+"$tmp/isolation"

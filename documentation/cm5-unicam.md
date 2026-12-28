@@ -635,3 +635,53 @@ this read-only command on a normal boot. Do not run CAPTURE again
 until the address-validation problem is resolved. Host checks verify
 the register allowlist, size encoding, snapshot comparison and CLI.
 Reference: https://lists.infradead.org/pipermail/linux-arm-kernel/2024-June/938445.html
+
+## CM5-U5D: boot-only PCIe aperture programming rehearsal
+
+U5C found the reserved capture region at 0x3b000000 (8 MiB), with
+BAR1 mapping the MSI target and BAR2 mapping 64 GiB of host memory;
+BAR3 through BAR10 were disabled. PiStorm's RP1 DMA interrupt mirror
+also uses host memory, so do not narrow the aperture from Workbench.
+
+The optional c790-isolation-test overlay requests a bounded BAR2
+programming/readback rehearsal on CPU0 immediately after PCIe2 init,
+before the RP1 PIO firmware client, secondary cores and guest start.
+It also requires c790-dma-test, the exact audited buffer and window
+layout, a valid RP1 chip/link and PCIe capability, idle RP1 DMAC
+channels and no reported endpoint transactions pending. The endpoint
+PCI command bus-master bit is cleared and verified before programming;
+the test waits for the bounded quiet check and a 1 ms settling delay.
+BAR1 is preserved. BAR2 is temporarily narrowed to the 8 MiB region
+(PCIe 0x10_3b000000 -> physical 0x3b000000), read back and restored.
+The endpoint command is restored only after the original window has
+been verified. A failed restore stops boot rather than continuing
+with a potentially broken mapping. There is no CSI or DMA operation,
+no buffer access and no change to the CAPTURE address gate.
+
+Build the kernel and compile the two development overlays separately
+with dtc. Use both overlays, without legacy unicam, on a cold boot:
+
+    dtoverlay=c790-dma-test
+    dtoverlay=c790-isolation-test
+
+After Workbench starts, using the updated tool:
+
+    USB:C790Probe DMAAUDIT > USB:CM5-U5D.txt
+
+The c790-isolation-result property contains 22 native big-endian
+32-bit cells: version, result, base, original command, disabled command,
+restored command, original DMAC_CHEN; then three five-word snapshots
+(original, narrowed, restored), each LO/HI/REMAP_LO/REMAP_HI/MISC.
+Result 0 means matching readback and successful restoration; 1 = unmet
+precondition, 2 = bus-master disable readback mismatch, 3 = quiet
+timeout, 4 = aperture readback mismatch (restored), 5 = fatal restore
+failure (boot stops). Snapshots not reached remain zero.
+This rehearsal does not prove that the PCIe fabric actually rejects
+out-of-window requests or that all posted transactions drained.
+
+Do not run INIT or CAPTURE for this test. If boot fails, power off,
+remove the isolation overlay, restore the known-good kernel if needed
+and cold boot. Remove the isolation overlay after the test in any
+case. Host tests use a register model; kernel compilation and physical
+readback must be validated on the target. No isolated streaming is
+authorized by a successful rehearsal alone.

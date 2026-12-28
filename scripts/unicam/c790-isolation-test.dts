@@ -1,0 +1,15 @@
+/dts-v1/;
+/plugin/;
+
+/* Explicit opt-in; requires c790-dma-test as a separate overlay.
+ * Boot-time PCIe readback rehearsal only, no DMA capture. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-isolation-test = <1>;
+            };
+        };
+    };
+};

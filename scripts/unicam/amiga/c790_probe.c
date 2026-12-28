@@ -492,6 +492,12 @@ static int dma_audit(void)
     uint32_t base;
     unsigned i;
     if(dma_info(&base)) return 20;
+    APTR key=open_key("/emu68");
+    dump_prop(key,"c790-isolation-test",0);
+    puts("Isolation result cells: version/result/base/command-before/disabled/after/DMAC,");
+    puts("then before/narrow/restored windows: LO HI REMAP_LO REMAP_HI MISC.");
+    dump_prop(key,"c790-isolation-result",0);
+    close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
     printf("PCIE2 MISC=%08lx STATUS=%08lx REV=%08lx UBUS=%08lx\n",
@@ -781,7 +787,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5C");
+    puts("C790Probe CM5-U5D");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

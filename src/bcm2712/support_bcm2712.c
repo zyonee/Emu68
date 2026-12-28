@@ -1463,6 +1463,118 @@ void bcm2712_dmac_start_pio_rx_ring(uint32_t ch, uint32_t sm_rx, uint64_t ring_p
  * ========================================================================= */
 extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 
+#include "c790_isolation_test.h"
+extern void dt_rem_property(of_node_t *,of_property_t *);
+
+/* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
+ * client, secondary cores and guest are started. Cold boot only. */
+static uintptr_t c790_iso_ep;
+static unsigned c790_iso_cap;
+
+static uint32_t c790_iso_mmio_read(unsigned off)
+{
+    return rd32le(BCM2712_BCM2712_PCIE2_VA+off);
+}
+static void c790_iso_mmio_write(unsigned off,uint32_t v)
+{
+    wr32le(BCM2712_BCM2712_PCIE2_VA+off,v);
+    dsb();
+}
+static uint16_t c790_iso_command(void)
+{
+    return rd16le(c790_iso_ep+PCI_COMMAND);
+}
+static void c790_iso_set_command(uint16_t command)
+{
+    wr16le(c790_iso_ep+PCI_COMMAND,command);
+    dsb();
+}
+static int c790_iso_quiet(void)
+{
+    return pcie2_link_is_up() &&
+           !(rd32le(BCM2712_RP1_DMAC_VA+DMAC_CHEN_OFF)&0xffu) &&
+           !(rd16le(c790_iso_ep+c790_iso_cap+0x0au)&0x20u);
+}
+static void c790_iso_delay(unsigned us)
+{
+    bcm2712_udelay(us);
+}
+static bool c790_iso_marker(of_node_t *node,const char *name)
+{
+    of_property_t *p=dt_find_property(node,name);
+    return p && p->op_value && p->op_length==4 &&
+           *(const uint32_t *)p->op_value==1u;
+}
+static void c790_iso_boot(void)
+{
+    of_node_t *node=dt_find_node("/emu68");
+    if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
+    struct c790_iso_report r={0};
+    r.version=1;
+    r.result=C790_ISO_PRECONDITION;
+    of_property_t *p=dt_find_property(node,"unicam-mem");
+    if(!c790_iso_marker(node,"c790-dma-test") ||
+       dt_find_node("/emu68/unicam") ||
+       !p || !p->op_value || p->op_length!=8) goto report;
+    const uint32_t *reg=p->op_value;
+    r.base=reg[0];
+    if(reg[0]!=0x3b000000u || reg[1]!=0x00800000u ||
+       !pcie2_link_is_up() ||
+       rd32le(BCM2712_RP1_SYSINFO_VA)!=BCM2712_RP1_C0_CHIP_ID ||
+       rd32le(BCM2712_BCM2712_PCIE2_VA+PCIE_MISC_REVISION)!=0x500u)
+        goto report;
+    /* Require the exact audited MSI window and all other windows disabled. */
+    if(c790_iso_mmio_read(0x402c)!=0xfffff01cu ||
+       c790_iso_mmio_read(0x4030)!=0xffu ||
+       c790_iso_mmio_read(0x40ac)!=0x00130001u ||
+       c790_iso_mmio_read(0x40b0)!=0x10u ||
+       c790_iso_mmio_read(0x403c)!=0 ||
+       c790_iso_mmio_read(0x4040)!=0 ||
+       c790_iso_mmio_read(0x40bc)!=0 ||
+       c790_iso_mmio_read(0x40c0)!=0) goto report;
+    for(unsigned i=0;i<7;++i) {
+        if(c790_iso_mmio_read(0x40d4+8u*i) ||
+           c790_iso_mmio_read(0x40d8+8u*i) ||
+           c790_iso_mmio_read(0x410c+8u*i) ||
+           c790_iso_mmio_read(0x4110+8u*i)) goto report;
+    }
+    {
+        const uint32_t selector=c790_iso_mmio_read(PCIE_EXT_CFG_INDEX);
+        c790_iso_ep=pcie2_map_conf(1,0,0);
+        c790_iso_cap=0;
+        unsigned cap=rd8(c790_iso_ep+0x34u);
+        for(unsigned i=0;i<32 && cap>=0x40 && cap<=0xf0 && !(cap&3);++i) {
+            if(rd8(c790_iso_ep+cap)==0x10u) {
+                c790_iso_cap=cap;
+                break;
+            }
+            cap=rd8(c790_iso_ep+cap+1u);
+        }
+        r.dmac_before=rd32le(BCM2712_RP1_DMAC_VA+DMAC_CHEN_OFF);
+        if(c790_iso_cap) {
+            const struct c790_iso_ops o={c790_iso_mmio_read,c790_iso_mmio_write,
+                c790_iso_command,c790_iso_set_command,c790_iso_quiet,c790_iso_delay};
+            c790_iso_run(&o,&r);
+        }
+        c790_iso_mmio_write(PCIE_EXT_CFG_INDEX,selector);
+    }
+report:
+    kprintf("[C790] PCIe isolation rehearsal result=%u base=%08x\n",r.result,r.base);
+    if(r.result==C790_ISO_RESTORE_FATAL) {
+        kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
+        for(;;) __asm__ volatile("wfe");
+    }
+    /* Native big-endian cell array, copied by dt_add_property. No duplicate
+     * user-supplied result is accepted by the guest diagnostic. */
+    p=dt_find_property(node,"c790-isolation-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-isolation-result");
+    }
+    dt_add_property(node,"c790-isolation-result",&r,sizeof r);
+}
+
+
 void platform_init(void) {
     /*
      * Note:
@@ -1483,6 +1595,8 @@ void platform_init(void) {
 
     if (bcm2712_pcie2_rp1_init() != 0) {
         kprintf("[PI5] FATAL: bcm2712_pcie2_rp1_init failed!\n");
+    } else {
+        c790_iso_boot();
     }
     if (bcm2712_rp1_pio_fw_init() != 0) {
         kprintf("[PI5] FATAL: bcm2712_rp1_pio_fw_init failed!\n");
