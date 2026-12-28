@@ -13,6 +13,7 @@
 #include <string.h>
 #include "c790_i2c_probe.h"
 #include "c790_bridge.h"
+#include "c790_rxcheck.h"
 
 static APTR dtbase;
 
@@ -133,7 +134,8 @@ static void dump_symbol(APTR symbols, const char *name)
 
 /* Only the verified CM4 carrier routing on CM5 is supported here.
  * RP1 registers are little endian, while this guest is big endian.
- * Do not read FIFO data, clear-on-read interrupt registers or CSI blocks. */
+ * Avoid FIFO data and clear-on-read interrupt registers.
+ * RXCHECK gates CSI reads on clocks and mux. */
 static uint32_t read_le32(uint32_t address)
 {
     return __builtin_bswap32(*(volatile const uint32_t *)(uintptr_t)address);
@@ -160,8 +162,8 @@ static int match_cells(APTR key, const char *name,
     return 1;
 }
 
-static int symbol_reg_matches(APTR symbols, const char *name,
-                              const uint32_t *cells, unsigned count)
+static int symbol_reg_matches_mode(APTR symbols, const char *name,
+                              const uint32_t *cells, unsigned count, int disabled)
 {
     ULONG n;
     const unsigned char *path = property(symbols, name, &n);
@@ -171,8 +173,18 @@ static int symbol_reg_matches(APTR symbols, const char *name,
         path[n-1] != 0 || memchr(path, 0, n-1)) return 0;
     key = open_key((const char *)path);
     ok = match_cells(key, "reg", cells, count);
+    if (ok && disabled) {
+        const unsigned char *status = property(key, "status", &n);
+        ok = status && n == 9 && !memcmp(status, "disabled", 9);
+    }
     close_key(key);
     return ok;
+}
+
+static int symbol_reg_matches(APTR symbols, const char *name,
+                              const uint32_t *cells, unsigned count)
+{
+    return symbol_reg_matches_mode(symbols,name,cells,count,0);
 }
 
 /* U3: never hold Forbid across a DOS delay or output. Each register
@@ -219,20 +231,23 @@ static int bridge_status(void)
     static const struct { const char *name; uint16_t reg; unsigned n; } regs[]={
         {"CHIPID",0x0000,2},{"CONFCTL",0x0004,2},
         {"PLLCTL0",0x0020,2},{"PLLCTL1",0x0022,2},
-        {"CSI_STATUS",0x0410,4},{"HPD_CTL",0x8544,1},
+        {"CSI_STATUS",0x0410,4},{"CSI_ERR",0x044c,4},{"HPD_CTL",0x8544,1},
         {"EDID_MODE",0x85c7,1},{"EDID_LEN",0x85ca,2}
     };
-    uint32_t first,last,vi,w,h,f,v;
+    uint32_t first,last,vi,w,h,f,v,ht,vt;
     unsigned i;
     for (i=0;i<sizeof(regs)/sizeof(regs[0]);++i) {
         if (!bridge_value(regs[i].reg,regs[i].n,&v)) return 20;
         printf("%-12s %08lx\n",regs[i].name,(unsigned long)v);
+        if (regs[i].reg==0x0410)
+            printf("CSI TXACT=%u\n",!!(v&0x200u));
         if (i==0 && (v&0xff00u)) {
             puts("Unexpected bridge ID."); return 20;
         }
     }
     if (!bridge_value(0x8520,1,&first)||!bridge_value(0x8522,1,&vi)||
         !bridge_value(0x8582,2,&w)||!bridge_value(0x8588,2,&h)||
+        !bridge_value(0x858a,2,&ht)||!bridge_value(0x858c,2,&vt)||
         !bridge_value(0x85a1,2,&f)||!bridge_value(0x8520,1,&last)) return 20;
     printf("SYS_STATUS first=%02lx last=%02lx; VI_STATUS1=%02lx\n",
            (unsigned long)first,(unsigned long)last,(unsigned long)vi);
@@ -241,11 +256,15 @@ static int bridge_status(void)
     w&=0x1fff; h&=0x1fff; f&=0x3ff;
     printf("Measured active=%lux%lu interlaced=%u interval=%lu (0.1ms)\n",
            (unsigned long)w,(unsigned long)h,!!(vi&1u),(unsigned long)f);
-    if ((first&0x87u)==0x87u && (last&0x87u)==0x87u &&
-        w==720 && h==576 && !(vi&1u) && f>=195 && f<=205)
+    printf("Measured total=%lux%lu (raw V_SIZE=%04lx)\n",
+           (unsigned long)(ht&0x1fffu),(unsigned long)((vt&0x3fffu)/2u),
+           (unsigned long)vt);
+    if ((first&0x87u)!=0x87u || (last&0x87u)!=0x87u || !w || !h || !f)
+        puts("LINK: lock or timing unavailable; fields may be stale.");
+    else if (w==720 && h==576 && !(vi&1u) && f>=195 && f<=205)
         puts("LINK: 720x576 progressive ~50Hz candidate; no capture attempted.");
     else
-        puts("LINK: not confirmed as 720x576p50; timing fields may be stale.");
+        puts("LINK: locked, non-576p50 timing candidate; no capture attempted.");
     return 0; /* distinguish successful register access from incoming lock */
 }
 
@@ -268,6 +287,40 @@ static int bridge_init(void)
     return bridge_status();
 }
 
+static int receiver_status(void)
+{
+    static const char *const phy[]={"VERSION","N_LANES","RESETN",
+        "SHUTDOWNZ","RSTZ","RX","STOPSTATE"};
+    static const char *const csi[]={"STATUS","IRQ_MASK","CTRL",
+        "CH0_CTRL","CH1_CTRL","CH2_CTRL","CH3_CTRL"};
+    struct c790_rx_snapshot r;
+    unsigned i;
+    int result=bridge_status();
+    if (result) return result;
+    r=c790_rxcheck(read_le32);
+    printf("CLK_SYS CTRL=%08lx DIV=%08lx SEL=%08lx\n",
+           (unsigned long)r.sys[0],(unsigned long)r.sys[1],(unsigned long)r.sys[2]);
+    printf("CLK_MIPI0_CFG CTRL=%08lx DIV=%08lx SEL=%08lx\n",
+           (unsigned long)r.mipi[0],(unsigned long)r.mipi[1],(unsigned long)r.mipi[2]);
+    if (!r.level) {
+        puts("CSI0 reads skipped: clock preconditions not met.");
+        return 0;
+    }
+    printf("MIPI0_CFG=%08lx\n",(unsigned long)r.mux);
+    if (r.level==1) {
+        puts("CSI0 reads skipped: mux not confirmed as CSI.");
+        return 0;
+    }
+    printf("MIPI0 INTE=%08lx INTS=%08lx\n",
+           (unsigned long)r.irq_enable,(unsigned long)r.irq_status);
+    for (i=0;i<7;++i) {
+        printf("DPHY %-10s %08lx\n",phy[i],(unsigned long)r.phy[i]);
+        printf("CSI0 %-10s %08lx\n",csi[i],(unsigned long)r.csi[i]);
+    }
+    puts("Receiver snapshot only. No capture, clock or receiver writes.");
+    return 0;
+}
+
 static int register_preflight(int mode)
 {
     static const uint32_t mapping[] = {
@@ -280,6 +333,11 @@ static int register_preflight(int mode)
     };
     static const uint32_t i2c6[] = {
         0xc0, 0x40088000u, 0, 0x1000
+    };
+    static const uint32_t clocks[] = {0xc0,0x40018000u,0,0x10038u};
+    static const uint32_t csi0[] = {
+        0xc0,0x40110000u,0,0x100u,0xc0,0x40114000u,0,0x100u,
+        0xc0,0x40120000u,0,0x100u,0xc0,0x40124000u,0,0x1000u
     };
     static const struct { unsigned off; const char *name; } regs[] = {
         {0x00, "IC_CON"}, {0x04, "IC_TAR"},
@@ -300,6 +358,9 @@ static int register_preflight(int mode)
     key = open_key("/__symbols__");
     ok = ok && symbol_reg_matches(key, "rp1_gpio", gpio, 12) &&
          symbol_reg_matches(key, "i2c_csi_dsi0", i2c6, 4);
+    if (mode==4)
+        ok = ok && symbol_reg_matches(key,"rp1_clocks",clocks,4) &&
+             symbol_reg_matches_mode(key,"rp1_csi0",csi0,16,1);
     close_key(key);
     if (!ok) {
         puts("Unexpected RP1 mappings; no MMIO accessed.");
@@ -319,6 +380,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
+    if (mode==4) return receiver_status();
     if (mode==1) {
         const struct c790_io io = {read_le32, write_le32};
         struct c790_report r;
@@ -395,11 +457,12 @@ int main(int argc, char **argv)
     int read_id = argc == 2 && !strcmp(argv[1], "READID");
     int init = argc == 2 && !strcmp(argv[1], "INIT");
     int status = argc == 2 && !strcmp(argv[1], "STATUS");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS]");
+    int rxcheck = argc == 2 && !strcmp(argv[1], "RXCHECK");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK]");
         return 20;
     }
-    puts("C790Probe CM5-U3");
+    puts("C790Probe CM5-U4A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -430,8 +493,8 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (mmio_requested || read_id || init || status)
-        return register_preflight(init?2:status?3:read_id?1:0);
+    if (mmio_requested || read_id || init || status || rxcheck)
+        return register_preflight(rxcheck?4:init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");

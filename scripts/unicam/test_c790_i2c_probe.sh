@@ -6,3 +6,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_i2c_
 "$tmp/test"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_bridge.c -o "$tmp/bridge"
 "$tmp/bridge"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rxcheck.c -o "$tmp/rx"
+"$tmp/rx"

@@ -212,3 +212,52 @@ https://github.com/michalsc/unicam.resource/blob/8b990d857b95ce8fbd21369ece80e1a
 
 Reference for measurement register masks:
 https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743_regs.h
+
+## CM5-U4A: incoming timing and receiver preflight
+
+U3 passed on the CM5 Lite (78 steps, EDID readback and transmitter
+enable verified). Two independent reports showed SYS_STATUS=0x8f,
+CSI_STATUS=0x1244, active 800x601 progressive, interval 168 (0.1 ms).
+The receiver reports a locked DVI-mode signal, not the requested
+720x576p50 EDID mode. The reported active dimensions are not yet
+verified against CSI packet geometry. Do not silently round the height
+to 600 or assume a 576-line DMA buffer is safe.
+
+U4A adds the total timing fields and CSI transmitter status and errors
+to the existing status output. RXCHECK additionally validates the
+published RP1 clock and CSI0 register windows and requires the CSI0
+DT node to be disabled. It reads system and MIPI0 configuration clock
+control/divider/selection first. If either clock is not confirmed
+enabled, no receiver registers are read. If both are enabled, check
+the CSI/DSI mux before reading the bounded CSI0 and DPHY register list.
+The tool does not write those registers, clear interrupts, reset
+hardware, change clocks, configure DMA or enable display output.
+The I2C claim/read/restore procedure remains as in U3.
+
+Host:
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+
+Copy C790Probe to USB:. With the existing unicam overlay disabled,
+run INIT if the bridge has lost its configuration since U3.
+Then, with the original HDMI source/mode unchanged:
+
+    USB:C790Probe RXCHECK > USB:CM5-U4A.txt
+
+If the input source offers 720x576p50, an additional RXCHECK snapshot
+in that mode is useful. Do not change the Pi's HDMI output mode for
+this purpose. A clock/mux skip is an expected diagnostic result, not
+a failed test. Neither a locked input nor a register snapshot proves
+that the CSI receiver is functional or that a frame was captured.
+No kernel rebuild is needed.
+
+Host tests verify the read allowlist and skip paths; actual register
+access and guest compilation still require target validation. Before
+DMA capture, validate receiver clock and reset sequencing, lane speed,
+packet geometry, DMA bus address translation, cache coherency and
+buffer bounds.
+
+Register references:
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/clk/clk-rp1.c
+* https://github.com/raspberrypi/linux/tree/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743_regs.h
