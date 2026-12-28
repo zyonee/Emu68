@@ -36,9 +36,6 @@ void cm5_live_guest_reset_begin(bool ppc_paused)
     paula_cm5_mirror_disable();
 }
 
-bool cm5_live_reset_active(void)
-{ return cm5_live_state()==CM5_LIVE_RUN; }
-
 bool cm5_live_reset_pending(void)
 { return cm5_live_state()==CM5_LIVE_PAUSED; }
 

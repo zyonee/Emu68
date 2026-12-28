@@ -1325,21 +1325,3 @@ reset paths. Physical CM5 validation is required for both software and
 keyboard warm resets, sustained playback after reset, and PPC execution.
 No physical CM4 validation. Existing non-PPC warm reset rearm still
 uses the CPU1 acknowledgement, now after overlay/JIT restore.
-
-### CM5-P5.1: bounded PPC reset acknowledgement diagnosis
-
-P5 hardware snapshots showed audio permanently disarmed at the first reset,
-before recording a CPU3 pause acknowledgement (flags 0x0001fbff before,
-0x0001ffff after), without HDMI or capture errors. They cannot distinguish
-a timeout from CPU3 not being marked running. Test a five-second PPC
-pause deadline only for an active experimental CM5 Paula/PPC session.
-The original 200 ms deadline remains for all other reset callers,
-including cold boot, stopped audio and ordinary no-Paula configurations.
-A fresh parked acknowledgement remains mandatory. Never rearm based on
-elapsed time, JIT exit alone, or diagnostic flags. Extra sticky flags in the
-existing P3B1 status word distinguish extended wait, not running, missing
-PPC context, timeout with JIT running, and timeout after JIT exit.
-These classify observed state, not the underlying cause. The helper's
-host tests cover slow cleanup, missing acknowledgement, both timeout
-classes and timer wrap. This is a hardware diagnosis and bounded deadline
-experiment, not a verified warm-reset fix.

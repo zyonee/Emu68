@@ -16,7 +16,6 @@
 #include <emu68/LRUCache>
 
 #include "PPC.h"
-#include "ppc_reset_pause.h"
 #include "A64.h"
 #include "intc.h"
 #include "disasm.h"
@@ -422,41 +421,35 @@ static volatile uint32_t g_ppc_running = 0u;
 static volatile uint32_t g_ppc_paused  = 0u;
 static volatile uint32_t g_ppc_resume  = 0u;
 
-static bool ppc_reset_running(void)
-{ return __atomic_load_n(&g_ppc_running, __ATOMIC_ACQUIRE)!=0; }
-static bool ppc_reset_paused(void)
-{ return __atomic_load_n(&g_ppc_paused, __ATOMIC_ACQUIRE)!=0; }
-static uint64_t ppc_reset_ticks(void)
+extern "C" bool PPC_PauseForResetChecked(void)
 {
-    uint64_t now;
-    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
-    return now;
-}
-static void ppc_reset_relax(void) { __asm__ volatile("yield"); }
-
-extern "C" enum ppc_reset_pause_result PPC_PauseForResetBounded(unsigned timeout_ms)
-{
-    if (!ppc_reset_running()) return PPC_RESET_NOT_RUNNING;
-    if (!g_ppc_state) return PPC_RESET_NO_CONTEXT;
+    if (!__atomic_load_n(&g_ppc_running, __ATOMIC_ACQUIRE) || !g_ppc_state) {
+        return false;
+    }
     __atomic_store_n(&g_ppc_paused, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ppc_resume, 0u, __ATOMIC_RELEASE);
     g_ppc_state->INT.RESET = 1u;
     __asm__ volatile("dsb sy; sev" ::: "memory");
 
-    uint64_t frq;
+    uint64_t frq, t0, now;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
-    const enum ppc_reset_pause_result result=ppc_reset_wait(
-        frq*timeout_ms/1000ULL,ppc_reset_ticks,ppc_reset_paused,
-        ppc_reset_running,ppc_reset_relax);
-    if (result!=PPC_RESET_ACK)
-        kprintf("[PPC] WARNING: PauseForReset timeout!\n");
-    return result;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(t0));
+    uint64_t limit = frq / 5ULL; /* 200 ms safety timeout */
+    while (!__atomic_load_n(&g_ppc_paused, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+        if ((now - t0) >= limit) {
+            kprintf("[PPC] WARNING: PauseForReset timeout!\n");
+            return false;
+        }
+        __asm__ volatile("yield");
+    }
+    return true; /* Fresh acquire of CPU3's parked acknowledgement. */
 }
 
-/* Keep the upstream 200 ms deadline for all ordinary callers. */
+/* Preserve the upstream interface and timeout behavior for other callers. */
 extern "C" void PPC_PauseForReset(void)
 {
-    (void)PPC_PauseForResetBounded(200u);
+    (void)PPC_PauseForResetChecked();
 }
 
 extern "C" void PPC_ResumeAfterReset(void)

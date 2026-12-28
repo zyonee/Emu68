@@ -27,7 +27,6 @@ cm5_live_reset_policy(unsigned state, unsigned ppc_enabled, bool ppc_paused)
 void cm5_live_arm(void);
 void cm5_live_disarm(void);
 void cm5_live_guest_reset_begin(bool ppc_paused);
-bool cm5_live_reset_active(void);
 bool cm5_live_reset_pending(void);
 void cm5_live_guest_reset_end(bool ppc_paused, bool link_ready);
 void bcm2712_hdmi_live_worker(void);

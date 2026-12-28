@@ -1210,8 +1210,7 @@ static void bcm2712_mask_all_gic_spis(void) {
 extern void PPC_PauseForReset(void);
 extern void PPC_ResumeAfterReset(void);
 #if defined(CM5_PAULA_HDMI) && defined(CM5_PAULA_PPC_EXPERIMENTAL)
-#include "ppc_reset_pause.h"
-#include "../bcm2712/paula_boot_diag.h"
+extern bool PPC_PauseForResetChecked(void);
 #endif
 
 /* Preserve normal reset behavior; only the experimental audio path consumes
@@ -1219,21 +1218,8 @@ extern void PPC_ResumeAfterReset(void);
 static bool bcm2712_pause_reset_workers(void)
 {
 #if defined(CM5_PAULA_HDMI) && defined(CM5_PAULA_PPC_EXPERIMENTAL)
-    if (globals.ppc_enable && cm5_live_reset_active()) {
-        cm5_boot_flag(CM5_BF_RESET_EXTENDED_WAIT);
-        const enum ppc_reset_pause_result result=PPC_PauseForResetBounded(5000u);
-        switch (result) {
-            case PPC_RESET_NOT_RUNNING:
-                cm5_boot_flag(CM5_BF_RESET_PPC_NOT_RUNNING); break;
-            case PPC_RESET_NO_CONTEXT:
-                cm5_boot_flag(CM5_BF_RESET_PPC_NO_CONTEXT); break;
-            case PPC_RESET_TIMEOUT_RUNNING:
-                cm5_boot_flag(CM5_BF_RESET_PPC_TIMEOUT_RUNNING); break;
-            case PPC_RESET_TIMEOUT_CLEANUP:
-                cm5_boot_flag(CM5_BF_RESET_PPC_TIMEOUT_CLEANUP); break;
-            case PPC_RESET_ACK: break;
-        }
-        const bool paused = result==PPC_RESET_ACK;
+    if (globals.ppc_enable) {
+        const bool paused = PPC_PauseForResetChecked();
         cm5_live_guest_reset_begin(paused);
         return paused;
     }

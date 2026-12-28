@@ -28,12 +28,10 @@ int main(void)
     cm5_boot_flag(CM5_BF_CPU3_TIMED_WAIT);
     cm5_boot_flag(CM5_BF_CPU3_ENTRY|CM5_BF_CPU3_INIT_BEGIN);
     cm5_boot_flag(CM5_BF_CPU3_INIT_DONE|CM5_BF_CPU3_RELEASED);
-    cm5_boot_flag(CM5_BF_RESET_EXTENDED_WAIT | CM5_BF_RESET_PPC_TIMEOUT_CLEANUP);
     paula_cm5_probe_reset_runtime();
     assert(paula_probe_get(PP_CM5_BOOT_FLAGS)==(63u|CM5_BF_RESET_DISARM|
         CM5_BF_CPU3_TIMED_WAIT|CM5_BF_CPU3_ENTRY|CM5_BF_CPU3_INIT_BEGIN|
-        CM5_BF_CPU3_INIT_DONE|CM5_BF_CPU3_RELEASED|
-        CM5_BF_RESET_EXTENDED_WAIT|CM5_BF_RESET_PPC_TIMEOUT_CLEANUP));
+        CM5_BF_CPU3_INIT_DONE|CM5_BF_CPU3_RELEASED));
     assert(paula_probe_get(PP_CM5_BOOT_CPU3_RC)==(uint32_t)-4);
 #else
     assert(!paula_probe_get(PP_CM5_BOOT_MAGIC));

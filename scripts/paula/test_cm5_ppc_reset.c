@@ -70,7 +70,7 @@ int main(void)
     cm5_live_guest_reset_begin(false);
     cm5_live_guest_reset_end(false,false);
     assert(control==CM5_LIVE_IDLE && !capture && !flags && !probe_clears);
-    assert(!cm5_live_reset_pending() && !cm5_live_reset_active());
+    assert(!cm5_live_reset_pending());
     init(CM5_LIVE_PAUSED,true,true);
     ppc_parked=true;
     cm5_live_guest_reset_begin(true);
@@ -84,9 +84,7 @@ int main(void)
                 for (unsigned link=0; link<2; ++link) {
                     init(CM5_LIVE_RUN,ppc,cpu1);
                     ppc_parked=cpu3;
-                    assert(cm5_live_reset_active());
                     cm5_live_guest_reset_begin(cpu3);
-                    assert(!cm5_live_reset_active());
                     assert(!probe_clears && !mirror_clears && !capture);
                     assert(cm5_live_reset_pending()==(cpu1 && (!ppc || cpu3)));
                     cm5_live_guest_reset_end(cpu3,link);
