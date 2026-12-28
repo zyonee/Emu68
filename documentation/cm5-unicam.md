@@ -150,3 +150,65 @@ References:
 * https://github.com/torvalds/linux/blob/master/drivers/i2c/busses/i2c-designware-master.c
 * https://github.com/torvalds/linux/blob/master/drivers/media/i2c/tc358743.c
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/tc358743-overlay.dts
+
+## CM5-U3: C790 bridge initialization and incoming HDMI status
+
+U2B passed on the CM5 Lite: I2C6 type 0x44570140, no abort, empty
+FIFOs, CHIPID 0x0000 (revision 0), and verified restoration.
+
+U3 generalizes the same validated transfer path to bounded register
+transactions of up to 16 payload bytes, with a temporary controller
+claim and restoration for each transaction. It uses the hardware
+register settings and exact 256-byte 576p EDID data from the existing
+C790 profile (michalsc/unicam.resource src/c790.c revision 8b990d857b95).
+The existing one-lane RGB888 configuration is retained, not replaced
+with a new PLL or two-lane policy. Both EDID checksums and all programmed
+EDID bytes are verified before the final TX-buffer enable. Each
+transaction must succeed, and TX enable must read back. The two
+200 ms waits and one 20 ms wait are rounded conservatively to DOS ticks.
+No Amiga task is forbidden during waits or output logging.
+
+Build on the host:
+
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+
+With the C790 attached and its HDMI input connected to the usual native
+video source, copy the new tool to USB: and run on the Amiga:
+
+    USB:C790Probe INIT > USB:CM5-U3-init.txt
+
+The INIT option intentionally programs the bridge and leaves that
+configuration active so the next capture stage can use it. It does NOT
+configure the RP1 CSI receiver, DMA, HVS, display output, audio output,
+kernel, or overlays. Normal RTG continues unchanged. A failure during
+initialization may leave the bridge partially programmed: power-cycle
+before retrying (also power-cycle the bridge if independently powered).
+No recovery I2C writes are attempted after the first failed step.
+
+After the source has settled, read its live status without bridge
+configuration writes:
+
+    USB:C790Probe STATUS > USB:CM5-U3-status.txt
+
+INIT result=0 plus INIT PASS means the profile and EDID/TX readback
+passed. LINK is independent: 5V, TMDS, RX PLL and sync, active dimensions,
+interlace and measured frame interval. A 720x576 progressive ~50 Hz
+candidate requires matching status flags before and after the timing
+reads. Fields can be stale if lock is absent. Neither a bridge ID nor
+a timing candidate is proof of successful CSI capture. The other
+original C790Probe modes are unchanged.
+
+INIT result codes: 0=OK, 1=chip-ID failure, 2=register write failed,
+3=EDID write failed, 4=EDID or TX readback failed. Any I2C transaction
+failure also logs the existing U2B transfer result and restore state.
+
+No kernel recompilation is required. Target hardware and cross-compiler
+validation are still required; host mocks exercise actual I2C command
+packing, profile progression, failures and EDID verification.
+
+Reference for the numeric bridge profile and EDID:
+https://github.com/michalsc/unicam.resource/blob/8b990d857b95ce8fbd21369ece80e1afafb8976c/src/c790.c
+
+Reference for measurement register masks:
+https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743_regs.h

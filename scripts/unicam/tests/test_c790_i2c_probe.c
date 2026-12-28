@@ -5,9 +5,9 @@
 #include "../amiga/c790_i2c_probe.h"
 
 enum { GOOD, BUSY, WRONG_MUX, NACK, NO_STOP, NO_ENABLE, LOW_BUS,
-       NO_DISABLE, WRONG_ID };
+       NO_DISABLE, WRONG_ID, BURST_WRITE, BURST_READ };
 static unsigned scenario, writes, commands, read_count, rx_count;
-static uint32_t regs[64], ctrl[20], pads[20], cmds[4];
+static uint32_t regs[64], ctrl[20], pads[20], cmds[18];
 static uint32_t rd(uint32_t a)
 {
     if (a==C790_RIO_IN)
@@ -20,6 +20,7 @@ static uint32_t rd(uint32_t a)
     if (o==C790_DATA) {
         assert(rx_count);
         --rx_count;
+        if (scenario==BURST_READ) return read_count++;
         return ++read_count==1 ? 0x01 : scenario==WRONG_ID ? 0xa5 : 0;
     }
     if (o==C790_RXFLR) return rx_count;
@@ -57,9 +58,14 @@ static void wr(uint32_t a, uint32_t v)
     }
     if (o==C790_DATA) {
         assert(regs[C790_EN_STATUS/4]&&regs[C790_MASK/4]==0);
-        assert(commands<4);
+        assert(commands<18);
         cmds[commands++]=v;
-        if (commands==4) {
+        if (scenario==BURST_WRITE||scenario==BURST_READ) {
+            if (commands==18) {
+                rx_count=scenario==BURST_READ?16:0;
+                regs[C790_RAW/4]=0x200;
+            }
+        } else if (commands==4) {
             if (scenario==NACK) {
                 regs[C790_RAW/4]=0x40;
                 regs[C790_ABRT/4]=1;
@@ -112,5 +118,28 @@ int main(void)
         if (s==NACK) assert(r.abort_source==1&&r.raw==0x40);
     }
     puts("CM5-U2B: chip ID, address/RESTART/STOP, idle gates, NACK, timeouts, pin and controller restoration passed");
+    uint8_t bytes[16], readback[16];
+    for (unsigned i=0;i<16;++i) bytes[i]=(uint8_t)(0xa0+i);
+    reset(BURST_WRITE);
+    struct c790_report r=c790_transfer(&io,0x8c10,bytes,16,0,0);
+    assert(r.result==C790_OK&&r.restored&&commands==18);
+    assert(cmds[0]==0x8c&&cmds[1]==0x10);
+    for (unsigned i=0;i<16;++i)
+        assert(cmds[i+2]==(bytes[i]|(i==15?0x200u:0)));
+    reset(BURST_READ);
+    r=c790_transfer(&io,0x8c10,0,0,readback,16);
+    assert(r.result==C790_OK&&r.restored&&commands==18);
+    assert(cmds[0]==0x8c&&cmds[1]==0x10);
+    for (unsigned i=0;i<16;++i) {
+        assert(cmds[i+2]==(i==0?0x500u:i==15?0x300u:0x100u));
+        assert(readback[i]==i);
+    }
+    reset(GOOD);
+    r=c790_transfer(&io,0,bytes,17,0,0);
+    assert(r.result==C790_CONFIG&&!writes&&!r.touched);
+    r=c790_transfer(&io,0,bytes,1,readback,1);
+    assert(r.result==C790_CONFIG&&!writes&&!r.touched);
+    puts("CM5-U3: bounded 16-byte writes and repeated-START reads passed");
+
     return 0;
 }

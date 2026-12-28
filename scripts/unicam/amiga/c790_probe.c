@@ -3,13 +3,16 @@
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
  * U2A adds explicitly requested, read-only RP1 register inspection.
  * U2B READID temporarily configures I2C6 and GPIO38/39 only.
+ * U3 INIT programs the bridge; STATUS reads incoming timing only.
  */
 #include <exec/types.h>
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include "c790_i2c_probe.h"
+#include "c790_bridge.h"
 
 static APTR dtbase;
 
@@ -172,7 +175,100 @@ static int symbol_reg_matches(APTR symbols, const char *name,
     return ok;
 }
 
-static int register_preflight(int read_id)
+/* U3: never hold Forbid across a DOS delay or output. Each register
+ * transaction independently checks, claims and restores the I2C bus. */
+static int bridge_transfer(uint16_t reg, const uint8_t *out, unsigned outlen,
+                           uint8_t *in, unsigned inlen)
+{
+    const struct c790_io io={read_le32,write_le32};
+    struct c790_report r;
+    Forbid();
+    r=c790_transfer(&io,reg,out,outlen,in,inlen);
+    Permit();
+    if (r.result==C790_OK && r.restored) return 1;
+    printf("I2C %s reg=%04x result=%u touched=%d restored=%d "
+           "RAW=%08lx ABRT=%08lx STATUS=%08lx TX=%lu RX=%lu\n",
+           outlen?"write":"read", (unsigned)reg, (unsigned)r.result,
+           r.touched,r.restored,(unsigned long)r.raw,(unsigned long)r.abort_source,
+           (unsigned long)r.status,(unsigned long)r.tx,(unsigned long)r.rx);
+    if (r.touched && !r.restored)
+        puts("RESTORE FAILED: power-cycle before any further tests.");
+    return 0;
+}
+static int bridge_write(uint16_t reg,const uint8_t *p,unsigned n)
+{
+    return bridge_transfer(reg,p,n,NULL,0);
+}
+static int bridge_read(uint16_t reg,uint8_t *p,unsigned n)
+{
+    return bridge_transfer(reg,NULL,0,p,n);
+}
+static void bridge_delay(unsigned ticks) { Delay(ticks); }
+
+static int bridge_value(uint16_t reg,unsigned n,uint32_t *value)
+{
+    uint8_t buf[4];
+    unsigned i;
+    if (n>sizeof(buf)||!bridge_read(reg,buf,n)) return 0;
+    *value=0;
+    for (i=0;i<n;++i) *value|=(uint32_t)buf[i]<<(8*i);
+    return 1;
+}
+static int bridge_status(void)
+{
+    static const struct { const char *name; uint16_t reg; unsigned n; } regs[]={
+        {"CHIPID",0x0000,2},{"CONFCTL",0x0004,2},
+        {"PLLCTL0",0x0020,2},{"PLLCTL1",0x0022,2},
+        {"CSI_STATUS",0x0410,4},{"HPD_CTL",0x8544,1},
+        {"EDID_MODE",0x85c7,1},{"EDID_LEN",0x85ca,2}
+    };
+    uint32_t first,last,vi,w,h,f,v;
+    unsigned i;
+    for (i=0;i<sizeof(regs)/sizeof(regs[0]);++i) {
+        if (!bridge_value(regs[i].reg,regs[i].n,&v)) return 20;
+        printf("%-12s %08lx\n",regs[i].name,(unsigned long)v);
+        if (i==0 && (v&0xff00u)) {
+            puts("Unexpected bridge ID."); return 20;
+        }
+    }
+    if (!bridge_value(0x8520,1,&first)||!bridge_value(0x8522,1,&vi)||
+        !bridge_value(0x8582,2,&w)||!bridge_value(0x8588,2,&h)||
+        !bridge_value(0x85a1,2,&f)||!bridge_value(0x8520,1,&last)) return 20;
+    printf("SYS_STATUS first=%02lx last=%02lx; VI_STATUS1=%02lx\n",
+           (unsigned long)first,(unsigned long)last,(unsigned long)vi);
+    printf("5V=%u TMDS=%u RX_PLL=%u SYNC=%u HDMI=%u\n",
+           !!(last&1u),!!(last&2u),!!(last&4u),!!(last&128u),!!(last&16u));
+    w&=0x1fff; h&=0x1fff; f&=0x3ff;
+    printf("Measured active=%lux%lu interlaced=%u interval=%lu (0.1ms)\n",
+           (unsigned long)w,(unsigned long)h,!!(vi&1u),(unsigned long)f);
+    if ((first&0x87u)==0x87u && (last&0x87u)==0x87u &&
+        w==720 && h==576 && !(vi&1u) && f>=195 && f<=205)
+        puts("LINK: 720x576 progressive ~50Hz candidate; no capture attempted.");
+    else
+        puts("LINK: not confirmed as 720x576p50; timing fields may be stale.");
+    return 0; /* distinguish successful register access from incoming lock */
+}
+
+static int bridge_init(void)
+{
+    const struct c790_bridge_ops ops={bridge_write,bridge_read,bridge_delay};
+    struct c790_init_report r;
+    puts("CM5-U3: applying legacy C790 576p RGB888 one-lane profile.");
+    r=c790_bridge_init(&ops);
+    printf("INIT result=%u steps=%u reg=%04x changed=%d\n",
+           (unsigned)r.result,r.completed,(unsigned)r.reg,r.bridge_changed);
+    if (r.result!=C790_INIT_OK) {
+        if (r.bridge_changed)
+            puts("Bridge partially configured: power-cycle before retry.");
+        return 20;
+    }
+    puts("INIT PASS: EDID readback and TX enable verified.");
+    puts("Waiting two seconds for incoming HDMI to settle.");
+    Delay(100);
+    return bridge_status();
+}
+
+static int register_preflight(int mode)
 {
     static const uint32_t mapping[] = {
         0x1f, 0, 0xf3000000u, 0x00400000u
@@ -221,7 +317,9 @@ static int register_preflight(int read_id)
         }
     }
 
-    if (read_id) {
+    if (mode==2) return bridge_init();
+    if (mode==3) return bridge_status();
+    if (mode==1) {
         const struct c790_io io = {read_le32, write_le32};
         struct c790_report r;
         puts("CM5-U2B: temporary I2C6 chip ID transaction.");
@@ -295,11 +393,13 @@ int main(int argc, char **argv)
 
     int mmio_requested = argc == 2 && !strcmp(argv[1], "MMIO");
     int read_id = argc == 2 && !strcmp(argv[1], "READID");
-    if (argc != 1 && !mmio_requested && !read_id) {
-        puts("Usage: C790Probe [MMIO|READID]");
+    int init = argc == 2 && !strcmp(argv[1], "INIT");
+    int status = argc == 2 && !strcmp(argv[1], "STATUS");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS]");
         return 20;
     }
-    puts("C790Probe CM5-U2B");
+    puts("C790Probe CM5-U3");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -330,7 +430,8 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (mmio_requested || read_id) return register_preflight(read_id);
+    if (mmio_requested || read_id || init || status)
+        return register_preflight(init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");

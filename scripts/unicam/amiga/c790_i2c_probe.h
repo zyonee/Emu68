@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * CM5-U2B: exclusive, temporary RP1 I2C6 chip ID transaction.
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * No global clock/reset/IRQ configuration, no bridge configuration writes.
+ * U3: bounded register reads and writes in temporary I2C sessions.
  */
 #ifndef C790_I2C_PROBE_H
 #define C790_I2C_PROBE_H
@@ -49,15 +49,23 @@ static int c790_wait(const struct c790_io *io, unsigned reg,
         if ((c790_rd(io,reg)&mask)==expected) return 1;
     return 0;
 }
-static struct c790_report c790_chip_id(const struct c790_io *io)
+/* Each transaction owns the controller only until STOP and restoration.
+ * With at most 18 commands, the 32-entry hardware FIFOs cannot overflow
+ * from a correctly initialized idle controller. */
+static struct c790_report c790_transfer(const struct c790_io *io,
+    uint16_t reg, const uint8_t *out, unsigned outlen,
+    uint8_t *in, unsigned inlen)
 {
     static const unsigned regs[] = {
         C790_CON,C790_TAR,C790_HCNT,C790_LCNT,C790_MASK
     };
     static const uint32_t config[] = {0x63,0x0f,1600,1800,0};
-    uint32_t saved[5], ctrl[2], pad[2], data[2];
+    uint32_t saved[5], ctrl[2], pad[2];
     unsigned i, n;
     struct c790_report r = {0};
+    r.result=C790_CONFIG;
+    if (outlen>16 || inlen>16 || (!!outlen == !!inlen) ||
+        (outlen && !out) || (inlen && !in)) return r;
     r.result=C790_BUSY;
     r.type=c790_rd(io,C790_TYPE);
     /* Only the observed idle, unclaimed hardware configuration is accepted.
@@ -116,12 +124,15 @@ static struct c790_report c790_chip_id(const struct c790_io *io)
         c790_rd(io,C790_TXFLR) || c790_rd(io,C790_RXFLR))
         goto cleanup;
     (void)c790_rd(io,C790_CLR);
-    /* TC358743 7-bit address 0x0f; MSB-first 16-bit register address
-     * 0x0000, repeated START, two read bytes, STOP on final byte. */
-    c790_wr(io,C790_DATA,0x00);
-    c790_wr(io,C790_DATA,0x00);
-    c790_wr(io,C790_DATA,0x500); /* RESTART | READ */
-    c790_wr(io,C790_DATA,0x300); /* STOP | READ */
+    /* TC358743 7-bit address 0x0f; MSB-first 16-bit register address.
+     * Payload values are little endian; the bridge handles auto-increment. */
+    c790_wr(io,C790_DATA,reg>>8);
+    c790_wr(io,C790_DATA,reg&255u);
+    for (i=0;i<outlen;++i)
+        c790_wr(io,C790_DATA,out[i]|(i+1==outlen?0x200u:0));
+    for (i=0;i<inlen;++i)
+        c790_wr(io,C790_DATA,0x100u|(i==0?0x400u:0)|
+                (i+1==inlen?0x200u:0));
     r.result=C790_TRANSFER_TIMEOUT;
     n=0;
     for (i=0;i<C790_LIMIT;++i) {
@@ -130,13 +141,12 @@ static struct c790_report c790_chip_id(const struct c790_io *io)
             r.result=C790_TRANSFER_ABORT;
             goto cleanup;
         }
-        if (n<2 && c790_rd(io,C790_RXFLR))
-            data[n++]=c790_rd(io,C790_DATA)&255u;
-        if (n==2 && (raw&0x200u) && /* STOP_DET */
+        if (n<inlen && c790_rd(io,C790_RXFLR))
+            in[n++]=(uint8_t)c790_rd(io,C790_DATA);
+        if (n==inlen && (raw&0x200u) && /* STOP_DET */
             !(c790_rd(io,C790_STATUS)&0x21u) &&
             !c790_rd(io,C790_TXFLR) && !c790_rd(io,C790_RXFLR)) {
-            r.id=data[0]|(data[1]<<8);
-            r.result=(r.id&0xff00u)?C790_WRONG_ID:C790_OK;
+            r.result=C790_OK;
             break;
         }
     }
@@ -171,6 +181,16 @@ cleanup:
         if (c790_rd(io,C790_RAW)||c790_rd(io,C790_TXFLR)||
             c790_rd(io,C790_RXFLR)||c790_rd(io,C790_ABRT)||
             c790_rd(io,C790_STATUS)!=6) r.restored=0;
+    }
+    return r;
+}
+static struct c790_report c790_chip_id(const struct c790_io *io)
+{
+    uint8_t data[2];
+    struct c790_report r=c790_transfer(io,0,0,0,data,2);
+    if (r.result==C790_OK) {
+        r.id=data[0]|((uint32_t)data[1]<<8);
+        if (r.id&0xff00u) r.result=C790_WRONG_ID;
     }
     return r;
 }
