@@ -101,3 +101,52 @@ I2C controller state before attempting a bounded bridge-ID read.
 * https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf
 * https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf
 * https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/pinctrl/pinctrl-rp1.c
+
+## CM5-U2B: temporary bridge-ID transaction
+
+U2A on the CM5 Lite found the DesignWare component signature 0x44570140,
+an idle disabled I2C6, GPIO38/39 disconnected (CTRL=0x9f, PAD=0xd6),
+and GPIO34 high. GPIO51/52 are not muxed to I2C6. This is not a
+measurement of the bridge supply voltage.
+
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+
+Copy the updated C790Probe to USB: and, with the C790 attached and
+the unicam overlay disabled, run on the Amiga:
+
+    USB:C790Probe READID > USB:CM5-U2B.txt
+
+This action is explicitly opt-in. The original MMIO and DT-only modes
+remain available. READID checks the same address ranges and requires the
+observed idle state and disconnected pin muxes before touching anything.
+It masks I2C6 interrupts, saves five controller registers, configures
+standard-speed master mode with conservative timing counts (1600/1800),
+selects I2C6 FSEL3 on GPIO38/39 and enables pull-ups and open-drain I2C.
+It uses one combined write-address/read transaction at 7-bit address
+0x0f, register 0x0000, two response bytes (little endian), repeated
+START and STOP. No bridge configuration register is written. The
+controller is polled, with finite limits; the Amiga task is temporarily
+forbidden from switching (interrupts remain enabled). No global
+clock/IRQ/reset, GPIO34 or CSI receiver configuration is changed.
+All touched pin and controller configuration is restored and checked
+on normal success, NACK or timeout where hardware permits restoration.
+If restoration cannot be confirmed, the log instructs a power-cycle.
+
+Result codes: 0=accepted chip ID, 1=preconditions rejected,
+2=configuration readback mismatch, 3=enable timeout,
+4=bus not released or idle, 5=transfer abort, 6=transfer timeout,
+7=unexpected chip ID. A successful response requires two bytes and
+STOP with no transfer error; the high byte of CHIPID should be zero.
+A zero high byte identifies a candidate, not an independent hardware
+authentication. The low byte is the revision.
+
+The host regression uses the same transaction implementation with
+mocked register access. Physical I2C timing and electrical behaviour
+must be tested on the carrier. No kernel rebuild is necessary.
+
+References:
+* https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf
+* https://github.com/torvalds/linux/blob/master/drivers/i2c/busses/i2c-designware-master.c
+* https://github.com/torvalds/linux/blob/master/drivers/media/i2c/tc358743.c
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/tc358743-overlay.dts

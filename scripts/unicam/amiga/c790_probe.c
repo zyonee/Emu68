@@ -2,13 +2,14 @@
  * CM5-U1: read-only device-tree discovery for experimental C790 support.
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
  * U2A adds explicitly requested, read-only RP1 register inspection.
- * No capture, register writes, resource or clock configuration.
+ * U2B READID temporarily configures I2C6 and GPIO38/39 only.
  */
 #include <exec/types.h>
 #include <proto/exec.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include "c790_i2c_probe.h"
 
 static APTR dtbase;
 
@@ -135,6 +136,11 @@ static uint32_t read_le32(uint32_t address)
     return __builtin_bswap32(*(volatile const uint32_t *)(uintptr_t)address);
 }
 
+static void write_le32(uint32_t address, uint32_t value)
+{
+    *(volatile uint32_t *)(uintptr_t)address = __builtin_bswap32(value);
+}
+
 static int match_cells(APTR key, const char *name,
                        const uint32_t *cells, unsigned count)
 {
@@ -166,7 +172,7 @@ static int symbol_reg_matches(APTR symbols, const char *name,
     return ok;
 }
 
-static int register_preflight(void)
+static int register_preflight(int read_id)
 {
     static const uint32_t mapping[] = {
         0x1f, 0, 0xf3000000u, 0x00400000u
@@ -215,6 +221,34 @@ static int register_preflight(void)
         }
     }
 
+    if (read_id) {
+        const struct c790_io io = {read_le32, write_le32};
+        struct c790_report r;
+        puts("CM5-U2B: temporary I2C6 chip ID transaction.");
+        /* No AmigaOS task switches during the bounded transaction.
+         * Do not disable interrupts or call DOS while forbidden. */
+        Forbid();
+        r = c790_chip_id(&io);
+        Permit();
+        printf("Controller type=%08lx, result=%u, touched=%d, restored=%d\n",
+               (unsigned long)r.type, (unsigned)r.result, r.touched, r.restored);
+        printf("RAW=%08lx ABRT=%08lx STATUS=%08lx TX=%lu RX=%lu\n",
+               (unsigned long)r.raw, (unsigned long)r.abort_source,
+               (unsigned long)r.status, (unsigned long)r.tx, (unsigned long)r.rx);
+        if (r.result==C790_OK || r.result==C790_WRONG_ID)
+            printf("TC358743 CHIPID=%04lx (revision=%02lx)\n",
+                   (unsigned long)r.id, (unsigned long)(r.id&255u));
+        if (r.touched && !r.restored)
+            puts("RESTORE FAILED: power-cycle before any further tests.");
+        if (!r.touched)
+            puts("Preconditions not met; no writes performed.");
+        if (r.result==C790_OK && r.restored) {
+            puts("PASS: TC358743 response and original configuration restored.");
+            return 0;
+        }
+        return 20;
+    }
+
     puts("CM5-U2A: read-only register inspection; no pin or I2C changes.");
     /* RP1 bank 2 covers GPIO34..53. GPIO51/52 are another possible
      * I2C6 mux route: report them but never configure them. */
@@ -260,11 +294,12 @@ int main(int argc, char **argv)
     const unsigned char *p;
 
     int mmio_requested = argc == 2 && !strcmp(argv[1], "MMIO");
-    if (argc != 1 && !mmio_requested) {
-        puts("Usage: C790Probe [MMIO]");
+    int read_id = argc == 2 && !strcmp(argv[1], "READID");
+    if (argc != 1 && !mmio_requested && !read_id) {
+        puts("Usage: C790Probe [MMIO|READID]");
         return 20;
     }
-    puts("C790Probe CM5-U2A");
+    puts("C790Probe CM5-U2B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -295,7 +330,7 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (mmio_requested) return register_preflight();
+    if (mmio_requested || read_id) return register_preflight(read_id);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");
