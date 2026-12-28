@@ -363,3 +363,69 @@ Rebuild C790Probe and run:
     USB:C790Probe RXTRIAL > USB:CM5-U4B.3.txt
 
 Reference: https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/clk/clk-rp1.c
+
+## CM5-U4C: one-shot D-PHY bring-up and packet observation
+
+U4B.3 passed, with MIPI0 already muxed to CSI, clock restored,
+DPHY VERSION=0x3132302a (v1.20), N_LANES=3, RESETN=0,
+SHUTDOWNZ=0, RSTZ=0. CSI controller and IRQ masks were zero;
+each channel CTRL=0x08020000 (DMA_EN bit 0 clear).
+
+RXPHY is deliberately a one-shot, no-DMA experiment. It requires the
+exact existing bridge PLL/lane profile, the observed idle clock
+configuration, disabled CSI0/DSI0 DT nodes, existing CSI mux
+selection, zero IRQ masks and exact inactive channel/PHY state.
+It enables the MIPI0 configuration clock only; it does not change
+the mux. Before releasing the D-PHY it mutes the TC358743,
+disables its buffers, selects noncontinuous clock and requires
+three spaced TXACT=0 observations. The nominal lane rate is
+822 Mb/s assuming the 27 MHz bridge reference from the existing
+profile (PLL PRD=9, FBD=274, FRS=0); physical clock rate remains
+unmeasured. Use the 800–849 Mb/s D-PHY range (test code 0x44,
+data 0x52), the existing RP1 reset/test-port sequence, one
+data lane, and conservative DOS tick waits.
+
+After reset release and readback, verify all DMA channels remain
+inactive and all masks disabled; then request continuous clock,
+unmute and enable bridge buffers. Take five samples spaced 5 DOS
+ticks apart after one muted baseline. Read CSI discard status and
+counts (including last DT/VC); do not clear them or program any
+DMA addresses, channels or interrupt registers. A changed discard
+counter with RGB888 DT=0x24 would be evidence of packet arrival,
+not yet a complete video frame. Result=0 means sequence completed,
+not necessarily successful packet reception.
+
+At the end attempt to mute/disable the bridge again. Once the PHY
+has been touched, deliberately leave its configuration and clock
+on: the RP1 Linux driver warns that resetting the host mid-packet
+may leave the interface stuck. No attempt is made to restore the
+test-port configuration. Cold power-cycle after RXPHY before any
+further C790 tests. If the experiment hangs, power-cycle.
+Before any PHY write, an early failure attempts clock restoration;
+if the bridge was touched, also require a cold boot.
+
+Results: 0=sequence completed, 1=initial profile/clock mismatch,
+2=clock or mux precondition, 3=receiver idle precondition,
+4=initial mute failure (if cleanup succeeds), 5=PHY readback
+or DMA/IRQ precondition, 6=stream start failure, 7=mute cleanup
+failure, 8=clock restoration failed. Output clock_on means clock
+enable was attempted and has not been confirmed restored.
+
+Host:
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+
+Keep legacy unicam and DSI disabled, close other applications,
+copy C790Probe to USB:, and run from RTG Workbench:
+    USB:C790Probe RXPHY > USB:CM5-U4C.txt
+
+Do not run INIT first if the existing bridge setup is still active.
+Transfer the log, then cold power-cycle before further tests.
+Host regression checks the write allowlist, ordering, inactive
+DMA guard and failure cases. Target compilation and actual
+packet reception still require testing.
+
+References:
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe/dphy.c
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe/csi2.c
+* https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743.c

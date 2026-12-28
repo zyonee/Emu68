@@ -10,3 +10,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rxch
 "$tmp/rx"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rxtrial.c -o "$tmp/trial"
 "$tmp/trial"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rxphy.c -o "$tmp/phy"
+"$tmp/phy"

@@ -14,6 +14,7 @@
 #include "c790_i2c_probe.h"
 #include "c790_bridge.h"
 #include "c790_rxcheck.h"
+#include "c790_rxphy.h"
 
 static APTR dtbase;
 
@@ -347,6 +348,44 @@ static int receiver_status(int trial)
     return result;
 }
 
+static int bridge_set_value(uint16_t reg,unsigned n,uint32_t value)
+{
+    uint8_t buf[4];
+    unsigned i;
+    if(n>sizeof(buf)) return 0;
+    for(i=0;i<n;++i) buf[i]=(uint8_t)(value>>(8*i));
+    return bridge_write(reg,buf,n);
+}
+
+static int receiver_phy(void)
+{
+    const struct c790_phy_ops ops={read_le32,write_le32,bridge_value,
+        bridge_set_value,bridge_delay};
+    struct c790_phy_report r;
+    unsigned i,j;
+    puts("RXPHY: one-shot DPHY test, DMA disabled; cold boot after test.");
+    fflush(stdout);
+    r=c790_phy_run(&ops);
+    printf("RXPHY result=%u clock_on=%u bridge_touched=%u phy_touched=%u muted=%u samples=%u\n",
+           r.result,r.clock_on,r.bridge_touched,r.phy_touched,r.muted,r.samples);
+    printf("DPHY VERSION=%08lx RESETN=%08lx LANES=%08lx SHUTDOWN=%08lx RSTZ=%08lx\n",
+           (unsigned long)r.version,(unsigned long)r.resetn,(unsigned long)r.lanes,
+           (unsigned long)r.shutdown,(unsigned long)r.rstz);
+    for(i=0;i<r.samples;++i) {
+        const struct c790_phy_sample *s=&r.sample[i];
+        printf("SAMPLE %u RX=%08lx STOP=%08lx STATUS=%08lx\n",
+               i,(unsigned long)s->rx,(unsigned long)s->stop,(unsigned long)s->status);
+        for(j=0;j<4;++j)
+            printf("  DISCARD %u raw=%08lx count=%lu DT=%02lx VC=%lu\n",j,
+                   (unsigned long)s->discard[j],(unsigned long)(s->discard[j]&0xffffffu),
+                   (unsigned long)((s->discard[j]>>24)&0x3fu),
+                   (unsigned long)(s->discard[j]>>30));
+    }
+    if(r.clock_on||r.bridge_touched||r.phy_touched)
+        puts("POWER CYCLE before further C790 tests. No DMA configured.");
+    return r.result?20:0;
+}
+
 static int register_preflight(int mode)
 {
     static const uint32_t mapping[] = {
@@ -391,7 +430,7 @@ static int register_preflight(int mode)
     if (mode>=4)
         ok = ok && symbol_reg_matches(key,"rp1_clocks",clocks,4) &&
              symbol_reg_matches_mode(key,"rp1_csi0",csi0,16,1);
-    if (mode==5)
+    if (mode>=5)
         ok = ok && symbol_reg_matches_mode(key,"rp1_dsi0",dsi0,12,1);
     close_key(key);
     if (!ok) {
@@ -405,7 +444,7 @@ static int register_preflight(int mode)
                 dump_symbol(key,"rp1_clocks");
                 dump_symbol(key,"rp1_csi0");
             }
-            if (mode==5) {
+            if (mode>=5) {
                 dump_symbol(key,"rp1_dsi0");
                 dump_symbol(key,"dsi0");
             }
@@ -427,6 +466,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
+    if (mode==6) return receiver_phy();
     if (mode>=4) return receiver_status(mode==5);
     if (mode==1) {
         const struct c790_io io = {read_le32, write_le32};
@@ -507,11 +547,12 @@ int main(int argc, char **argv)
     int status = argc == 2 && !strcmp(argv[1], "STATUS");
     int rxcheck = argc == 2 && !strcmp(argv[1], "RXCHECK");
     int rxtrial = argc == 2 && !strcmp(argv[1], "RXTRIAL");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL]");
+    int rxphy = argc == 2 && !strcmp(argv[1], "RXPHY");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY]");
         return 20;
     }
-    puts("C790Probe CM5-U4B.3");
+    puts("C790Probe CM5-U4C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -542,8 +583,8 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (mmio_requested || read_id || init || status || rxcheck || rxtrial)
-        return register_preflight(rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
+    if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy)
+        return register_preflight(rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");
