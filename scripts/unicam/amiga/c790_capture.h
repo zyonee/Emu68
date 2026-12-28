@@ -21,6 +21,8 @@ struct c790_capture {
     uint32_t pcie[6];
     uint32_t status,debug,frame_id,discard[4],ctrl_after;
     uint32_t programmed[6], idle[5], active_hi, active_ctrl;
+    uint32_t quiet[3][7];
+    unsigned zero_idle, quiet_samples;
     unsigned touched, idle_latched, armed, ack, stopped, polls;
 };
 
@@ -52,6 +54,26 @@ static inline int c790_capture_geometry(struct c790_capture *c,
     return 1;
 }
 
+/* The U4C hardware reported LP11 on the clock and data lane 0
+ * while muted (RX=0x10000, STOP=0x10001). Require that state
+ * and no pending packet/discard evidence before a muted arm trial.
+ * This is a source-quiescence check, not proof of DMA isolation. */
+static inline int c790_capture_quiet(const struct c790_phy_ops *o,
+                                 struct c790_capture *c)
+{
+    uint32_t *v;
+    unsigned i;
+    if(c->quiet_samples>=3) return 0;
+    v=c->quiet[c->quiet_samples++];
+    v[0]=o->read(0xf3114048u);
+    v[1]=o->read(0xf311404cu);
+    v[2]=o->read(C790_CSI);
+    for(i=0;i<4;++i) v[3+i]=o->read(C790_CSI+8u+4u*i);
+    if(v[0]!=0x00010000u || v[1]!=0x00010001u) return 0;
+    for(i=2;i<7;++i) if(v[i]) return 0;
+    return 1;
+}
+
 static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
 {
     struct c790_capture *c=arg;
@@ -76,6 +98,7 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
     c->programmed[3]=o->read(b+0x40);
     if(c->programmed[0]!=(C790_CAP_LEN>>4) ||
        c->programmed[1]!=(c->stride>>4) ||
+       (c->programmed[2]!=0 && c->programmed[2]!=c->addr_hi) ||
        c->programmed[3]!=((c->height<<16)|c->width)) return 0;
 
     /* U5B on hardware: ADDR1 read zero before ADDR0 was written.
@@ -91,11 +114,22 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
     c->idle[2]=o->read(b+0x3c);
     c->idle[3]=o->read(b+0x34);
     c->idle[4]=o->read(b+0x30);
-    if(c->idle[0]!=0 || c->idle[1]!=c->addr_lo ||
-       c->idle[2]!=c->addr_hi || c->idle[3]!=(C790_CAP_LEN>>4) ||
+    if(c->idle[0]!=0 || c->idle[3]!=(C790_CAP_LEN>>4) ||
        c->idle[4]!=(c->stride>>4)) return 0;
+    /* U5B.1: both address words read zero with the receiver idle.
+     * Permit ONLY that exact ambiguity for a muted arm trial, not
+     * an arbitrary mismatching nonzero address. Reconfirm quiet
+     * bridge and receiver before this additional diagnostic. */
+    c->zero_idle=(c->idle[1]==0 && c->idle[2]==0);
+    if(!c->zero_idle &&
+       (c->idle[1]!=c->addr_lo || c->idle[2]!=c->addr_hi)) return 0;
+    if(c->zero_idle) {
+        if(!c790_phy_mute(o) || !c790_capture_quiet(o,c)) return 0;
+        o->delay(1);
+        if(!c790_capture_quiet(o,c)) return 0;
+    }
 
-    /* Program the same verified descriptor again. DMA_EN and
+    /* Program the same bounded descriptor again. DMA_EN and
      * PACK_LINE, FS and FE_ACK status, DT=0x24, VC=0. MIPI IRQ
      * routing stays off; transmitter remains muted at this point. */
     o->write(b+0x34,C790_CAP_LEN>>4);
@@ -108,9 +142,11 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
      * may be needed. Permit only disabled or exact desired state. */
     if(c->programmed[4]!=0 && c->programmed[4]!=C790_CH_ACTIVE) return 0;
     o->write(b+0x2c,c->addr_lo);
+    if(c->zero_idle) o->delay(1);
     c->programmed[5]=o->read(b+0x2c);
     c->active_hi=o->read(b+0x3c);
     c->active_ctrl=o->read(b+0x28);
+    if(c->zero_idle && !c790_capture_quiet(o,c)) return 0;
     return c->programmed[5]==c->addr_lo &&
            c->active_hi==c->addr_hi && c->active_ctrl==C790_CH_ACTIVE;
 }
@@ -137,11 +173,12 @@ static inline int c790_capture_finish(const struct c790_phy_ops *o,void *arg)
     struct c790_capture *c=arg;
     if(!c->touched) return 1;
     /* FORCE then latch twice (RP1 hardware requirement). Keep the
-     * known in-reservation address, never latch the address zero.
+     * intended in-reservation address, never latch the address zero.
      * Even a failed prepare must not arm a different target. */
     o->write(C790_CSI+0x28,8);
-    /* If address setup never passed readback, don't latch an unknown
-     * address/length. The channel was never armed. */
+    /* A failure before an arm attempt needs no stop latch. After
+     * any arm attempt, repeat the intended bounded descriptor with
+     * FORCE even if the active readback did not validate. */
     if(c->armed) {
         o->write(C790_CSI+0x2c,c->addr_lo);
         o->write(C790_CSI+0x2c,c->addr_lo);

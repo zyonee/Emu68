@@ -541,11 +541,18 @@ static int capture_frame(void)
     printf("IDLE_LATCH=%u CTRL=%08lx ADDR=%08lx:%08lx LEN=%08lx STRIDE=%08lx\n",
            c.idle_latched,(unsigned long)c.idle[0],(unsigned long)c.idle[2],
            (unsigned long)c.idle[1],(unsigned long)c.idle[3],(unsigned long)c.idle[4]);
+    printf("ZERO_IDLE=%u QUIET_SAMPLES=%u\n",c.zero_idle,c.quiet_samples);
+    for(i=0;i<c.quiet_samples;++i)
+        printf("QUIET %lu RX=%08lx STOP=%08lx STATUS=%08lx DISCARD=%08lx/%08lx/%08lx/%08lx\n",
+            (unsigned long)i,(unsigned long)c.quiet[i][0],(unsigned long)c.quiet[i][1],
+            (unsigned long)c.quiet[i][2],(unsigned long)c.quiet[i][3],
+            (unsigned long)c.quiet[i][4],(unsigned long)c.quiet[i][5],
+            (unsigned long)c.quiet[i][6]);
     printf("ACTIVE CTRL=%08lx HI=%08lx\n",
            (unsigned long)c.active_ctrl,(unsigned long)c.active_hi);
     for(i=0;i<4;++i) printf("DISCARD %lu=%08lx\n",(unsigned long)i,
                            (unsigned long)c.discard[i]);
-    if(!r.muted || !c.stopped || !c.armed) {
+    if(!r.muted || !c.stopped || !c.armed || !c.polls) {
         puts("Capture not safely completed; no buffer inspection. Power-cycle.");
         return 20;
     }
@@ -561,11 +568,11 @@ static int capture_frame(void)
     }
     /* Export exactly the bounded region only after FE_ACK, mute,
      * disabled DMA and intact guards. Inspect channel order on host. */
-    f=fopen("USB:CM5-U5B.1.raw","wb");
+    f=fopen("USB:CM5-U5B.2.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     i=(uint32_t)fwrite((const void *)(uintptr_t)(c.base+C790_CAP_OFF),1,C790_CAP_LEN,f);
     if(fclose(f)!=0||i!=C790_CAP_LEN) { puts("Raw output incomplete."); return 20; }
-    puts("Raw capture saved to USB:CM5-U5B.1.raw; power-cycle before further tests.");
+    puts("Raw capture saved to USB:CM5-U5B.2.raw; power-cycle before further tests.");
     return 0;
 }
 
@@ -738,7 +745,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5B.1");
+    puts("C790Probe CM5-U5B.2");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

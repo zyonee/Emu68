@@ -562,3 +562,37 @@ From a cold boot on RTG Workbench:
     USB:C790Probe CAPTURE > USB:CM5-U5B.1.txt
 
 The raw output, if validated, is USB:CM5-U5B.1.raw.
+
+## CM5-U5B.2: inspect active descriptor with source muted
+
+U5B.1 reported IDLE_LATCH=1, CTRL=0, ADDR=0:0 with the correct
+length and stride. No DMA was armed. Both address registers may expose
+live state rather than the staged descriptor, or the latch may depend
+on the channel enable bit. Neither explanation is confirmed.
+The upstream Linux driver does not gate streaming on address readback.
+
+For the exact both-zero case only, re-verify the bridge mute, then
+require two consecutive receiver snapshots with RX=0x10000,
+STOP=0x10001 and no channel status or discard activity (the U4C
+cold-muted signature). Arm the same bounded descriptor, with the
+source still muted, wait one tick, read back CTRL and both address
+words, and repeat the quiet check. Only allow the bridge to stream
+if that active descriptor is exactly correct. A partial/nonzero
+idle mismatch, unexpected controller state, mute failure, unexpected
+packet evidence or any active mismatch aborts. The FORCE cleanup
+runs after every arm attempt. No additional PCIe mapping, alternate
+target, auto-arm or HVS changes. The test deliberately permits DMA_EN
+during the muted diagnostic; source quiescence is not hardware DMA
+isolation. If active readback is still zero, do not release the source
+or inspect/export the buffer and investigate register semantics
+before attempting further capture.
+
+Host tests cover exact zero until active latch, persistent zero,
+partial mismatch, quiet gate failures, bridge mute failure, active
+mismatch and stop cleanup. Hardware validation is still required.
+
+From a cold boot on RTG Workbench:
+    USB:C790Probe INIT > USB:CM5-U5B.2-init.txt
+    USB:C790Probe CAPTURE > USB:CM5-U5B.2.txt
+
+The raw output, if validated, is USB:CM5-U5B.2.raw.
