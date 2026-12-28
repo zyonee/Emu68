@@ -156,7 +156,8 @@ static bool mode_registers(const struct cm5_tone_io *io,
 {
     if(selected) {
         const struct mode_signature *m=&modes[selected->index];
-        if(!guard_reg(io,HD+0x44u,selected->vid_ctl,~VID_RUNTIME_VARIATION) ||
+        if(!guard_reg(io,HD+0x44u,selected->vid_ctl&~VID_RUNTIME_VARIATION,
+                      ~VID_RUNTIME_VARIATION) ||
            !guard_reg(io,CORE+0x18cu,selected->color,UINT32_MAX)) return false;
         uint32_t expected[6]; expected_timing(m,expected);
         expected[2]=selected->verta;
@@ -201,7 +202,12 @@ static bool mode_registers(const struct cm5_tone_io *io,
         guard_failure(CORE+0x18cu,color,COLOR_MODESET,UINT32_MAX);
         return false;
     }
-    uint32_t vid_mask=color==COLOR_MODESET ? ~VID_MODESET_BITS : UINT32_MAX;
+    /* Bit 19 already varies during live playback. CM5-P6 readback after
+     * warm reset showed it set before reopening an explicit modeset.
+     * Permit that same variation here, without relaxing firmware mode
+     * preflight, sync polarity, timing, PLL or other ownership checks. */
+    uint32_t vid_mask=color==COLOR_MODESET ?
+        ~(VID_MODESET_BITS|VID_RUNTIME_VARIATION) : UINT32_MAX;
     /* Upstream HD_VID_CTL inverts the sync polarities from HDMI_HORZA:
      * negative VSync sets bit 28, negative HSync sets bit 27. Validate
      * the mode-specific value rather than masking either polarity bit. */

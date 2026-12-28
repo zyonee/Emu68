@@ -187,13 +187,14 @@ static void test_modes(void) {
     const uint32_t colors[]={4u,0x200u};
     const uint32_t controls[]={1u<<30,1u<<29,1u<<23};
     for(unsigned h=0;h<2;h++) for(unsigned c=0;c<2;c++) {
-        for(unsigned bits=0;bits<8;bits++) {
+        for(unsigned bits=0;bits<16;bits++) {
             struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
             struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
             struct cm5_pcm pcm={0};
             uint32_t value=0x80010000u;
             for(unsigned b=0;b<3;b++)
                 if(bits&(1u<<b)) value|=controls[b];
+            if(bits&8u) value|=1u<<19;
             find(&m,CORE+0xec)->value=horza[h];
             find(&m,CORE+0x18c)->value=colors[c];
             find(&m,vid)->value=value;
@@ -228,7 +229,6 @@ static void test_modes(void) {
     const struct {uint64_t addr; uint32_t value;} rejected[]={
         {CORE+0xec,0x0210c781u}, {CORE+0xec,UINT32_MAX},
         {CORE+0x18c,5u}, {CORE+0x18c,0x205u},
-        {UINT64_C(0x107c720044),0x80090000u},
         {UINT64_C(0x107c720044),0x08010000u},
         {CORE+0xe8,1u}, {UINT64_C(0x107c410000),0},
         {UINT64_C(0x107c700008),8u},
@@ -250,6 +250,34 @@ static void test_modes(void) {
         }
     puts("CM5-E2: 1080p50/60, firmware/modeset, fixed CTS/N, runtime drift and fail-closed preflight passed");
 }
+/* CM5-P6 hardware failure: bit 19 remains set at session reopen.
+ * Exercise repeated open/start/play/close with the exact observed word,
+ * including both directions of the already permitted runtime transition. */
+static void test_warm_reopen(void) {
+    const uint64_t vid=UINT64_C(0x107c720044);
+    struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
+    struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
+    struct cm5_pcm pcm={0};
+    find(&m,CORE+0x18c)->value=0x200u;
+    for(unsigned cycle=0;cycle<6;cycle++) {
+        const uint32_t word=cycle?0xc0090000u:0xc0010000u;
+        find(&m,vid)->value=word;
+        unsigned writes=m.writes;
+        /* An unrelated polarity change must still reject before writes. */
+        find(&m,vid)->value=word^(1u<<27);
+        assert(!cm5_pcm_open(&pcm,&io) && m.writes==writes);
+        find(&m,vid)->value=word;
+        assert(cm5_pcm_open(&pcm,&io) && cm5_pcm_start(&pcm));
+        assert(cm5_pcm_session_matches(&pcm));
+        find(&m,vid)->value=word^(1u<<19);
+        assert(cm5_pcm_session_matches(&pcm));
+        assert(cm5_pcm_submit(&pcm,1,-1)==CM5_PCM_OK);
+        assert(cm5_pcm_close(&pcm));
+        assert_restored(&m);
+    }
+    puts("CM5-P6.1: exact warm-reset HDMI readback and six session reopens passed");
+}
+
 /* Independent upstream timing fixtures; calculate the PLL signature
  * and timing words rather than reusing the backend lookup table. */
 static void test_general_modes(void) {
@@ -505,6 +533,7 @@ int main(void) {
     }
     puts("CM5-C3 tests passed: 21-second PCM, channel isolation, FIFO waits, reject and timeout cleanup");
     test_modes();
+    test_warm_reopen();
     test_general_modes();
 #ifdef CM5_PAULA_HDMI
     test_guard_trace();
