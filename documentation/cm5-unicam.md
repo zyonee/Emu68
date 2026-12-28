@@ -610,3 +610,28 @@ case, with exact full-token matching. Extra arguments, prefixes and
 unknown commands are still rejected. Device-tree strings remain
 case-sensitive. No capture, address validation or ownership changes.
 The CLI-only update does not require rerunning DMA hardware tests.
+
+## CM5-U5C: PCIe inbound-window inventory
+
+U5B.2 observed zero in both idle and active DMA address readback
+under the muted test conditions. Do not
+remove the existing active-address gate. Instead investigate hardware
+containment for a future isolated capture boot. The normal RC_BAR2
+covers 64 GiB and cannot be narrowed while RP1 USB and other clients
+are running normally.
+
+DMAAUDIT uses the same validated DT layout as DMAINFO, then reads
+the PCIe2 status, revision, MISC/UBUS control and all ten RC inbound
+window configuration/remap pairs twice. Size decoding follows the
+BCM2712 Linux pcie-brcmstb implementation. The raw fields remain
+authoritative; a configured size does not alone establish a reachable
+target. A stable report is not DMA authorization or proof of isolation.
+No MMIO writes, source init, reserved-buffer access, CSI clock or DMA:
+
+    USB:C790Probe dmaaudit > USB:CM5-U5C.txt
+
+Keep c790-dma-test enabled. No kernel changes or reboot required for
+this read-only command on a normal boot. Do not run CAPTURE again
+until the address-validation problem is resolved. Host checks verify
+the register allowlist, size encoding, snapshot comparison and CLI.
+Reference: https://lists.infradead.org/pipermail/linux-arm-kernel/2024-June/938445.html

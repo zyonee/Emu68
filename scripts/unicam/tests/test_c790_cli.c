@@ -6,7 +6,7 @@
 int main(void)
 {
     const char *names[]={"MMIO","READID","INIT","STATUS","RXCHECK",
-                        "RXTRIAL","RXPHY","DMAINFO","CAPTURE"};
+                        "RXTRIAL","RXPHY","DMAINFO","DMAAUDIT","CAPTURE"};
     unsigned total=0;
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
         char arg[16];
@@ -29,6 +29,6 @@ int main(void)
     assert(!c790_cli_match(" init","INIT"));
     assert(!c790_cli_match("INIT ","INIT"));
     assert(!c790_cli_match("IN\xc9T","INIT"));
-    printf("CM5-U5B.3: %u command case combinations and invalid commands passed\n",total);
+    printf("CM5-U5C: %u command case combinations and invalid commands passed\n",total);
     return 0;
 }

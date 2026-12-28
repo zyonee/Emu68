@@ -18,6 +18,7 @@
 #include "c790_dma_audit.h"
 #include "c790_capture.h"
 #include "c790_cli.h"
+#include "c790_pcie_audit.h"
 
 static APTR dtbase;
 
@@ -483,6 +484,39 @@ static int dma_info(uint32_t *resolved)
     return ok?0:20;
 }
 
+/* Inventory all live inbound windows, without altering PCIe or CSI.
+ * Require the same DT checks as CAPTURE before any MMIO access. */
+static int dma_audit(void)
+{
+    struct c790_pcie_audit a,b;
+    uint32_t base;
+    unsigned i;
+    if(dma_info(&base)) return 20;
+    c790_pcie_audit_read(&a,read_le32);
+    c790_pcie_audit_read(&b,read_le32);
+    printf("PCIE2 MISC=%08lx STATUS=%08lx REV=%08lx UBUS=%08lx\n",
+           (unsigned long)a.misc,(unsigned long)a.status,
+           (unsigned long)a.revision,(unsigned long)a.ubus);
+    for(i=0;i<C790_PCIE_BARS;++i) {
+        const struct c790_pcie_bar *r=&a.bar[i];
+        uint64_t size=c790_pcie_bar_size(r->lo);
+        unsigned enc=r->lo&31u;
+        printf("BAR%lu CFG=%08lx:%08lx REMAP=%08lx:%08lx "
+               "SIZE=%08lx:%08lx ENC=%lu %s REMAP_EN=%u\n",
+               (unsigned long)(i+1),(unsigned long)r->hi,(unsigned long)r->lo,
+               (unsigned long)r->remap_hi,(unsigned long)r->remap_lo,
+               (unsigned long)(size>>32),(unsigned long)(uint32_t)size,
+               (unsigned long)enc,!enc?"disabled":size?"configured":"unknown",
+               (unsigned)(r->remap_lo&1u));
+    }
+    printf("CAPTURE_RESERVATION=%08lx LENGTH=%08lx\n",
+           (unsigned long)base,(unsigned long)C790_DMA_SIZE);
+    printf("DMAAUDIT stable=%u link=%u; read-only, no DMA authorization.\n",
+           (unsigned)c790_pcie_audit_same(&a,&b),
+           (unsigned)((a.status&0x30u)==0x30u));
+    return c790_pcie_audit_same(&a,&b)&&(a.status&0x30u)==0x30u?0:20;
+}
+
 static int capture_frame(void)
 {
     const struct c790_phy_ops ops={read_le32,write_le32,bridge_value,
@@ -741,12 +775,13 @@ int main(int argc, char **argv)
     int rxtrial = argc == 2 && c790_cli_match(argv[1], "RXTRIAL");
     int rxphy = argc == 2 && c790_cli_match(argv[1], "RXPHY");
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
+    int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !capture) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|CAPTURE]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5B.3");
+    puts("C790Probe CM5-U5C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -778,6 +813,7 @@ int main(int argc, char **argv)
     }
 
     if (dmainfo) return dma_info(NULL);
+    if (dmaaudit) return dma_audit();
     if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture)
         return register_preflight(capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 
