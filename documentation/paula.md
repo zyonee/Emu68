@@ -28,19 +28,26 @@ dtoverlay=paula,enabled=on,core=1,reconstruction=blep,latency=50,hdmi_port=auto,
 See the [overlay reference](overlays.md#pauladtbo) for the complete parameter table. With no overlay, or `enabled=off`, live capture, allocation and the worker are not activated. The optional boot tone is a separate developer feature: a tone-only build (`PAULA_HDMI_TEST=ON`, `PAULA_HDMI=OFF`) can still use HDMI independently of the overlay. In live builds the tone is gated by successful live capture startup.
 
 The fixed fallback startup settings are core 1, 50 ms replay latency, nearest reconstruction, 100% volume and stereo, automatic HDMI port, automatic LED filter, the fixed A1200 analog response and sub-frame replay. The auto port preference defaults to port 0. CPU0 runs M68k and owns physical bus access; CPU2 is reserved for PiStorm housekeeping. CPU1 is available only without asynchronous serial logging; CPU3 on BCM2711 only without PPC emulation. BCM2712 supports CPU1 and
-HDMI0 only, and PPC must be off. Conflicts disable Paula, never move it to
-another core. See CM5-E4 below for the tested physical modes and release checks.
+HDMI0 only. From CM5-P7, normal live builds (diagnostics OFF) support
+PPC on CPU3 alongside Paula on CPU1, with guarded startup and reset recovery.
+Diagnostic CM5 builds still require PPC off. Conflicts disable Paula, never
+move it to another core. See CM5-E4 and CM5-P7 below for tested physical
+modes, coexistence evidence and release checks.
 
 ### Migration from development stages
 
-The following CMake settings are retired: `PAULA_SAMPLE_HISTORY`, `PAULA_EARLY_PREFETCH`, `PAULA_DMA_BLOCK_QUEUE`, `PAULA_DMA_SYNC`, `PAULA_AUDIO_CORE`, `PAULA_REPLAY_LATENCY_MS`, and `PAULA_DEFAULT_LINEAR`, `PAULA_DEFAULT_CUBIC`, `PAULA_DEFAULT_SINC`, `PAULA_DEFAULT_BLEP`. Old cached values are ignored and produce a migration warning. Use `core`, `latency` and `reconstruction` in the overlay instead. `reconstruction=default` now always means nearest. The unsuccessful Stage 4F forced DMA cursor synchronization implementation has been removed. Its diagnostic register slots remain reserved for compatibility.
+The following CMake settings are retired: `PAULA_SAMPLE_HISTORY`, `PAULA_EARLY_PREFETCH`, `PAULA_DMA_BLOCK_QUEUE`, `PAULA_DMA_SYNC`, `PAULA_AUDIO_CORE`, `PAULA_REPLAY_LATENCY_MS`, and `PAULA_DEFAULT_LINEAR`, `PAULA_DEFAULT_CUBIC`, `PAULA_DEFAULT_SINC`, `PAULA_DEFAULT_BLEP`. The former CM5 opt-in, `CM5_PAULA_PPC_EXPERIMENTAL`, is also retired:
+both ON and OFF cached values are ignored. Normal BCM2712 live builds select
+the proven coexistence path automatically; diagnostic builds do not.
+Old cached values are ignored and produce a migration warning. Use `core`, `latency` and `reconstruction` in the overlay instead. `reconstruction=default` now always means nearest. The unsuccessful Stage 4F forced DMA cursor synchronization implementation has been removed. Its diagnostic register slots remain reserved for compatibility.
 
 An existing build directory can be migrated without changing the existing toolchain or target settings:
 
 ```sh
 cmake .. -U 'PAULA_DEFAULT_*' -U PAULA_SAMPLE_HISTORY -U PAULA_EARLY_PREFETCH \
   -U PAULA_DMA_BLOCK_QUEUE -U PAULA_DMA_SYNC -U PAULA_AUDIO_CORE \
-  -U PAULA_REPLAY_LATENCY_MS -DPAULA_HDMI=ON -DPAULA_CAPTURE=OFF \
+  -U PAULA_REPLAY_LATENCY_MS -U CM5_PAULA_PPC_EXPERIMENTAL \
+  -DPAULA_HDMI=ON -DPAULA_CAPTURE=OFF \
   -DPAULA_HDMI_TEST=OFF -DPAULA_DIAGNOSTICS=OFF -DPAULA_PROFILE=OFF \
   -DPAULA_SAMPLE_AUDIT=OFF -DPAULA_PCM_CAPTURE=OFF
 cmake --build . -j$(nproc)
@@ -1145,15 +1152,17 @@ dtoverlay=vc5-hdmi,width=1920,height=1080,refresh=50
 dtoverlay=paula,enabled=on,core=1,hdmi_port=0,reconstruction=blep,latency=50
 ```
 
-Use only one active physical mode override. Leave PPC and asynchronous
-logging disabled for CM5 Paula. No boot test tone is expected. Missing
+Use only one active physical mode override. For CM5-E4, PPC was excluded;
+CM5-P7 supersedes that restriction for non-diagnostic builds. Leave
+asynchronous logging disabled for CM5 Paula. No boot test tone is expected. Missing
 or disabled Paula overlay leaves audio capture and worker inactive.
 Basic runtime counters, mixer controls, guard checks and failure
 reporting remain present without profiling or diagnostic traces.
 
 CM5 requires dedicated CPU1, HDMI0, progressive RGB 8-bit HDMI
-without scrambling. Unsupported modes, DVI, HDMI1, occupied CPU1 and
-PPC-enabled boot are not supported in normal release builds. Hotplug, physical mode changes
+without scrambling. Unsupported modes, DVI, HDMI1 and occupied CPU1
+remain excluded. The original E4 PPC exclusion is superseded by P7 for
+non-diagnostic builds. Hotplug, physical mode changes
 during audio, other HDMI audio owners and automatic worker migration
 are not supported. The read-only guard is a fail-closed check, not an
 ownership interlock with arbitrary drivers. Cold reboot after changing
@@ -1220,8 +1229,8 @@ Run `sh scripts/paula/test_cm5_ppc_lock.sh` (also in the release suite).
 
 Independent fork only. Build with `TARGET=bcm2712`, `VARIANT=pistorm`,
 `PAULA_HDMI=ON`, `CM5_PAULA_PPC_EXPERIMENTAL=ON` and
-`PAULA_DIAGNOSTICS=OFF`. The new option defaults OFF and is not supported
-on BCM2711 or in developer capture/tone builds. Ordinary profiling is
+`PAULA_DIAGNOSTICS=OFF`. At this historical stage the option defaulted OFF and was not supported
+on BCM2711 or in developer capture/tone builds. P7 retires the option. Ordinary profiling is
 optional. CPU0 remains M68k and the single cache refill dispatcher;
 CPU1 remains the exclusive HDMI/renderer worker, CPU2 housekeeping, and
 CPU3 PPC. No automatic migration or core sharing. Async logging still
@@ -1325,3 +1334,66 @@ reset paths. Physical CM5 validation is required for both software and
 keyboard warm resets, sustained playback after reset, and PPC execution.
 No physical CM4 validation. Existing non-PPC warm reset rearm still
 uses the CPU1 acknowledgement, now after overlay/JIT restore.
+
+### CM5-P6/P6.1: upstream reset handshake and HDMI reopen
+
+P6 integrates upstream's PPC parked/running handshake and reset hold.
+The fork's checked wrapper calls the upstream pause and tests the running
+state before permitting the audio reset transaction; it does not change
+the upstream timeout. P6.1 corrects explicit-modeset HDMI reopen validation:
+HD_VID_CTL bit 19 is accepted at startup, as it already was during live
+playback, and the latched runtime expectation is masked consistently.
+Firmware-mode startup validation, polarity, timing, PLL and ownership checks
+remain strict. The host test reproduces the observed 0xc0090000 readback
+and six session reopens.
+
+Hardware validation of P6.1 on A1200/PiStorm32-Lite/CM5 covered six
+consecutive warm reboots with PPC enabled, native Paula and AHI 14-bit
+playback, PaulaMixer and DhryPPC verification. With PPC disabled, native
+and AHI playback, mixer, two warm reboots, RTG, USB and storage also passed.
+The corresponding BLEP snapshots reported:
+
+| P6.1 snapshot | Mean work (µs/frame) | Peak (µs/frame) | Rendered / submitted frames |
+| --- | ---: | ---: | ---: |
+| PPC enabled, before reset | 0.385 | 2.389 | 4263338 / 4263338 |
+| PPC enabled, after reset 6 | 0.368 | 2.167 | 2762130 / 2762130 |
+| PPC disabled, after testing | 0.416 | 2.593 | 3088517 / 3088516 |
+
+All three reported zero frames over budget, replay lag, replay-silent
+frames, cache misses, dropped events, history failures, MAI errors and
+latched HDMI guard failures. Resync counters were 7, 9 and 9 respectively;
+zero recovery events are not claimed. Reset flags are sticky milestones,
+not per-reset acknowledgements. These samples measure renderer work, not
+bus contention or long-term latency. Full host release regression against
+paula-hdmi-rc3 passed (120 configurations, 17 bit-identical PCM/DMA/IRQ/reload
+scenarios); BCM2711 physical hardware was not retested.
+
+### CM5-P7: consolidate the PPC coexistence build policy
+
+The regular `TARGET=bcm2712`, `VARIANT=pistorm`, `PAULA_HDMI=ON`,
+`PAULA_DIAGNOSTICS=OFF` build now selects exactly the existing P6.1
+coexistence compile-time path. No new runtime logic or core assignment
+is introduced. `PAULA_PROFILE` remains optional. With the Paula and PPC
+overlays both enabled, CPU1 renders audio while CPU3 runs PPC. The usual
+async logging, startup, guest-bus and reset safety checks remain.
+Failure to confirm PPC/audio pause or link recovery disarms audio until
+a full Emu68 reboot. No live Paula runs unless its overlay enables it.
+
+The old CMake option `CM5_PAULA_PPC_EXPERIMENTAL` is retired and ignored
+with a migration warning for either cached value; the name is retained
+only as an internal compile definition for the proven path. Remove the
+cached variable with `cmake -U CM5_PAULA_PPC_EXPERIMENTAL ...`.
+Diagnostic live builds still exclude PPC, including PCM capture.
+Capture-only and other developer builds cannot acquire this definition.
+BCM2711 keeps its existing core-selection and PPC conflict policy.
+The default build with `PAULA_HDMI=OFF` is unchanged.
+
+Before tagging RC4, repeat the release suite, cross-build both live targets
+with diagnostics OFF, and cold boot CM5 with PPC both enabled and disabled.
+Repeat the warm resets, native/AHI playback, mixer and DhryPPC checks,
+and confirm normal operation with Paula disabled. Test PPC with diagnostics
+enabled separately for the expected fail-closed audio policy if using
+that developer configuration. No new physical CM4 or Pi 5 qualification
+is implied. Concurrent PPC execution with arbitrary direct hardware
+access, unobserved bus-master writes and all PPC applications remains
+outside the demonstrated test coverage.

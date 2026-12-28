@@ -6,14 +6,6 @@ if(PAULA_DIAGNOSTICS)
     add_compile_definitions(PAULA_DIAGNOSTICS=1)
 endif()
 option(PAULA_HDMI "Build PiStorm32 Paula HDMI audio support" OFF)
-option(CM5_PAULA_PPC_EXPERIMENTAL "Opt in to experimental CM5 Paula/PPC coexistence" OFF)
-if(CM5_PAULA_PPC_EXPERIMENTAL)
-    if(NOT PAULA_HDMI OR NOT "${TARGET}" STREQUAL "bcm2712" OR
-       NOT "${VARIANT}" STREQUAL "pistorm" OR PAULA_DIAGNOSTICS)
-        message(FATAL_ERROR "CM5_PAULA_PPC_EXPERIMENTAL requires BCM2712 PiStorm live HDMI with diagnostics OFF")
-    endif()
-    add_compile_definitions(CM5_PAULA_PPC_EXPERIMENTAL=1)
-endif()
 option(PAULA_HDMI_TEST "Experimental BCM2711 boot tone" OFF)
 option(PAULA_SAMPLE_AUDIT "Enable bounded physical/cache and PCM sample audit" OFF)
 if(PAULA_SAMPLE_AUDIT)
@@ -40,7 +32,8 @@ endif()
 # from pre-6B builds. Warn about migration rather than silently changing defaults.
 set(_paula_retired_options PAULA_SAMPLE_HISTORY PAULA_EARLY_PREFETCH
     PAULA_DMA_BLOCK_QUEUE PAULA_DMA_SYNC PAULA_AUDIO_CORE PAULA_REPLAY_LATENCY_MS
-    PAULA_DEFAULT_LINEAR PAULA_DEFAULT_CUBIC PAULA_DEFAULT_SINC PAULA_DEFAULT_BLEP)
+    PAULA_DEFAULT_LINEAR PAULA_DEFAULT_CUBIC PAULA_DEFAULT_SINC PAULA_DEFAULT_BLEP
+    CM5_PAULA_PPC_EXPERIMENTAL)
 set(_paula_stale_options "")
 foreach(_option IN LISTS _paula_retired_options)
     if(DEFINED ${_option})
@@ -55,6 +48,12 @@ if(PAULA_HDMI AND "${TARGET}" STREQUAL "bcm2712")
         message(FATAL_ERROR "CM5 Paula requires bcm2712 / pistorm; CM4 tone and physical sample audit are unsupported")
     endif()
     add_compile_definitions(CM5_PAULA_HDMI=1)
+    # P7: automatically select the hardware-tested P6.1 coexistence path.
+    # Retain its internal define to keep the runtime code byte-for-byte unchanged.
+    # The former user option is retired; diagnostics still exclude PPC.
+    if(NOT PAULA_DIAGNOSTICS)
+        add_compile_definitions(CM5_PAULA_PPC_EXPERIMENTAL=1)
+    endif()
     list(APPEND TARGET_FILES src/bcm2712/hdmi_audio_live.c src/bcm2712/hdmi_audio_pcm.c
         src/bcm2712/hdmi_audio_runtime.c)
 endif()

@@ -5,7 +5,9 @@ M68K emulation for ARM
 
 This fork includes an optional, AI-generated Paula HDMI integration based on
 PaulaStorm for BCM2711 (CM4/Pi 4) and BCM2712 (CM5/Pi 5).
-CM5 hardware has been tested; Pi 5 compatibility is not independently verified.
+CM5 hardware has been tested, including simultaneous Paula HDMI and PPC
+execution and warm-reset recovery with diagnostics OFF; Pi 5 compatibility
+is not independently verified.
 Björn Hutmacher (`zyonee`) directed development and carried out
 hardware testing; the integration code was generated using OpenAI ChatGPT,
 not authored by him. Original upstream and Paula renderer credits and

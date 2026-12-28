@@ -125,12 +125,12 @@ CPU1 belongs to asynchronous serial logging if enabled; CPU3 belongs to PPC
 emulation if enabled. CPU0 and CPU2 are not supported. An invalid core or a
 conflict disables Paula instead of moving it to another core. Invalid latency
 and HDMI port values fall back to 50 ms and auto, respectively.
-On BCM2712, auto means HDMI0 only. PPC-enabled boots disable Paula by
-default. The independent fork's opt-in CM5-P3 build
-(`CM5_PAULA_PPC_EXPERIMENTAL=ON`) permits CPU1 Paula alongside CPU3 PPC;
-CM5-P5 attempts guarded warm-reset rearm after fresh PPC and audio pause
-acknowledgements and link restoration. Failure disables Paula until a full
-Emu68 reboot. This is not a qualified release configuration.
+On BCM2712, auto means HDMI0 only. Normal live builds with diagnostics OFF
+permit CPU1 Paula alongside CPU3 PPC (CM5-P7); use the normal `ppc` overlay.
+Guest reset rearm requires fresh audio/PPC pause confirmation and link
+restoration. Failure disables Paula until a full Emu68 reboot.
+Diagnostic live builds still exclude PPC; the old CMake coexistence opt-in
+is retired. See [CM5-P7](paula.md#cm5-p7-consolidate-the-ppc-coexistence-build-policy).
 Use the `vc5-hdmi` overlay for supported physical output modes (not RTG
 canvas size); DVI, scrambling and runtime physical mode changes are not
 supported by Paula. See [CM5 release candidate](paula.md#cm5-e4-dual-platform-release-candidate).

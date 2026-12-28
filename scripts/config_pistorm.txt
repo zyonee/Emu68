@@ -47,7 +47,8 @@ avoid_warnings=2
 
 # Optional Paula HDMI (requires PAULA_HDMI build; disabled by default).
 # BCM2711: core=1 or 3; hdmi_port=auto,0,1.
-# BCM2712: core=1; hdmi_port=auto,0 (HDMI0 only); PPC must be off.
+# BCM2712: core=1; hdmi_port=auto,0 (HDMI0 only).
+# PPC may be enabled in normal BCM2712 live builds (diagnostics OFF).
 # CPU1 must be free of async logging. latency=0..50 ms.
 # reconstruction=default,nearest,linear,cubic,sinc,blep.
 # volume=0..100 (linear amplitude), stereo=0..100 (mono to hard pan).
