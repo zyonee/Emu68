@@ -139,6 +139,11 @@ enum {
 #define CM5_BF_RESET_AUDIO_ACK (1u<<18)
 #define CM5_BF_RESET_LINK_READY (1u<<19)
 #define CM5_BF_RESET_REARMED (1u<<20)
+#define CM5_BF_RESET_EXTENDED_WAIT (1u<<21)
+#define CM5_BF_RESET_PPC_NOT_RUNNING (1u<<22)
+#define CM5_BF_RESET_PPC_NO_CONTEXT (1u<<23)
+#define CM5_BF_RESET_PPC_TIMEOUT_RUNNING (1u<<24)
+#define CM5_BF_RESET_PPC_TIMEOUT_CLEANUP (1u<<25)
 #ifdef CM5_PAULA_PPC_EXPERIMENTAL
 void paula_cm5_boot_flags_or(uint32_t bits);
 #endif

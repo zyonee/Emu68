@@ -13,3 +13,6 @@ ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror \
     -DCM5_PAULA_HDMI -DCM5_PAULA_PPC_EXPERIMENTAL -Iinclude -Isrc/bcm2712 \
     scripts/paula/test_cm5_ppc_reset.c -o "$work/reset"
 "$work/reset"
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Iinclude \
+    scripts/paula/test_ppc_reset_wait.c -o "$work/wait"
+"$work/wait"

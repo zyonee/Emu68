@@ -75,6 +75,11 @@ def cm5_boot_report(words):
         print(f'  P5 reset milestones (sticky): CPU3 parked={bool(flags & (1 << 17))}; '
               f'CPU1 parked={bool(flags & (1 << 18))}; '
               f'link ready={bool(flags & (1 << 19))}; rearmed={bool(flags & (1 << 20))}')
+    if flags & (0x1f << 21):
+        print(f'  P5.1 PPC pause (sticky): extended wait={bool(flags & (1 << 21))}; '
+              f'not running={bool(flags & (1 << 22))}; no context={bool(flags & (1 << 23))}; '
+              f'timeout while running={bool(flags & (1 << 24))}; '
+              f'timeout after JIT exit={bool(flags & (1 << 25))}')
 
 
 def decode(path, cm5=False):
