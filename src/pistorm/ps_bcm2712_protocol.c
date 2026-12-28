@@ -51,7 +51,7 @@ extern const void *__boards_start;
 extern struct ExpansionBoard **board;
 extern int board_idx;
 extern uint32_t overlay;
-extern void bcm2712_reset_int_shadow(void);
+extern void reset_int_shadow(void);
 
 volatile int housekeeper_enabled = 0;
 static volatile int g_ignore_kbreset = 0;
@@ -1169,7 +1169,7 @@ static void bcm2712_restore_overlay_state(void) {
     overlay   = 1u;
     board     = (struct ExpansionBoard **)&__boards_start;
     board_idx = 0;
-    bcm2712_reset_int_shadow();
+    reset_int_shadow();
 
     if (globals.fast_page_zero) {
         mmu_map(0xf80000u, 0x0u, 4096u,
@@ -1319,7 +1319,7 @@ void ps_send_reset(void) {
     ps_pulse_reset();
 }
 
-void bcm2712_handle_kbreset(struct M68KState *ctx) {
+void ps_handle_kbreset(struct M68KState *ctx) {
     g_ignore_kbreset = 1;
 #ifdef CM5_PAULA_HDMI
     const uint16_t old_sig = g_gateware_sig;
@@ -1376,8 +1376,9 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
     ps_reset_state_machine();
     bcm2712_restore_overlay_state();
 
-    /* Flush M68k JIT translation cache cleanly without reallocating TLSF pools */
+    /* Throw away all M68k translation units, the ones from the ROM area would never be verified */
     cache_invalidate_all(ICACHE);
+    M68K_ResetCache();
     ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(ctx->JIT_EPOCH);
     clear_entire_dcache();
     __asm__ volatile("ic ialluis\n\tdsb sy\n\tisb" ::: "memory");

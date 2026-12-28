@@ -14,6 +14,7 @@
 #include <limits>
 
 #include <emu68/m68k/interpreter>
+#include <emu68/m68k/fpu.h>
 
 #include "RegisterMapping.h"
 
@@ -24,19 +25,8 @@ extern "C" {
 #include "disasm.h"
 #include "globals.h"
 
-uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
-uint64_t Store96bit(uint64_t value, uintptr_t base);
 void invalidate_entire_dcache(void);
 extern struct M68KState *__m68k_state;
-
-typedef union 
-{
-    uint8_t  c[12];
-    uint32_t i[3];
-} packed_t;
-
-double PackedToDouble(packed_t value);
-packed_t DoubleToPacked(double value, int k);
 
 void M68K_LoadContext(struct M68KState *ctx);
 void M68K_SaveContext(struct M68KState *ctx);
@@ -218,17 +208,6 @@ bool ILLEGAL_LINE_F(uint32_t opcode, uint32_t)
     } u;
     packed_t p;
     uint32_t addr = 0;
-    uint8_t size = 0;
-
-    switch (format) {
-        case 0: size = 4; break;    /* int */
-        case 1: size = 4; break;    /* single */
-        case 2: size = 12; break;   /* extended */
-        case 3: size = 12; break;   /* packed */
-        case 4: size = 2; break;    /* short */
-        case 5: size = 8; break;    /* double */
-        case 6: size = 1; break;    /* char */
-    }
 
     /* Load from Dn allowed only if type is char, short, int or single */
     if (mode == 0 && (format == 0 || format == 1 || format == 4 || format == 6)) {
@@ -249,6 +228,9 @@ bool ILLEGAL_LINE_F(uint32_t opcode, uint32_t)
         return false;
     }
 
+    /* Dynamic packed format is only valid for stores. */
+    const uint8_t size = format < SIZE_Pdyn ? FPUDataSize[format] : 0;
+
     switch (size)
     {
         case 1: addr = getEA<uint8_t>(mode, reg); break;
@@ -262,7 +244,10 @@ bool ILLEGAL_LINE_F(uint32_t opcode, uint32_t)
         case 0: out = *(int32_t *)(uintptr_t)addr; break;
         case 1: out = *(float *)(uintptr_t)addr; break;
         case 2: u.u64 = Load96bit(0, addr); out = u.d; break;
-        case 3: p = *(packed_t *)(uintptr_t)addr; out = PackedToDouble(p); break;
+        case 3:
+            p = *(packed_t *)(uintptr_t)addr;
+            safeCall([&]() { out = PackedToDouble(p); });
+            break;
         case 4: out = *(int16_t *)(uintptr_t)addr; break;
         case 5: out = *(double *)(uintptr_t)addr; break;
         case 6: out = *(int8_t *)(uintptr_t)addr; break;

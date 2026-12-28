@@ -10,6 +10,7 @@
 
 #include "support.h"
 #include "M68k.h"
+#include <emu68/m68k/fpu.h>
 #include "RegisterAllocator.h"
 #include "EmuFeatures.h"
 #include "lists.h"
@@ -21,9 +22,6 @@
 extern uint8_t reg_Load96;
 extern uint8_t reg_Save96;
 extern uint32_t val_FPIAR;
-
-uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
-uint64_t Store96bit(uintptr_t value, uintptr_t base);
 
 void get_Load96(struct TranslatorContext *ctx)
 {
@@ -138,12 +136,6 @@ double const __attribute__((used)) FPUConstants[128] = {
     [C_LG7] =       1.479819860511658591e-01,
 };
 
-typedef union 
-{
-    uint8_t  c[12];
-    uint32_t i[3];
-} packed_t;
-
 double my_pow10(int exp);
 int my_log10(double v);
 
@@ -210,7 +202,8 @@ struct rq FPU_FMOD(double dst, double src)
 
 packed_t DoubleToPacked(double value, int k)
 {
-    k = ((int8_t)k << 1) >> 1;
+    /* The packed-decimal k-factor is a signed seven-bit field. */
+    k = (k & 0x3f) - (k & 0x40);
 
     int exp = 0;
     packed_t ret;
@@ -437,17 +430,6 @@ void  __attribute__((used)) stub_PolyCosineSingle(void)
     );
 }
 #endif
-
-enum FPUOpSize {
-    SIZE_L = 0,
-    SIZE_S = 1,
-    SIZE_X = 2,
-    SIZE_P = 3,
-    SIZE_W = 4,
-    SIZE_D = 5,
-    SIZE_B = 6,
-    SIZE_Pdyn = 7,
-};
 
 uint8_t FPUDataSize[] = {
     [SIZE_L] = 4,
@@ -2658,7 +2640,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             /* Emu68 needs to emit at least one aarch64 opcode, push nop */
             EMIT(ctx, nop());
-            EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
+            ctx->tc_M68kCodePtr++;  /* Skip the displacement word */
+            EMIT_AdvancePC(ctx, 6);
         }
         else
         {
@@ -3986,7 +3969,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
     }
     /* FMOVE to MEM */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xe07f) == 0x6000 || (opcode2 & 0xfc00) == 0x6c00 || (opcode2 & 0xfc0f) == 0x7c00))
+    else if (M68K_IsFMoveToMem(opcode, opcode2))
     {
         uint8_t fp_src = (opcode2 >> 7) & 7;
         fp_src = RA_MapFPURegister(ctx, fp_src);
@@ -4001,8 +3984,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t reg = 0xff;
         uint8_t dst = 0xff;
 
-        // Handle move to Dn
-        if ((opcode & 0x38) == 0)
+        // FPCR and FPSR can only use Dn in register direct mode
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 7);
 
@@ -4020,10 +4003,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR can use either Dn or An
+        else if ((opcode & 0x30) == 0)
         {
-            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, 8 + (opcode & 7));
+            uint8_t dst = RA_MapM68kRegisterForWrite(ctx, opcode & 0x0f);
 
             switch (opcode2 & 0x1c00)
             {
@@ -4108,8 +4091,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         uint8_t tmp = 0xff;
         uint8_t reg = 0xff;
 
-        // Handle move from Dn
-        if ((opcode & 0x38) == 0)
+        // FPCR and FPSR can only use Dn in register direct mode
+        if ((opcode & 0x38) == 0 && (opcode2 & 0x1c00) != 0x0400)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)
@@ -4139,8 +4122,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                     break;
             }
         }
-        // Handle move from An
-        else if ((opcode & 0x38) == 0x8)
+        // FPIAR can use either Dn or An
+        else if ((opcode & 0x30) == 0)
         {
             EMIT_LoadFromEffectiveAddress(ctx, 4, &src, opcode & 0x3f, &ext_count, 1, NULL);
             switch (opcode2 & 0x1c00)

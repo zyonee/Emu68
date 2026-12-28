@@ -13,8 +13,7 @@
 #include "cache.h"
 #include "tlsf.h"
 #include "globals.h"
-
-extern uint32_t insn_count;
+#include "intc.h"
 
 uint32_t EMIT_CLR_B_REG(struct TranslatorContext *ctx, uint16_t opcode)
 {
@@ -1604,8 +1603,6 @@ static uint32_t EMIT_RESET(struct TranslatorContext *ctx, uint16_t opcode)
 
     *tmp = b_cc(A64_CC_AL, ctx->tc_CodePtr - tmp);
 
-#ifdef PISTORM_ANY_MODEL
-
     void do_reset();
 
     union {
@@ -1636,8 +1633,6 @@ static uint32_t EMIT_RESET(struct TranslatorContext *ctx, uint16_t opcode)
         ldp64_postindex(31, 0, 1, 256),
         mov_immed_u16(12, 0, 0)
     );
-
-#endif
 
     *tmp2 = b_cc(A64_CC_AL, ctx->tc_CodePtr - tmp2);
 
@@ -1740,10 +1735,6 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
 
     EMIT(ctx, mrs(timereg, sys_CNTPCT_EL0));
 
-#ifndef PISTORM_ANY_MODEL
-    /* Non pistorm machines wait for interrupt only */
-    EMIT(ctx, wfi());
-#else
     uint32_t *start, *end;
 
     // Don't wait for event if IRQ is already pending
@@ -1754,14 +1745,16 @@ static uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode)
 
     start = ctx->tc_CodePtr;
 
-    /* PiStorm waits for event and checks INT - aggregate of ~IPL0 and ARM */
+    /*
+        Wait for event and check INT64 - aggregate of all interrupt sources. The PPC and
+        housekeeper cores signal with SEV, a taken ARM interrupt sets the event on ERET
+    */
     EMIT(ctx, 
         wfe(),
         ldr64_offset(ctxReg, tmpreg, __builtin_offsetof(struct M68KState, INT64))
     );
     end = ctx->tc_CodePtr;
     EMIT(ctx, cbz_64(tmpreg, start - end));
-#endif
 
     EMIT(ctx, 
         mrs(tmpreg, sys_CNTPCT_EL0),
@@ -3440,16 +3433,49 @@ void check_cacr()
     }
 }
 
+// Bring the peripherals of the board to a known state. RAM is left alone. The PowerPC has to be paused, since it
+// could use them too
+void reset_hardware()
+{
+    extern struct M68KState* __m68k_state;
+
+    if (gic_available()) {
+        gic_irq_disable_all_spis();
+    }
+
+    platform_reset_peripherals();
+
+    // An interrupt taken before the lines above belongs to the system that has gone
+#ifdef PISTORM_ANY_MODEL
+    void reset_int_shadow(void);
+    reset_int_shadow();
+#endif
+    __m68k_state->INTF.ARM = 0;
+    __m68k_state->INTF.ARM_err = 0;
+}
+
 #ifdef PISTORM_ANY_MODEL
 void do_reset()
 {
     void ps_send_reset();
 
-#ifndef BCM2712
-    struct Size sz = get_display_size();
-    init_display(sz, NULL, NULL);
-#endif
-
     ps_send_reset();
 }
+#else
+// Without PiStorm there is no reset line to pulse, only the peripherals of the board are reset, and the PowerPC
+// restarts as on the PiStorm targets
+void do_reset()
+{
+    void PPC_PauseForReset(void);
+    void PPC_ResumeAfterReset(void);
+
+    kprintf("[JIT] RESET instruction\n");
+
+    PPC_PauseForReset();
+    reset_hardware();
+    PPC_ResumeAfterReset();
+}
 #endif
+
+// Targets without peripherals to reset
+void __attribute__((weak)) platform_reset_peripherals() {}
