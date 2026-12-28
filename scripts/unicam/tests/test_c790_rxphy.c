@@ -72,6 +72,28 @@ static void reset(void)
     bridge[0x148]=bridge[0x14c]=bridge[0x150]=1;
     for(unsigned i=0;i<4;i++) csi[(0x28+0x40*i)/4]=0x08020000;
 }
+static unsigned hook_steps,hook_fail;
+static int prepare(const struct c790_phy_ops *o,void *ctx)
+{
+    (void)o;(void)ctx;
+    assert(!streaming && started && hook_steps==0);
+    hook_steps=1;
+    return hook_fail!=1;
+}
+static int observe(const struct c790_phy_ops *o,void *ctx)
+{
+    (void)o;(void)ctx;
+    assert(streaming && hook_steps==1);
+    hook_steps=2;
+    return hook_fail!=2;
+}
+static int finish(const struct c790_phy_ops *o,void *ctx)
+{
+    (void)o;(void)ctx;
+    assert(!streaming && (hook_steps==1||hook_steps==2));
+    hook_steps=3;
+    return hook_fail!=3;
+}
 int main(void)
 {
     struct c790_phy_ops o={rd,wr,br,bw,delay};
@@ -91,6 +113,15 @@ int main(void)
     assert(r.result==5&&r.phy_touched&&r.muted&&r.clock_on&&!streaming);
     reset();fail=4;r=c790_phy_run(&o);
     assert(r.result==6&&r.phy_touched&&r.muted&&r.clock_on&&!streaming);
+    {
+        const struct c790_phy_hooks h={0,prepare,observe,finish};
+        for(unsigned j=0;j<4;++j) {
+            reset();hook_steps=0;hook_fail=j;
+            r=c790_phy_run_ex(&o,&h);
+            assert(hook_steps==3&&r.muted&&!streaming);
+            assert(r.result==(j?j+8:0));
+        }
+    }
     puts("CM5-U4C: one-shot DPHY sequence, mute ordering, DMA exclusion, packet snapshots and failure paths passed");
     return 0;
 }

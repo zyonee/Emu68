@@ -16,6 +16,7 @@
 #include "c790_rxcheck.h"
 #include "c790_rxphy.h"
 #include "c790_dma_audit.h"
+#include "c790_capture.h"
 
 static APTR dtbase;
 
@@ -389,9 +390,15 @@ static int receiver_phy(void)
 
 /* U5A: report the reservation, guest RAM and both levels of PCIe
  * DMA description. No MMIO access, no buffer access, no DMA writes. */
-static int dma_info(void)
+static int dma_info(uint32_t *resolved)
 {
     static const uint32_t marker[]={1}, hi[]={0x10};
+    static const uint32_t pcie_reg[]={0x10,0x00120000,0,0x9310};
+    static const uint32_t pcie_ranges[]={
+        0x02000000,0,0,0x1f,0,0,0x00400000,
+        0x43000000,0x10,0,0,0,0x10,0,
+        0x03000000,0xff,0xfffff000,0x10,0x00130000,0,0x1000
+    };
     static const uint32_t mapping[]={0x1f,0,0xf3000000u,0x00400000u};
     static const uint32_t socmap[]={0x10,0,0xf6000000u,0x02000000u};
     static const uint32_t ranges[]={
@@ -458,6 +465,8 @@ static int dma_info(void)
     puts("/axi/pcie@1000120000");
     dump_prop(key,"reg",0); dump_prop(key,"dma-ranges",0);
     dump_prop(key,"#address-cells",0); dump_prop(key,"#size-cells",0);
+    if(!match_cells(key,"reg",pcie_reg,4) ||
+       !match_cells(key,"dma-ranges",pcie_ranges,21)) ok=0;
     close_key(key);
     key=open_key("/emu68/bcm2712-xhci");
     puts("/emu68/bcm2712-xhci");
@@ -469,7 +478,90 @@ static int dma_info(void)
     if(ok) printf("Candidate RP1 address hi=00000010 lo=%08lx; not programmed.\n",
                   (unsigned long)base);
     puts("No MMIO, buffer access or DMA performed.");
+    if(resolved) *resolved=ok?base:0;
     return ok?0:20;
+}
+
+static int capture_frame(void)
+{
+    const struct c790_phy_ops ops={read_le32,write_le32,bridge_value,
+        bridge_set_value,bridge_delay};
+    struct c790_capture c={0};
+    const struct c790_phy_hooks hooks={&c,c790_capture_prepare,
+        c790_capture_observe,c790_capture_finish};
+    struct c790_phy_report r;
+    volatile uint32_t *mem;
+    uint32_t w,h,vi,first,last,w2,h2,i,changed=0,guard=0;
+    int pcie;
+    FILE *f;
+    if(dma_info(&c.base)) return 20;
+    pcie=c790_capture_pcie(&c,read_le32);
+    printf("PCIE BAR2=%08lx:%08lx REMAP=%08lx:%08lx STATUS=%08lx MISC=%08lx\n",
+           (unsigned long)c.pcie[1],(unsigned long)c.pcie[0],
+           (unsigned long)c.pcie[3],(unsigned long)c.pcie[2],
+           (unsigned long)c.pcie[4],(unsigned long)c.pcie[5]);
+    if(!pcie) { puts("PCIE inbound window not confirmed; no DMA or RAM writes."); return 20; }
+    if(!bridge_value(0x8520,1,&first)||!bridge_value(0x8522,1,&vi)||
+       !bridge_value(0x8582,2,&w)||!bridge_value(0x8588,2,&h)||
+       !bridge_value(0x8582,2,&w2)||!bridge_value(0x8588,2,&h2)||
+       !bridge_value(0x8520,1,&last)) return 20;
+    printf("Timing: %lux%lu repeat=%lux%lu VI=%02lx lock=%02lx/%02lx\n",
+           (unsigned long)w,(unsigned long)h,(unsigned long)w2,(unsigned long)h2,
+           (unsigned long)vi,(unsigned long)first,(unsigned long)last);
+    if((first&0x87u)!=0x87u||(last&0x87u)!=0x87u||
+       w!=w2||h!=h2||!c790_capture_geometry(&c,w&0x1fff,h&0x1fff,vi)) {
+        puts("Unsupported or changing input geometry; no DMA or RAM writes.");
+        return 20;
+    }
+    printf("CAPTURE %lux%lu stride=%lu length=%lu physical=%08lx encoded=%08lx:%08lx\n",
+           (unsigned long)c.width,(unsigned long)c.height,(unsigned long)c.stride,
+           (unsigned long)C790_CAP_LEN,(unsigned long)(c.base+C790_CAP_OFF),
+           (unsigned long)c.addr_hi,(unsigned long)c.addr_lo);
+    puts("One-shot test; cold-power-cycle after this command.");
+    fflush(stdout);
+    /* Uncached identity mapping reserved by the explicitly enabled overlay.
+     * Do not touch RAM on a repeated attempt: check the clock is still off. */
+    if(read_le32(0xf30180c4u)!=0) {
+        puts("Receiver not in cold state; power-cycle before capture.");
+        return 20;
+    }
+    mem=(volatile uint32_t *)(uintptr_t)c.base;
+    for(i=0;i<C790_DMA_SIZE/4u;++i) mem[i]=C790_CAP_FILL;
+    for(i=0;i<C790_DMA_SIZE/4u;++i) if(mem[i]!=C790_CAP_FILL) {
+        puts("Reserved RAM pattern verification failed; no DMA."); return 20;
+    }
+    r=c790_phy_run_ex(&ops,&hooks);
+    printf("CAPTURE result=%u phy=%u muted=%u touched=%u armed=%u ack=%u stopped=%u polls=%u\n",
+           r.result,r.phy_touched,r.muted,c.touched,c.armed,c.ack,c.stopped,c.polls);
+    printf("CH status=%08lx debug=%08lx frame_id=%08lx stop_ctrl=%08lx\n",
+           (unsigned long)c.status,(unsigned long)c.debug,
+           (unsigned long)c.frame_id,(unsigned long)c.ctrl_after);
+    for(i=0;i<6;++i) printf("PROGRAM %lu=%08lx\n",(unsigned long)i,
+                           (unsigned long)c.programmed[i]);
+    for(i=0;i<4;++i) printf("DISCARD %lu=%08lx\n",(unsigned long)i,
+                           (unsigned long)c.discard[i]);
+    if(!r.muted || !c.stopped || !c.armed) {
+        puts("Capture not safely completed; no buffer inspection. Power-cycle.");
+        return 20;
+    }
+    for(i=0;i<C790_DMA_SIZE/4u;++i) if(mem[i]!=C790_CAP_FILL) {
+        if(i>=C790_CAP_OFF/4u && i<(C790_CAP_OFF+C790_CAP_LEN)/4u) ++changed;
+        else ++guard;
+    }
+    printf("BUFFER changed_words=%lu guard_changed_words=%lu\n",
+           (unsigned long)changed,(unsigned long)guard);
+    if(r.result||!c.ack||guard||!changed) {
+        puts("Capture evidence incomplete; no raw file. Power-cycle.");
+        return 20;
+    }
+    /* Export exactly the bounded region only after FE_ACK, mute,
+     * disabled DMA and intact guards. Inspect channel order on host. */
+    f=fopen("USB:CM5-U5B.raw","wb");
+    if(!f) { puts("Cannot open raw output."); return 20; }
+    i=(uint32_t)fwrite((const void *)(uintptr_t)(c.base+C790_CAP_OFF),1,C790_CAP_LEN,f);
+    if(fclose(f)!=0||i!=C790_CAP_LEN) { puts("Raw output incomplete."); return 20; }
+    puts("Raw capture saved to USB:CM5-U5B.raw; power-cycle before further tests.");
+    return 0;
 }
 
 static int register_preflight(int mode)
@@ -552,6 +644,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
+    if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
     if (mode>=4) return receiver_status(mode==5);
     if (mode==1) {
@@ -635,11 +728,12 @@ int main(int argc, char **argv)
     int rxtrial = argc == 2 && !strcmp(argv[1], "RXTRIAL");
     int rxphy = argc == 2 && !strcmp(argv[1], "RXPHY");
     int dmainfo = argc == 2 && !strcmp(argv[1], "DMAINFO");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO]");
+    int capture = argc == 2 && !strcmp(argv[1], "CAPTURE");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !capture) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5A");
+    puts("C790Probe CM5-U5B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -670,9 +764,9 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (dmainfo) return dma_info();
-    if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy)
-        return register_preflight(rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
+    if (dmainfo) return dma_info(NULL);
+    if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture)
+        return register_preflight(capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");

@@ -65,12 +65,23 @@ static struct c790_phy_sample c790_phy_sample_read(const struct c790_phy_ops *o)
     for (i=0;i<4;++i) s.discard[i]=o->read(0xf3110008u+4u*i);
     return s;
 }
-static inline struct c790_phy_report c790_phy_run(const struct c790_phy_ops *o)
+/* Optional capture hooks run with the validated PHY still powered.
+ * prepare is called while the source is muted; finish always follows
+ * any attempted prepare, including failed start or mute. */
+struct c790_phy_hooks {
+    void *context;
+    int (*prepare)(const struct c790_phy_ops *,void *);
+    int (*observe)(const struct c790_phy_ops *,void *);
+    int (*finish)(const struct c790_phy_ops *,void *);
+};
+
+static inline struct c790_phy_report c790_phy_run_ex(const struct c790_phy_ops *o,
+                                                     const struct c790_phy_hooks *hooks)
 {
     const uint32_t clock=0xf30180c4u,p=0xf3114000u;
     struct c790_phy_report r={0};
     struct c790_rx_snapshot s=c790_read_clocks(o->read);
-    unsigned i;
+    unsigned i,prepared=0;
     /* Only the exact validated board/profile. The programmed PLL profile
      * nominally yields 822 Mb/s with its 27 MHz reference. */
     r.result=1;
@@ -143,12 +154,20 @@ static inline struct c790_phy_report c790_phy_run(const struct c790_phy_ops *o)
     if(o->read(0xf312002cu)||o->read(0xf3110020u)) goto finish;
     for(i=0;i<4;++i)
         if(o->read(0xf3110028u+0x40u*i)!=0x08020000u) goto finish;
+    if(hooks) {
+        prepared=1;
+        r.result=9;
+        if(!hooks->prepare(o,hooks->context)) goto finish;
+    }
     r.result=6;
     r.muted=0;
     if(!c790_phy_bridge_set(o,0x0238,4,1)||
        !c790_phy_bridge_set(o,0x857f,1,0xc0)||
        !c790_phy_bridge_set(o,0x0004,2,0x0e27)) goto finish;
-    for(i=0;i<5;++i) {
+    if(hooks) {
+        r.result=10;
+        if(!hooks->observe(o,hooks->context)) goto finish;
+    } else for(i=0;i<5;++i) {
         o->delay(5);
         r.sample[r.samples++]=c790_phy_sample_read(o);
     }
@@ -158,6 +177,7 @@ finish:
         r.muted=c790_phy_mute(o);
         if(!r.muted) r.result=7;
     }
+    if(prepared && !hooks->finish(o,hooks->context)) r.result=11;
     /* Leave receiver and clock alone after touching the PHY. Reset in
      * mid-packet can strand the RP1 IDI/AXI interface. Cold boot required. */
     if(r.phy_touched) return r;
@@ -166,5 +186,9 @@ early:
     if(c790_rx_poll(o->read,clock,0)) r.clock_on=0;
     else r.result=8;
     return r;
+}
+static inline struct c790_phy_report c790_phy_run(const struct c790_phy_ops *o)
+{
+    return c790_phy_run_ex(o,0);
 }
 #endif

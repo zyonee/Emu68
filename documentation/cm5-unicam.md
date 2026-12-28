@@ -479,3 +479,51 @@ INIT is unnecessary. Do not run RXPHY as part of this test.
 Remove the diagnostic overlay and cold boot to release its memory.
 The reservation and address are experimental and only for this branch;
 no kernel changes, Paula changes or HVS changes are introduced.
+
+## CM5-U5B: bounded RGB888 frame capture
+
+U5A verified the 8 MiB reservation at physical 0x3b000000,
+the guest RAM ending at 0x3ae00000 (exclusive), and the 2 MiB lower
+guard hole. CMA begins at 0x3ba00000 and VC4 at 0x3c000000.
+The RP1 and PCIe2 DT ranges match the 0x10_00000000 inbound bus
+offset. This stage also validates the live RC_BAR2 window,
+UBUS remap, link status and MISC_CTRL size field against Emu68's
+BCM2712 initialization before permitting any RAM or CSI writes.
+If the firmware supplied different register values, stop and report
+rather than guessing or changing the PCIe configuration.
+
+CAPTURE requires the U5A overlay and the cold U4C receiver preconditions.
+The legacy bridge profile must be initialized and the measured input
+must be stable progressive 800x600/601 or 720x576/577. Other modes
+are rejected. Fill and verify the isolated reservation with a sentinel.
+Use the middle 2 MiB region at base+1 MiB and leave all other bytes
+as guards. With the bridge muted and PHY configured by the established
+U4C sequence, program CSI0 channel 0 for RGB888, VC0, normal DMA mode,
+PACK_LINE, EOP_IS_EOL and no AUTO_ARM. Stride and length are in 16-byte
+units. The 64-bit RP1 address is shifted by four and ADDR0 is written
+last, latching the buffer. No HVS, interrupt routing or other channels
+are configured. Channel status enables allow polling FS and FE_ACK.
+
+Poll for FE_ACK or fatal overflow/length status for up to 30 DOS ticks.
+Mute and stop the channel even on a failed or timed-out capture.
+Latch FORCE twice using the same reserved target, not address zero.
+Leave PHY and clock on as in U4C; cold power-cycle before repeating.
+Check the entire reservation only after mute and DMA_EN clear.
+Only if completed with FE_ACK, changed payload and intact guards,
+write the 2 MiB raw capture to USB:. This first test does not assert
+that the image has the expected geometry or channel ordering.
+The frame stride, status, programmed descriptors and buffer evidence
+are printed in the log. The output includes sentinel padding.
+
+The capture uses the documented register behavior of Raspberry Pi's
+Linux rp1_cfe/csi2.c (rpi-6.12.y), with an independent one-shot
+implementation. Host regressions cover the bounded descriptor, no
+auto-arm, timeout/error path, stop latch, address window validation,
+and hook cleanup ordering. Hardware validation remains necessary.
+
+From a cold boot with c790-dma-test.dtbo still enabled:
+    USB:C790Probe INIT > USB:CM5-U5B-init.txt
+    USB:C790Probe CAPTURE > USB:CM5-U5B.txt
+
+If bridge init fails, stop and send the logs. Send CM5-U5B.txt and,
+if generated, CM5-U5B.raw. Do not retry CAPTURE without a cold boot.

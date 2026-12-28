@@ -14,3 +14,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rxph
 "$tmp/phy"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_dma_audit.c -o "$tmp/dma"
 "$tmp/dma"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_capture.c -o "$tmp/capture"
+"$tmp/capture"
