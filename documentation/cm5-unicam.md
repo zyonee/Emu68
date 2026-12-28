@@ -311,3 +311,19 @@ A valid version and restored=1 are the next milestone; the DPHY
 has not yet been initialized. Host mocks verify the write allowlist,
 clock and mux preconditions, failures and cleanup. Target compilation
 and hardware behavior still need validation. No kernel rebuild.
+
+## CM5-U4B.1: DSI0 register map correction
+
+U4B rejected the hardware device-tree preflight before any MMIO access.
+The CM5 Lite IO-board firmware DTB contains three 0x1000-byte DSI0
+register windows at 0x40118000, 0x4011c000 and 0x40120000 (RP1 bus
+address cells 0xc0). U4B mistakenly specified 0x100 for the first two
+lengths. Correct those values, retaining exact register and disabled
+status checks; do not bypass the DSI ownership guard. If preflight
+still rejects the live DT, dump the relevant nodes and DSI aliases
+without accessing MMIO. The default DT-only mode also lists those
+aliases. The RXTRIAL transaction itself is unchanged.
+
+Rebuild C790Probe (no kernel rebuild required) and repeat RXTRIAL:
+
+    USB:C790Probe RXTRIAL > USB:CM5-U4B.1.txt

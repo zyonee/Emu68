@@ -356,7 +356,7 @@ static int register_preflight(int mode)
         0xc0,0x40120000u,0,0x100u,0xc0,0x40124000u,0,0x1000u
     };
     static const uint32_t dsi0[] = {
-        0xc0,0x40118000u,0,0x100u,0xc0,0x4011c000u,0,0x100u,
+        0xc0,0x40118000u,0,0x1000u,0xc0,0x4011c000u,0,0x1000u,
         0xc0,0x40120000u,0,0x1000u
     };
     static const struct { unsigned off; const char *name; } regs[] = {
@@ -386,6 +386,21 @@ static int register_preflight(int mode)
     close_key(key);
     if (!ok) {
         puts("Unexpected RP1 mappings; no MMIO accessed.");
+        dump_path("/emu68/bcm2712-mmio");
+        key = open_key("/__symbols__");
+        if (key) {
+            dump_symbol(key,"rp1_gpio");
+            dump_symbol(key,"i2c_csi_dsi0");
+            if (mode>=4) {
+                dump_symbol(key,"rp1_clocks");
+                dump_symbol(key,"rp1_csi0");
+            }
+            if (mode==5) {
+                dump_symbol(key,"rp1_dsi0");
+                dump_symbol(key,"dsi0");
+            }
+            close_key(key);
+        }
         return 20;
     }
     key = open_key("/emu68/unicam");
@@ -465,6 +480,7 @@ int main(int argc, char **argv)
 {
     static const char *const syms[] = {
         "rp1", "rp1_clocks", "rp1_gpio", "rp1_csi0", "rp1_csi1",
+        "rp1_dsi0", "dsi0",
         "i2c_csi_dsi0", "i2c_csi_dsi1", "rp1_i2c0", "rp1_i2c6",
         "rp1_i2c0_0_1", "rp1_i2c6_38_39", "cam0_clk", "cam1_clk",
         "cam0_reg", "cam1_reg", "hvs"
@@ -485,7 +501,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL]");
         return 20;
     }
-    puts("C790Probe CM5-U4B");
+    puts("C790Probe CM5-U4B.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
