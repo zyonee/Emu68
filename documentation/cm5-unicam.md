@@ -261,3 +261,53 @@ Register references:
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/clk/clk-rp1.c
 * https://github.com/raspberrypi/linux/tree/rpi-6.12.y/drivers/media/platform/raspberrypi/rp1_cfe
 * https://github.com/raspberrypi/linux/blob/rpi-6.12.y/drivers/media/i2c/tc358743_regs.h
+
+## CM5-U4B: temporary RP1 MIPI0 clock and CSI mux claim
+
+U4A hardware logs confirmed locked DVI video in two source modes:
+800x601 active / 1057x629 total / 16.7 ms in RTG Workbench,
+720x577 / 929x598 / 19.6 ms on native PAL. The repeated extra
+line may be a bridge timing counter convention; packet geometry
+remains unverified. Both showed TXACT=1 and CSI_ERR=0.
+
+The RP1 system clock is always enabled in hardware (clk-rp1.c);
+its observed CTRL=2, DIV=1, SEL=4 selects PLL_SYS. U4A incorrectly
+required an enable bit on this critical clock. U4B recognizes
+the observed system clock state without writing it.
+
+RXTRIAL also requires the CSI0 and overlapping DSI0 DT nodes to
+be disabled, with their known register ranges. It temporarily
+enables only MIPI0_CFG from the observed CTRL=0, DIV=1, SEL=1
+(xosc, divide by one) state. It validates readback, checks that
+the existing mux is 0 or 1 and interrupt enables are zero,
+temporarily selects CSI if necessary, reads the receiver
+snapshot, then restores mux and clock in that order. Task
+switches are excluded during the bounded transaction, interrupts
+remain enabled. No delays or DOS calls occur while forbidden.
+No reset, DPHY test-port, receiver, DMA, IRQ, global clock or
+display configuration is written. If mux restoration fails,
+leave the clock on rather than disable it in an uncertain state.
+Any restoration failure requires a power-cycle.
+
+RXTRIAL result: 0=snapshot with nonzero non-all-ones DPHY
+version and verified restoration, 1=initial clock precondition,
+2=clock enable/readback, 3=mux rejected/readback, 4=interrupt
+enable nonzero, 5=invalid or incomplete receiver snapshot,
+6=restoration failure. None of these establishes CSI packet
+reception. The values in the snapshot describe the temporarily
+enabled state; clock_after describes the restored state.
+
+Host:
+    sh scripts/unicam/test_c790_i2c_probe.sh
+    sh scripts/unicam/amiga/build_probe.sh
+
+Keep legacy unicam disabled and do not use DSI. Copy the updated
+C790Probe to USB:. Run INIT if the bridge has lost configuration.
+Then on the Amiga:
+    USB:C790Probe RXTRIAL > USB:CM5-U4B.txt
+
+If it freezes, power-cycle and report the last visible message.
+A valid version and restored=1 are the next milestone; the DPHY
+has not yet been initialized. Host mocks verify the write allowlist,
+clock and mux preconditions, failures and cleanup. Target compilation
+and hardware behavior still need validation. No kernel rebuild.

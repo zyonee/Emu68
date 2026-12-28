@@ -287,7 +287,7 @@ static int bridge_init(void)
     return bridge_status();
 }
 
-static int receiver_status(void)
+static int receiver_status(int trial)
 {
     static const char *const phy[]={"VERSION","N_LANES","RESETN",
         "SHUTDOWNZ","RSTZ","RX","STOPSTATE"};
@@ -296,20 +296,35 @@ static int receiver_status(void)
     struct c790_rx_snapshot r;
     unsigned i;
     int result=bridge_status();
+    struct c790_rx_trial t;
     if (result) return result;
-    r=c790_rxcheck(read_le32);
+    if (trial) {
+        puts("RXTRIAL: temporary MIPI0 clock and CSI mux claim.");
+        Forbid();
+        t=c790_rx_trial_run(read_le32,write_le32);
+        Permit();
+        printf("RXTRIAL result=%u clock_touched=%u mux_touched=%u restored=%u\n",
+               (unsigned)t.result,t.clock_touched,t.mux_touched,t.restored);
+        printf("MUX before=%08lx after=%08lx INTE before=%08lx CLOCK after=%08lx\n",
+               (unsigned long)t.mux_before,(unsigned long)t.mux_after,
+               (unsigned long)t.irq_before,(unsigned long)t.clock_after);
+        if (t.result==C790_RX_RESTORE)
+            puts("RESTORE FAILED: power-cycle before further tests.");
+        r=t.active.level?t.active:t.before;
+        result=t.result==C790_RX_OK?0:20;
+    } else r=c790_rxcheck(read_le32);
     printf("CLK_SYS CTRL=%08lx DIV=%08lx SEL=%08lx\n",
            (unsigned long)r.sys[0],(unsigned long)r.sys[1],(unsigned long)r.sys[2]);
     printf("CLK_MIPI0_CFG CTRL=%08lx DIV=%08lx SEL=%08lx\n",
            (unsigned long)r.mipi[0],(unsigned long)r.mipi[1],(unsigned long)r.mipi[2]);
     if (!r.level) {
         puts("CSI0 reads skipped: clock preconditions not met.");
-        return 0;
+        return result;
     }
     printf("MIPI0_CFG=%08lx\n",(unsigned long)r.mux);
     if (r.level==1) {
         puts("CSI0 reads skipped: mux not confirmed as CSI.");
-        return 0;
+        return result;
     }
     printf("MIPI0 INTE=%08lx INTS=%08lx\n",
            (unsigned long)r.irq_enable,(unsigned long)r.irq_status);
@@ -317,8 +332,9 @@ static int receiver_status(void)
         printf("DPHY %-10s %08lx\n",phy[i],(unsigned long)r.phy[i]);
         printf("CSI0 %-10s %08lx\n",csi[i],(unsigned long)r.csi[i]);
     }
-    puts("Receiver snapshot only. No capture, clock or receiver writes.");
-    return 0;
+    puts(trial?"Temporary receiver snapshot; no reset or DMA writes.":
+         "Receiver snapshot only. No capture, clock or receiver writes.");
+    return result;
 }
 
 static int register_preflight(int mode)
@@ -339,6 +355,10 @@ static int register_preflight(int mode)
         0xc0,0x40110000u,0,0x100u,0xc0,0x40114000u,0,0x100u,
         0xc0,0x40120000u,0,0x100u,0xc0,0x40124000u,0,0x1000u
     };
+    static const uint32_t dsi0[] = {
+        0xc0,0x40118000u,0,0x100u,0xc0,0x4011c000u,0,0x100u,
+        0xc0,0x40120000u,0,0x1000u
+    };
     static const struct { unsigned off; const char *name; } regs[] = {
         {0x00, "IC_CON"}, {0x04, "IC_TAR"},
         {0x14, "IC_SS_SCL_HCNT"}, {0x18, "IC_SS_SCL_LCNT"},
@@ -358,9 +378,11 @@ static int register_preflight(int mode)
     key = open_key("/__symbols__");
     ok = ok && symbol_reg_matches(key, "rp1_gpio", gpio, 12) &&
          symbol_reg_matches(key, "i2c_csi_dsi0", i2c6, 4);
-    if (mode==4)
+    if (mode>=4)
         ok = ok && symbol_reg_matches(key,"rp1_clocks",clocks,4) &&
              symbol_reg_matches_mode(key,"rp1_csi0",csi0,16,1);
+    if (mode==5)
+        ok = ok && symbol_reg_matches_mode(key,"rp1_dsi0",dsi0,12,1);
     close_key(key);
     if (!ok) {
         puts("Unexpected RP1 mappings; no MMIO accessed.");
@@ -380,7 +402,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode==4) return receiver_status();
+    if (mode>=4) return receiver_status(mode==5);
     if (mode==1) {
         const struct c790_io io = {read_le32, write_le32};
         struct c790_report r;
@@ -458,11 +480,12 @@ int main(int argc, char **argv)
     int init = argc == 2 && !strcmp(argv[1], "INIT");
     int status = argc == 2 && !strcmp(argv[1], "STATUS");
     int rxcheck = argc == 2 && !strcmp(argv[1], "RXCHECK");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK]");
+    int rxtrial = argc == 2 && !strcmp(argv[1], "RXTRIAL");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL]");
         return 20;
     }
-    puts("C790Probe CM5-U4A");
+    puts("C790Probe CM5-U4B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -493,8 +516,8 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if (mmio_requested || read_id || init || status || rxcheck)
-        return register_preflight(rxcheck?4:init?2:status?3:read_id?1:0);
+    if (mmio_requested || read_id || init || status || rxcheck || rxtrial)
+        return register_preflight(rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");

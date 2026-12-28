@@ -6,9 +6,10 @@ static uint32_t mock(uint32_t a)
 {
     ++reads;
     switch(a) {
-    case 0xf3018014: return 0x800;
+    case 0xf3018014: return 2;
+    case 0xf3018020: return 4;
     case 0xf30180c4: return gate?0x800:0;
-    case 0xf3018018: case 0xf3018020:
+    case 0xf3018018:
     case 0xf30180c8: case 0xf30180d0: return 1;
     case 0xf3120004: assert(gate); return mux;
     case 0xf312002c: case 0xf3120034:
