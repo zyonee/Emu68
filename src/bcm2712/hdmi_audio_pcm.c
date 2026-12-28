@@ -202,9 +202,15 @@ static bool mode_registers(const struct cm5_tone_io *io,
         return false;
     }
     uint32_t vid_mask=color==COLOR_MODESET ? ~VID_MODESET_BITS : UINT32_MAX;
+    /* Upstream HD_VID_CTL inverts the sync polarities from HDMI_HORZA:
+     * negative VSync sets bit 28, negative HSync sets bit 27. Validate
+     * the mode-specific value rather than masking either polarity bit. */
+    uint32_t vid_expected=VID_BASE |
+        ((m->horza&(1u<<15)) ? 0u : (1u<<28)) |
+        ((m->horza&(1u<<14)) ? 0u : (1u<<27));
     uint32_t vid=R(HD+0x44u);
-    if((vid&vid_mask)!=VID_BASE) {
-        guard_failure(HD+0x44u,vid,VID_BASE,vid_mask);
+    if((vid&vid_mask)!=vid_expected) {
+        guard_failure(HD+0x44u,vid,vid_expected,vid_mask);
         return false;
     }
     if(!legacy_mode(m) &&

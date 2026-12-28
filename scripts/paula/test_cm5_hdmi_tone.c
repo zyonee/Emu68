@@ -291,6 +291,10 @@ static void test_general_modes(void) {
         uint32_t rm=0x80000000u|(uint32_t)((lane*div*(1ULL<<21))/54000000u);
         uint32_t horza=t[4]*65536u+t[11]*32768u+t[10]*16384u+w;
         uint32_t verta=t[8]*16777216u+t[7]*65536u+h;
+        /* Independent fixture: upstream sets inversion bits when the
+         * corresponding sync polarity is negative. */
+        uint32_t polarity=(t[11]?0u:0x10000000u)|(t[10]?0u:0x08000000u);
+        uint32_t vid=0xe0810000u|polarity;
         for(unsigned vfp=0;vfp<2;vfp++) {
             struct mock m={.raw=1}; memcpy(m.r,initial,sizeof initial);
             struct cm5_tone_io io={read,write,ticks,report,&m,1000000u};
@@ -303,7 +307,13 @@ static void test_general_modes(void) {
             find(&m,0x107c702018)->value=rm;
             find(&m,0x107c410018)->value=t[7]*65536u+h;
             find(&m,CORE+0x18c)->value=0x200u;
-            find(&m,0x107c720044)->value=0xe0810000u;
+            find(&m,0x107c720044)->value=vid;
+            /* Both polarity flip directions must fail before any writes. */
+            for(unsigned bit=27;bit<=28;bit++) {
+                find(&m,0x107c720044)->value=vid^(1u<<bit);
+                assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
+            }
+            find(&m,0x107c720044)->value=vid;
             /* Incompatible single-field values must never write anything. */
             const uint64_t addr[]={CORE+0xec,CORE+0xf0,CORE+0xf4,CORE+0xf8,
                                    0x107c701d2c,0x107c702018};
@@ -324,7 +334,13 @@ static void test_general_modes(void) {
                 find(&m,0x107c720044)->value=0x80010000u;
                 assert(!cm5_pcm_open(&pcm,&io) && !m.writes);
                 find(&m,CORE+0x18c)->value=0x200u;
-                find(&m,0x107c720044)->value=0xe0810000u;
+                find(&m,0x107c720044)->value=vid;
+            }
+            /* Exact CM5 hardware readback at 1280x800p60: reset and
+             * CLRRGB bits cleared, negative VSync remains set. */
+            if(w==1280 && h==800 && refresh==60) {
+                vid=0xd0010000u;
+                find(&m,0x107c720044)->value=vid;
             }
             assert(cm5_pcm_open(&pcm,&io));
             assert(m.width==w && m.height==h && m.refresh_hz==refresh && m.clock_khz==pclk/1000u);
@@ -333,6 +349,11 @@ static void test_general_modes(void) {
             assert(find(&m,CORE+0xd8)->value==pclk/1000u);
             assert(cm5_pcm_start(&pcm) && cm5_pcm_session_matches(&pcm));
             unsigned writes=m.writes;
+            for(unsigned bit=27;bit<=28;bit++) {
+                find(&m,0x107c720044)->value=vid^(1u<<bit);
+                assert(!cm5_pcm_session_matches(&pcm));
+            }
+            find(&m,0x107c720044)->value=vid;
             for(unsigned j=0;j<6;j++) {
                 struct reg *r=find(&m,addr[j]); uint32_t old=r->value;
                 r->value^=1u;
@@ -354,7 +375,7 @@ static void test_general_modes(void) {
             assert(cm5_pcm_close(&pcm)); assert_restored(&m);
         }
     }
-    puts("CM5-E3: 26 source modes, both VFP readbacks, PLL and ACR, fail-closed and drift checks passed");
+    puts("CM5-E3: 26 source modes, sync polarities, 1280x800 hardware readback, PLL/ACR and drift checks passed");
 }
 #ifdef CM5_PAULA_HDMI
 static void test_guard_trace(void) {
