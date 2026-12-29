@@ -1703,7 +1703,7 @@ static void c790_iso_boot(void)
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
-    c790_frame_report=(struct c790_frame_report){.version=1,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=2,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");

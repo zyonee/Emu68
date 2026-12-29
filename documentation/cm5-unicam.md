@@ -1061,3 +1061,39 @@ If the second command reports no validated frame, no raw file is
 expected. If boot stalls, power off and remove all six experimental
 overlays before reverting to the known-good kernel. This remains an
 experimental boot-only diagnostic, not continuous video capture.
+
+## CM5-U7A: bounded second frame observation
+
+U6C recorded a recognisable RGB888 Kickstart image with exactly 256
+changed rows (552960 bytes) of the reported 720x577 input. Its checksum
+matched and the aperture/guard checks passed. This proves pixel transfer,
+not complete-frame capture. A missing top portion of the first frame
+has also been reported with the TC358743 in raspberrypi/linux issue 4058.
+
+Keep the six U6C overlays and cold-boot-only authorization unchanged.
+Use two disjoint 0x170000-byte slots at reservation offsets 0x100000 and
+0x280000, both within the same tested 4 MiB PCIe aperture, with 64 KiB guard gaps between and after them. The first
+descriptor uses the previous muted-arm checks; after its completion,
+clear its channel events and submit exactly one second descriptor while
+the source remains active. Require the exact existing aperture, BME
+state, quiet PCIe/DMAC gate, active channel state, disabled IRQs and
+other channels, bounded length/stride, and exact or both-zero address
+readback under the same isolated conditions. No AUTO_ARM, no guest
+DMA, no HVS access. Always mute, stop and disable BME before scanning.
+Do not retry after failure. The original guest CAPTURE path is unchanged.
+
+The version 2 result records the first completion and both independent
+checksums, changed-word totals, counts of rows containing changed words,
+and writes beyond the reported image geometry. Counts of touched rows
+are evidence, not proof of an intact scanline. A guard or tail breach
+fails closed. BOOTFRAME exports the second slot only after all existing
+isolation and final hash checks. It is still a diagnostic export even
+if the second frame is incomplete. Use the rebuilt C790Probe:
+
+    USB:C790Probe DMAAUDIT > USB:CM5-U7A.txt
+    USB:C790Probe BOOTFRAME
+
+Expect USB:CM5-U7A.raw (1507328 bytes) only if the second descriptor
+completes and passes the evidence gates. Return the log and raw file.
+Keep the known-good kernel available and remove all six overlays if a
+cold boot stalls. Target and hardware validation remain required.

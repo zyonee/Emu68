@@ -521,6 +521,13 @@ static int dma_audit(void)
                 (unsigned long)r.muted,(unsigned long)r.polls);
             printf("Frame changed_words=%lu guard_errors=%lu hash=%08lx\n",
                 (unsigned long)r.changed,(unsigned long)r.guards,(unsigned long)r.hash);
+            printf("First frame status=%08lx debug=%08lx id=%08lx ACK=%lu changed=%lu rows=%lu hash=%08lx tail_words=%lu\n",
+                (unsigned long)r.first_status,(unsigned long)r.first_debug,(unsigned long)r.first_id,
+                (unsigned long)r.first_ack,(unsigned long)r.first_changed,(unsigned long)r.first_rows,
+                (unsigned long)r.first_hash,(unsigned long)r.first_tail_changed);
+            printf("Second frame attempted=%lu armed=%lu rows=%lu/%lu tail_words=%lu\n",
+                (unsigned long)r.second_attempted,(unsigned long)r.second_armed,
+                (unsigned long)r.second_rows,(unsigned long)r.height,(unsigned long)r.second_tail_changed);
         }
     }
     {
@@ -700,17 +707,17 @@ static int export_boot_frame(void)
     close_key(key);
     if(!ok) { puts("No validated boot frame; no RAM read or raw file."); return 20; }
     const volatile unsigned char *buf=(const volatile unsigned char *)(uintptr_t)
-        (base+C790_CAP_OFF);
-    for(unsigned i=0;i<C790_CAP_LEN;++i) hash=(hash^buf[i])*16777619u;
+        (base+C790_FRAME_SLOT2_OFF);
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U6C.raw","wb");
+    FILE *f=fopen("USB:CM5-U7A.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
-    unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_CAP_OFF),
-                                      1,C790_CAP_LEN,f);
-    if(fclose(f)!=0 || count!=C790_CAP_LEN) {
+    unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
+                                      1,C790_FRAME_SLOT_LEN,f);
+    if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U6C.raw.");
+    puts("Verified boot capture saved to USB:CM5-U7A.raw.");
     return 0;
 }
 

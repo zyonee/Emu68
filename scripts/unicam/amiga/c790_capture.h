@@ -17,7 +17,7 @@
 #define C790_ERRORS 0x00700000u
 
 struct c790_capture {
-    uint32_t base, width,height,stride,addr_lo,addr_hi;
+    uint32_t base, width,height,stride,addr_lo,addr_hi,length;
     uint32_t pcie[6];
     uint32_t status,debug,frame_id,discard[4],ctrl_after;
     uint32_t programmed[6], idle[5], active_hi, active_ctrl;
@@ -45,8 +45,10 @@ static inline int c790_capture_geometry(struct c790_capture *c,
     if(!c790_dma_bounds(c->base,C790_DMA_SIZE) || (vi&1) ||
        !((w==800 && (h==600||h==601)) || (w==720 && (h==576||h==577))))
         return 0;
+    if(!c->length) c->length=C790_CAP_LEN;
+    if(c->length>C790_CAP_LEN || (c->length&15u)) return 0;
     c->width=w; c->height=h; c->stride=(w*3u+15u)&~15u;
-    if(c->stride*h>C790_CAP_LEN || C790_CAP_OFF+C790_CAP_LEN>C790_DMA_SIZE)
+    if(c->stride*h>c->length || C790_CAP_OFF+c->length>C790_DMA_SIZE)
         return 0;
     address=(0x1000000000ULL+c->base+C790_CAP_OFF)>>4;
     c->addr_lo=(uint32_t)address;
@@ -90,14 +92,14 @@ static inline int c790_capture_prepare_ex(const struct c790_phy_ops *o,void *arg
     o->write(b+0x24,1); /* EOP_IS_EOL */
     o->write(b+0x40,(c->height<<16)|c->width);
     o->write(b+0x44,0);
-    o->write(b+0x34,C790_CAP_LEN>>4);
+    o->write(b+0x34,c->length>>4);
     o->write(b+0x30,c->stride>>4);
     o->write(b+0x3c,c->addr_hi);
     c->programmed[0]=o->read(b+0x34);
     c->programmed[1]=o->read(b+0x30);
     c->programmed[2]=o->read(b+0x3c);
     c->programmed[3]=o->read(b+0x40);
-    if(c->programmed[0]!=(C790_CAP_LEN>>4) ||
+    if(c->programmed[0]!=(c->length>>4) ||
        c->programmed[1]!=(c->stride>>4) ||
        (c->programmed[2]!=0 && c->programmed[2]!=c->addr_hi) ||
        c->programmed[3]!=((c->height<<16)|c->width)) return 0;
@@ -115,7 +117,7 @@ static inline int c790_capture_prepare_ex(const struct c790_phy_ops *o,void *arg
     c->idle[2]=o->read(b+0x3c);
     c->idle[3]=o->read(b+0x34);
     c->idle[4]=o->read(b+0x30);
-    if(c->idle[0]!=0 || c->idle[3]!=(C790_CAP_LEN>>4) ||
+    if(c->idle[0]!=0 || c->idle[3]!=(c->length>>4) ||
        c->idle[4]!=(c->stride>>4)) return 0;
     /* U5B.1: both address words read zero with the receiver idle.
      * Permit ONLY that exact ambiguity for a muted arm trial, not
@@ -133,7 +135,7 @@ static inline int c790_capture_prepare_ex(const struct c790_phy_ops *o,void *arg
     /* Program the same bounded descriptor again. DMA_EN and
      * PACK_LINE, FS and FE_ACK status, DT=0x24, VC=0. MIPI IRQ
      * routing stays off; transmitter remains muted at this point. */
-    o->write(b+0x34,C790_CAP_LEN>>4);
+    o->write(b+0x34,c->length>>4);
     o->write(b+0x30,c->stride>>4);
     o->write(b+0x3c,c->addr_hi);
     c->armed=1; /* arm attempted: cleanup must latch FORCE even on mismatch */

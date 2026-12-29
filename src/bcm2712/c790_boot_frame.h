@@ -20,6 +20,7 @@ struct c790_frame_context {
     uint16_t cmd;
     struct c790_capture capture;
     unsigned bme_armed;
+    struct c790_frame_report *report;
 };
 static inline int c790_frame_window(struct c790_frame_context *c,unsigned master)
 {
@@ -50,8 +51,44 @@ static inline int c790_frame_prepare(const struct c790_phy_ops *o,void *arg)
 static inline int c790_frame_observe(const struct c790_phy_ops *o,void *arg)
 {
     struct c790_frame_context *c=arg;
-    /* One descriptor, AUTO_ARM off; never resubmit a buffer. */
-    return c790_capture_observe(o,&c->capture);
+    /* The TC358743 can begin with a partial frame. Keep the stream
+     * running and submit exactly one new, disjoint descriptor after
+     * the first FE_ACK. No AUTO_ARM, no guest execution or wider aperture. */
+    struct c790_capture *cap=&c->capture;
+    struct c790_frame_report *r=c->report;
+    if(!c790_capture_observe(o,cap)) return 0;
+    r->first_status=cap->status; r->first_debug=cap->debug;
+    r->first_id=cap->frame_id; r->first_ack=cap->ack;
+    if(cap->length!=C790_FRAME_SLOT_LEN ||
+       C790_CAP_OFF+C790_FRAME_SLOT_LEN>=C790_FRAME_SLOT2_OFF ||
+       C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN>=0x00400000u ||
+       (cap->status&C790_ERRORS) || !c790_frame_window(c,1) ||
+       o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
+       o->read(C790_CSI+0x20u) || o->read(0xf312002cu)) return 0;
+    for(unsigned i=1;i<4;++i)
+        if(o->read(C790_CSI+0x28u+0x40u*i)&1u) return 0;
+    /* Clear the sampled channel events before latching the next buffer. */
+    o->write(C790_CSI,cap->status&C790_CH_MASK);
+    if(o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) return 0;
+    r->second_attempted=1;
+    cap->ack=0; cap->status=0; cap->polls=0;
+    const uint64_t address=(0x1000000000ULL+cap->base+C790_FRAME_SLOT2_OFF)>>4;
+    cap->addr_lo=(uint32_t)address;
+    cap->addr_hi=(uint32_t)(address>>32);
+    o->write(C790_CSI+0x34u,cap->length>>4);
+    o->write(C790_CSI+0x30u,cap->stride>>4);
+    o->write(C790_CSI+0x3cu,cap->addr_hi);
+    o->write(C790_CSI+0x2cu,cap->addr_lo);
+    cap->programmed[5]=o->read(C790_CSI+0x2cu);
+    cap->active_hi=o->read(C790_CSI+0x3cu);
+    cap->active_ctrl=o->read(C790_CSI+0x28u);
+    if(cap->active_ctrl!=C790_CH_ACTIVE ||
+       o->read(C790_CSI+0x34u)!=(cap->length>>4) ||
+       o->read(C790_CSI+0x30u)!=(cap->stride>>4) ||
+       !((cap->programmed[5]==cap->addr_lo && cap->active_hi==cap->addr_hi) ||
+         (cap->zero_idle && !cap->programmed[5] && !cap->active_hi))) return 0;
+    r->second_armed=1;
+    return c790_capture_observe(o,cap);
 }
 static inline int c790_frame_finish(const struct c790_phy_ops *o,void *arg)
 {
@@ -68,13 +105,36 @@ static inline int c790_frame_finish(const struct c790_phy_ops *o,void *arg)
 static inline void c790_frame_scan(const struct c790_frame_mem *m,
                                    struct c790_frame_report *r)
 {
-    r->hash=2166136261u;
+    r->hash=r->first_hash=2166136261u;
+    unsigned first_row_changed=0,second_row_changed=0;
+    const unsigned geometry=r->height*r->stride;
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) {
         const uint32_t word=m->read(i);
-        if(i>=C790_CAP_OFF && i<C790_CAP_OFF+C790_CAP_LEN) {
-            if(word!=C790_CAP_FILL) ++r->changed;
+        const unsigned changed=word!=C790_CAP_FILL;
+        if(i>=C790_CAP_OFF && i<C790_CAP_OFF+C790_FRAME_SLOT_LEN) {
+            unsigned off=i-C790_CAP_OFF;
+            r->first_changed+=changed;
+            r->first_hash=c790_frame_hash_word(r->first_hash,word);
+            if(r->stride && off<geometry) {
+                first_row_changed|=changed;
+                if((off+4)%r->stride==0) {
+                    r->first_rows+=first_row_changed;
+                    first_row_changed=0;
+                }
+            } else r->first_tail_changed+=changed;
+        } else if(i>=C790_FRAME_SLOT2_OFF &&
+                  i<C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN) {
+            unsigned off=i-C790_FRAME_SLOT2_OFF;
+            r->changed+=changed;
             r->hash=c790_frame_hash_word(r->hash,word);
-        } else if(word!=C790_CAP_FILL) ++r->guards;
+            if(r->stride && off<geometry) {
+                second_row_changed|=changed;
+                if((off+4)%r->stride==0) {
+                    r->second_rows+=second_row_changed;
+                    second_row_changed=0;
+                }
+            } else r->second_tail_changed+=changed;
+        } else r->guards+=changed;
     }
 }
 static inline int c790_frame_timing(const struct c790_phy_ops *p,
@@ -91,8 +151,9 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     const struct c790_frame_mem *m,struct c790_frame_report *r)
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
-                                 .cmd=iso->command()};
-    r->version=1; r->base=0x3b000000u; r->length=C790_CAP_LEN;
+                                 .cmd=iso->command(),.report=r};
+    r->version=2; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;
     struct c790_init_report init=c790_bridge_init(b);
@@ -147,12 +208,14 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     if(!c.bme_armed) goto done;
     m->barrier();
     c790_frame_scan(m,r);
-    if(r->guards || (r->changed && (!r->ack || (r->status&C790_ERRORS)))) goto fatal;
+    if(r->guards || r->first_tail_changed || r->second_tail_changed ||
+       (r->first_changed && (!r->first_ack || (r->first_status&C790_ERRORS))) ||
+       (r->changed && (!r->ack || (r->status&C790_ERRORS)))) goto fatal;
     r->result=C790_FRAME_EVIDENCE;
     if(!c790_frame_timing(p,&r->link_after,&r->vi_after,
                           &r->width_after,&r->height_after)) goto done;
     if(!phy.result && c.capture.ack && !(r->status&C790_ERRORS) &&
-       r->changed && r->width_after==r->width &&
+       r->second_armed && r->changed && r->width_after==r->width &&
        r->height_after==r->height && r->vi_after==r->vi)
         r->result=C790_FRAME_PASS;
     goto done;
