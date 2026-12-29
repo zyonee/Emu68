@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in static presentation of the validated boot capture. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-preview = <1>;
+            };
+        };
+    };
+};

@@ -55,6 +55,9 @@ void    *framebuffer = NULL;
 uint32_t pitch       = 0;
 uint32_t fb_width    = 0;
 uint32_t fb_height   = 0;
+/* Record only a verified mailbox allocation for the opt-in preview. */
+static uint32_t c790_fb_pa,c790_fb_bytes,c790_fb_pitch,c790_fb_w,c790_fb_h;
+static void *c790_fb_va;
 
 extern const uint32_t topaz8_charloc[];
 extern const uint8_t  topaz8_chardata[];
@@ -290,6 +293,7 @@ struct Size get_display_size(void) {
 }
 
 void init_display(struct Size dimensions, void **fb_out, uint32_t *pitch_out) {
+    c790_fb_va=NULL;
     if (fb_out)    *fb_out    = NULL;
     if (pitch_out) *pitch_out = 0;
     if (dimensions.width == 0 || dimensions.height == 0) return;
@@ -341,6 +345,22 @@ void init_display(struct Size dimensions, void **fb_out, uint32_t *pitch_out) {
     kprintf("[BOOT] Display %ux%u, FB bus=0x%08x pa=0x%08x pitch=%u\n",
             dimensions.width, dimensions.height, bus_base, pa, fb_pitch);
 
+    if (rd32le(BCM2712_VPU_PROP_VA+16u)==0x80000008u &&
+        rd32le(BCM2712_VPU_PROP_VA+36u)==0x80000008u &&
+        rd32le(BCM2712_VPU_PROP_VA+56u)==0x80000004u &&
+        rd32le(BCM2712_VPU_PROP_VA+20u)==dimensions.width &&
+        rd32le(BCM2712_VPU_PROP_VA+24u)==dimensions.height &&
+        rd32le(BCM2712_VPU_PROP_VA+40u)==dimensions.width &&
+        rd32le(BCM2712_VPU_PROP_VA+44u)==dimensions.height &&
+        rd32le(BCM2712_VPU_PROP_VA+60u)==16u &&
+        rd32le(BCM2712_VPU_PROP_VA+4u*(pos_base-1u))==0x80000008u &&
+        rd32le(BCM2712_VPU_PROP_VA+4u*(pos_pitch-1u))==0x80000004u) {
+        c790_fb_pa=pa;
+        c790_fb_bytes=rd32le(BCM2712_VPU_PROP_VA+4u*(pos_base+1u));
+        c790_fb_pitch=fb_pitch;
+        c790_fb_w=dimensions.width;c790_fb_h=dimensions.height;
+        c790_fb_va=va;
+    }
     if (fb_out)    *fb_out    = va;
     if (pitch_out) *pitch_out = fb_pitch;
 }
@@ -1468,6 +1488,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_boot_preflight.h"
 #include "c790_boot_latch.h"
 #include "c790_boot_frame.h"
+#include "c790_preview.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1515,6 +1536,7 @@ static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
 static bool c790_negative_requested, c790_frame_requested;
 static struct c790_frame_report c790_frame_report;
+static bool c790_preview_ready;
 static uint64_t c790_frame_ticks(void) { return bcm2712_cntpct(); }
 static uint32_t c790_frame_frequency(void) { return bcm2712_cntfrq(); }
 static uint32_t c790_frame_read(unsigned off)
@@ -1701,6 +1723,7 @@ static bool c790_path_layout(of_node_t *node)
 }
 static void c790_iso_boot(void)
 {
+    c790_preview_ready=false;
     of_node_t *node=dt_find_node("/emu68");
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
@@ -1800,6 +1823,12 @@ report:
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
     }
+    c790_preview_ready=r.result==C790_ISO_PASS &&
+        r.command_before==r.command_after && c790_iso_equal(r.before,r.after) &&
+        c790_path_report.result==C790_PATH_PASS &&
+        c790_negative_report.result==C790_PATH_BLOCKED &&
+        !c790_negative_report.guard_errors && c790_boot_report.result==C790_BOOT_PASS &&
+        c790_frame_export_ok(&c790_frame_report);
     /* Native big-endian cell array, copied by dt_add_property. No duplicate
      * user-supplied result is accepted by the guest diagnostic. */
     p=dt_find_property(node,"c790-isolation-result");
@@ -1859,6 +1888,43 @@ report:
         &c790_latch_report,sizeof c790_latch_report);
 }
 
+
+/* Presentation is downstream of capture cleanup and BAR restoration.
+ * The framebuffer belongs to the existing firmware splash; never change
+ * CSI, PCIe, HVS, clocks or allocate a second framebuffer here. */
+static void c790_preview_boot(void)
+{
+    of_node_t *node=dt_find_node("/emu68");
+    if(!node || !c790_iso_marker(node,"c790-boot-preview")) return;
+    struct c790_preview_report r={.version=1,.result=C790_PREVIEW_NOT_READY};
+    if(c790_preview_ready && !globals.ppc_enable) {
+        r.result=C790_PREVIEW_LAYOUT;
+        r.width=fb_width;r.height=fb_height;r.pitch=pitch;r.bytes=c790_fb_bytes;
+        uint64_t end=(uint64_t)c790_fb_pa+c790_fb_bytes;
+        /* Require the verified firmware allocation, inside the original
+         * 1 GiB alias and outside the entire reserved C790/CMA interval. */
+        if(framebuffer && framebuffer==c790_fb_va && pitch==c790_fb_pitch &&
+           fb_width==c790_fb_w && fb_height==c790_fb_h && c790_fb_bytes &&
+           c790_fb_pa>=0x01000000u && end<=0x40000000ULL &&
+           (end<=0x3b000000u || c790_fb_pa>=0x3c000000u)) {
+            const volatile uint8_t *src=(const volatile uint8_t *)(uintptr_t)
+                BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_FRAME_SLOT2_OFF);
+            volatile uint8_t *dst=(volatile uint8_t *)framebuffer;
+            if(c790_preview_blit(src,&c790_frame_report,dst,&r)) {
+                dsb();
+                if(c790_preview_verify(dst,&r)) bcm2712_udelay(3000000u);
+            }
+        }
+    }
+    of_property_t *p=dt_find_property(node,"c790-boot-preview-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-preview-result");
+    }
+    dt_add_property(node,"c790-boot-preview-result",&r,sizeof r);
+    kprintf("[C790] Preview result=%u source=%08x dest=%08x\n",
+            r.result,r.src_hash,r.dst_hash);
+}
 
 void platform_init(void) {
     /*
@@ -2038,6 +2104,7 @@ void bcm2712_hdmi_runtime_worker(void)
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
     bcm2712_display_logo();
+    c790_preview_boot();
 #ifdef CM5_HDMI_RUNTIME_TEST
     cm5_runtime_boot_status();
 #endif

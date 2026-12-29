@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../../src/bcm2712/c790_boot_frame.h"
+#include "../../../src/bcm2712/c790_preview.h"
 
 static uint32_t regs[64];
 static unsigned writes,latches,idle_latches,stops,delay_count,mode,pciebad,stream;
@@ -291,6 +292,31 @@ int main(void)
     fr.second_address_kind=3; fr.first_debug=0x100b0; fr.first_rows=175;
     assert(!c790_frame_export_ok(&fr)); fr.first_rows=176;
     assert(c790_frame_export_ok(&fr));
+    /* Static preview: exact RGB byte order, padded pitch, preserved aspect,
+     * hash-before-write, no overlapping buffers, readback mismatch. */
+    static uint8_t rgb[C790_FRAME_SLOT_LEN], display[1604u*600u];
+    for(unsigned y=0;y<577;++y)
+        for(unsigned x=0;x<720;++x) rgb[y*2160+3*x+(y>=288?2:0)]=255;
+    fr.hash=c790_preview_hash(rgb,sizeof rgb,1,sizeof rgb);
+    struct c790_preview_report pr={.version=1,.width=800,.height=600,
+        .pitch=1604,.bytes=sizeof display};
+    memset(display,0xa5,sizeof display);
+    ++fr.hash; assert(!c790_preview_blit(rgb,&fr,display,&pr) &&
+        pr.result==C790_PREVIEW_SOURCE && display[0]==0xa5); --fr.hash;
+    --pr.bytes; assert(!c790_preview_blit(rgb,&fr,display,&pr) &&
+        pr.result==C790_PREVIEW_LAYOUT); ++pr.bytes;
+    assert(!c790_preview_blit(rgb,&fr,rgb,&pr));
+    assert(c790_preview_blit(rgb,&fr,display,&pr));
+    assert(pr.x==26 && pr.y==0 && pr.draw_w==748 && pr.draw_h==600);
+    assert(display[0]==0 && display[1]==0);
+    assert(display[2*pr.x]==0 && display[2*pr.x+1]==0xf8);
+    assert(display[599*pr.pitch+2*pr.x]==0x1f &&
+           display[599*pr.pitch+2*pr.x+1]==0);
+    for(unsigned y=0;y<600;++y)
+        for(unsigned x=1600;x<1604;++x) assert(display[y*1604+x]==0xa5);
+    display[0]=1;assert(!c790_preview_verify(display,&pr));
+    display[0]=0;assert(c790_preview_verify(display,&pr) && !pr.result);
+    puts("CM5-U8A: stopped-frame RGB565 preview, bounds, aspect, pitch, source hash and readback passed");
     uint32_t cells[102]; unsigned char bytes[409];
     memcpy(cells,&fr,sizeof fr);
     for(unsigned i=0;i<102;++i)

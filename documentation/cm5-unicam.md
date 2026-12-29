@@ -1242,3 +1242,54 @@ The final slot 2 is exported as USB:CM5-U7D.raw on success.
 Host tests exercise the faster polling and elapsed timeout,
 rearm measurement, timing bins, ABI validation and previous
 failure containment. Target and hardware verification are pending.
+
+## CM5-U8A: stopped-frame HDMI splash preview
+
+U7D hardware completed all 60 rapid frames in 1177184 us.
+The 59 inter-ACK intervals were 19574–19581 us (approximately
+51.08 Hz), maximum measured rearm time was 21 us, and all guards
+and tails were intact. Both final slots had hash 0xe4e8be89.
+Manual rearm is sufficient for this bounded boot-only run.
+
+Capture remains unchanged. Enable the separate experimental
+overlay c790-boot-preview in addition to the existing six
+capture overlays. Only after a successful frame report, positive
+and negative aperture controls, verified PCIe restoration and
+the existing splash initialization, present the final stopped
+slot using CPU RGB888-to-little-endian RGB565 conversion. Require
+the exact successful mailbox framebuffer allocation, depth,
+geometry, pitch, byte bounds and physical non-overlap with the
+reserved capture/CMA region. Recheck the source hash over the
+entire slot before writing any pixel. Fit the source raster with
+nearest-neighbour scaling and black borders; preserve its raster
+aspect ratio rather than adjusting PAL pixel aspect. Verify the
+visible destination bytes against the generated RGB565 hash.
+
+No CSI, PCIe, HVS, mailbox modeset or clock operations are added
+to presentation itself. No additional framebuffer is allocated.
+The preview replaces the boot splash and is held for three
+seconds on success; normal boot then continues, and the next
+display owner may replace it. The original splash is not restored.
+This is a static preview, not live capture alongside AmigaOS.
+
+Compile the new overlay manually:
+
+    dtc -@ -I dts -O dtb -o build-cm5-unicam/install/overlays/c790-boot-preview.dtbo scripts/unicam/c790-boot-preview.dts
+
+Copy it to the SD card overlays folder and add:
+
+    dtoverlay=c790-boot-preview
+
+Rebuild the kernel and probe. Cold boot and observe HDMI,
+then export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8A.txt
+    C:C790Probe BOOTFRAME
+
+The preview result is a separate 12-cell DT property (result 0:
+pass, 1: capture not ready, 2: framebuffer or layout rejected,
+3: source hash mismatch, 4: destination verification failed).
+BOOTFRAME retains the previous capture validation and exports
+USB:CM5-U8A.raw. Host tests exercise conversion, rectangle bounds,
+pitch padding, overlapping memory rejection, source mismatch
+and framebuffer readback. Target/hardware validation is pending.
