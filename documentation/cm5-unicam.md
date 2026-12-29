@@ -869,3 +869,48 @@ version 1 reports remain readable. The layout and transfer properties
 are unchanged. Reinstall both kernel and C790Probe, cold boot using
 the same three overlays and U5E prerequisites, and export
 USB:CM5-U5E.5.txt via DMAAUDIT. Do not use INIT or CAPTURE.
+
+## CM5-U5F: early boot bridge and receiver preflight
+
+U5E.5 hardware passed: all 14 implemented register words matched,
+pre-arm stage 8, DMA interrupt 2, destination 0x13579bdf, no scratch
+guard changes, stopped channel, and exact PCIe window restoration.
+The saved IRQ mask registers still read all ones even when enabled;
+the successful test establishes only the tested programmed/readback
+and restoration behavior, not the reason for the original values.
+
+Before a CSI capture can run in the narrowed aperture, qualify the
+existing I2C and CSI clock routines at the earlier boot phase (before
+the RP1 PIO firmware client and before secondary cores or AmigaOS).
+The new c790-boot-preflight overlay requires all three U5E overlays.
+After the one-word path test succeeds and bus mastering is disabled,
+validate the exact DT register ranges and disabled CSI0/DSI0 nodes.
+Use the same hardware-tested I2C chip-ID routine (no bridge register
+configuration) and temporary MIPI0 clock/mux trial as the guest tools.
+The RP1 register offsets are translated to the existing kernel BAR1
+mapping, not the guest MMIO alias. Require the previous cold receiver
+signature, including all four channels inactive and no IRQ enabled.
+Check the narrow aperture, command and quiet state before/after;
+a restoration failure halts before reopening the aperture.
+No CSI DMA, stream enable, EDID or HVS programming is introduced.
+The old CAPTURE address gate remains unchanged.
+
+DMAAUDIT prints a separate 29-cell c790-boot-preflight-result property.
+Version 1; result 0=pass, 1=not run, 2=DT mismatch, 3=clock mismatch,
+4=bridge ID/transaction failure, 5=CSI signature/trial mismatch,
+6=restoration failure (fatal), 7=isolation precondition failure
+(fatal). The hardware-verified idle mux value is 1. Expected command
+before/after is 0x142, both restore flags 1, PHY version 0x3132302a,
+clock after 0, IRQ enable 0, all four channel values 0x08020000.
+A successful preflight is not address-latch validation or permission
+to relax the CSI DMA gate.
+
+Compile the fourth overlay separately with dtc and add
+    dtoverlay=c790-boot-preflight
+alongside the three U5E overlays. Keep legacy Unicam, Paula and PPC
+disabled. Rebuild/install both kernel and C790Probe, cold boot, and
+export USB:CM5-U5F.txt via DMAAUDIT. Do not use INIT or CAPTURE.
+If boot stalls, power off and remove all isolation/path/preflight
+overlays before reverting to the known-good kernel. Remove those
+overlays again after the test. Host tests use register models;
+cross compilation and hardware validation remain required.

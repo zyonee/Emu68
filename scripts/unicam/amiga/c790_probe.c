@@ -569,6 +569,28 @@ static int dma_audit(void)
             }
         }
     }
+    dump_prop(key,"c790-boot-preflight",0);
+    {
+        static const uint32_t marker[]={1};
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-preflight-result",&n);
+        if(match_cells(key,"c790-boot-preflight",marker,1)) {
+            if(!p || n!=116 || c790_dma_be32(p)!=1)
+                puts("Boot CSI preflight evidence unavailable.");
+            else {
+                static const char *names[]={
+                    "version","result","command_before","command_after",
+                    "sys_ctrl","sys_div","sys_sel","mipi_ctrl","mipi_div","mipi_sel",
+                    "i2c_result","id","i2c_touched","i2c_restored","i2c_raw","i2c_abort",
+                    "rx_result","rx_touched","rx_restored","mux_before","mux_after",
+                    "clock_active","clock_after","phy_version","irq_enable",
+                    "channel0","channel1","channel2","channel3"};
+                puts("Boot CSI preflight:");
+                for(unsigned j=0;j<29;++j)
+                    printf("  %s=%08lx\n",names[j],(unsigned long)c790_dma_be32(p+4*j));
+            }
+        }
+    }
     close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
@@ -859,7 +881,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5E.5");
+    puts("C790Probe CM5-U5F");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

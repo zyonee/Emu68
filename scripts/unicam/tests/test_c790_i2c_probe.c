@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../amiga/c790_i2c_probe.h"
+#include "../../../src/bcm2712/c790_boot_preflight.h"
 
 enum { GOOD, BUSY, WRONG_MUX, NACK, NO_STOP, NO_ENABLE, LOW_BUS,
        NO_DISABLE, WRONG_ID, BURST_WRITE, BURST_READ };
@@ -91,6 +91,77 @@ static void reset(unsigned s)
     if (s==BUSY) regs[C790_ENABLE/4]=1;
     if (s==WRONG_MUX) ctrl[17]=2;
 }
+/* Integration model: the existing bridge model plus the verified CSI
+ * idle signature. No write other than I2C/pads and MIPI clock is allowed. */
+static unsigned boot_clk,boot_mode,boot_reads,boot_writes;
+static uint16_t boot_cmd;
+static uint32_t boot_read(uint32_t a)
+{
+    ++boot_reads;
+    switch(a) {
+    case 0xf3018014: return boot_mode==1?0:2;
+    case 0xf3018018: return 1;
+    case 0xf3018020: return 4;
+    case 0xf30180c4: return boot_clk?0x10000800u:0;
+    case 0xf30180c8: case 0xf30180d0: return 1;
+    case 0xf3120004: assert(boot_clk); return 1;
+    case 0xf312002c: case 0xf3120034: assert(boot_clk); return 0;
+    case 0xf3114000: assert(boot_clk); return 0x3132302au;
+    case 0xf3114004: assert(boot_clk); return 3;
+    case 0xf3114008: case 0xf3114040: case 0xf3114044:
+    case 0xf3114048: case 0xf311404c:
+    case 0xf3110000: case 0xf3110020: case 0xf3110024:
+        assert(boot_clk); return 0;
+    case 0xf3110028: case 0xf3110068: case 0xf31100a8: case 0xf31100e8:
+        assert(boot_clk); return boot_mode==2?0:0x08020000u;
+    default: return rd(a);
+    }
+}
+static void boot_write(uint32_t a,uint32_t v)
+{
+    assert(boot_cmd==0x142);
+    ++boot_writes;
+    if(a==0xf30180c4) {
+        assert(v==0||v==0x800);
+        if(boot_mode!=3 || v) boot_clk=v;
+    } else wr(a,v);
+}
+static uint32_t boot_iso_read(unsigned a)
+{
+    switch(a) {
+    case C790_ISO_LO: return 0x3b000008;
+    case C790_ISO_HI: return 0x10;
+    case C790_ISO_RLO: return 0x3b000001;
+    case C790_ISO_RHI: return 0;
+    case C790_ISO_MISC: return 0x40263480;
+    default: assert(0); return 0;
+    }
+}
+static uint16_t boot_command(void) { return boot_cmd; }
+static int boot_quiet(void) { return 1; }
+static void test_boot(void)
+{
+    const struct c790_iso_ops iso={boot_iso_read,0,boot_command,0,boot_quiet,0};
+    const struct c790_io io={boot_read,boot_write};
+    assert(sizeof(struct c790_boot_report)==116);
+    for(unsigned mode=0;mode<7;++mode) {
+        reset(mode==4?NACK:mode==5?NO_DISABLE:GOOD);
+        boot_mode=mode; boot_clk=boot_reads=boot_writes=0;
+        boot_cmd=mode==6?0x146:0x142;
+        struct c790_boot_report r={0};
+        int safe=c790_boot_preflight(&iso,&io,&r);
+        if(mode==0) assert(safe && r.result==C790_BOOT_PASS &&
+            r.id==1 && r.i2c_restored && r.rx_restored && !boot_clk);
+        if(mode==1) assert(safe && r.result==C790_BOOT_CLOCK && !boot_writes);
+        if(mode==2) assert(safe && r.result==C790_BOOT_RX && !boot_clk);
+        if(mode==3) assert(!safe && r.result==C790_BOOT_RESTORE && boot_clk);
+        if(mode==4) assert(safe && r.result==C790_BOOT_BRIDGE && !boot_clk);
+        if(mode==5) assert(!safe && r.result==C790_BOOT_RESTORE && !boot_clk);
+        if(mode==6) assert(!safe && r.result==C790_BOOT_ISOLATION &&
+            !boot_reads && !boot_writes);
+    }
+    puts("CM5-U5F: boot bridge/CSI preflight, BME exclusion, cold signature and fatal restoration passed");
+}
 int main(void)
 {
     const struct c790_io io={rd,wr};
@@ -141,5 +212,6 @@ int main(void)
     assert(r.result==C790_CONFIG&&!writes&&!r.touched);
     puts("CM5-U3: bounded 16-byte writes and repeated-START reads passed");
 
+    test_boot();
     return 0;
 }

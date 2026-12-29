@@ -1465,6 +1465,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 
 #include "c790_isolation_test.h"
 #include "c790_dma_path_test.h"
+#include "c790_boot_preflight.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1528,11 +1529,73 @@ static void c790_path_mem_write(unsigned off,uint32_t v)
     wr32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_PATH_PAGE+off),v);
 }
 static void c790_path_barrier(void) { dsb(); }
+static bool c790_boot_requested;
+static bool c790_boot_dt_ok;
+static struct c790_boot_report c790_boot_report;
+static uint32_t c790_boot_read(uint32_t addr)
+{
+    return rd32le(BCM2712_RP1_BAR1_VA+(addr-0xf3000000u));
+}
+static void c790_boot_write(uint32_t addr,uint32_t value)
+{
+    wr32le(BCM2712_RP1_BAR1_VA+(addr-0xf3000000u),value);
+    dsb();
+}
+/* Match the same reg cells and disabled CSI/DSI ownership gates as
+ * the previously hardware-tested guest diagnostics. */
+static bool c790_boot_symbol(of_node_t *symbols,const char *name,
+                             const uint32_t *cells,unsigned n,bool disabled)
+{
+    of_property_t *p=symbols?dt_find_property(symbols,name):0;
+    if(!p || !p->op_value || p->op_length<2 || p->op_length>256)
+        return false;
+    const char *path=p->op_value;
+    if(path[0]!='/' || path[p->op_length-1]) return false;
+    for(unsigned i=0;i+1<p->op_length;++i) if(!path[i]) return false;
+    of_node_t *node=dt_find_node(path);
+    p=node?dt_find_property(node,"reg"):0;
+    if(!p || !p->op_value || p->op_length!=n*4u) return false;
+    const uint32_t *v=p->op_value;
+    for(unsigned i=0;i<n;++i) if(v[i]!=cells[i]) return false;
+    if(!disabled) return true;
+    p=dt_find_property(node,"status");
+    if(!p || !p->op_value || p->op_length!=9) return false;
+    const char *status=p->op_value;
+    const char expected[]="disabled";
+    for(unsigned i=0;i<9;++i) if(status[i]!=expected[i]) return false;
+    return true;
+}
+static bool c790_boot_dt_validate(void)
+{
+    of_node_t *s=dt_find_node("/__symbols__");
+    const uint32_t gpio[]={0xc0,0x400d0000u,0,0xc000u,
+        0xc0,0x400e0000u,0,0xc000u,0xc0,0x400f0000u,0,0xc000u};
+    const uint32_t i2c[]={0xc0,0x40088000u,0,0x1000u};
+    const uint32_t clk[]={0xc0,0x40018000u,0,0x10038u};
+    const uint32_t csi[]={0xc0,0x40110000u,0,0x100u,
+        0xc0,0x40114000u,0,0x100u,0xc0,0x40120000u,0,0x100u,
+        0xc0,0x40124000u,0,0x1000u};
+    const uint32_t dsi[]={0xc0,0x40118000u,0,0x1000u,
+        0xc0,0x4011c000u,0,0x1000u,0xc0,0x40120000u,0,0x1000u};
+    return c790_boot_symbol(s,"rp1_gpio",gpio,12,false) &&
+        c790_boot_symbol(s,"i2c_csi_dsi0",i2c,4,false) &&
+        c790_boot_symbol(s,"rp1_clocks",clk,4,false) &&
+        c790_boot_symbol(s,"rp1_csi0",csi,16,true) &&
+        c790_boot_symbol(s,"rp1_dsi0",dsi,12,true);
+}
 static int c790_path_inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={c790_path_read,c790_path_write,
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
-    return c790_path_run(iso,&o,&c790_path_report,&c790_prearm);
+    if(!c790_path_run(iso,&o,&c790_path_report,&c790_prearm)) return 0;
+    if(!c790_boot_requested || c790_path_report.result!=C790_PATH_PASS)
+        return 1;
+    if(!c790_boot_dt_ok) {
+        c790_boot_report.result=C790_BOOT_DT;
+        return 1;
+    }
+    const struct c790_io io={c790_boot_read,c790_boot_write};
+    return c790_boot_preflight(iso,&io,&c790_boot_report);
 }
 static struct c790_path_layout_report c790_layout;
 static uint32_t c790_path_snapshot(of_node_t *node,const char *name,
@@ -1563,6 +1626,9 @@ static void c790_iso_boot(void)
     of_node_t *node=dt_find_node("/emu68");
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
+    c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
+    c790_boot_dt_ok=c790_boot_requested && path && c790_boot_dt_validate();
+    c790_boot_report=(struct c790_boot_report){.version=1,.result=C790_BOOT_NOT_RUN};
     c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_prearm=(struct c790_path_prearm_report){.version=2};
     c790_layout=(struct c790_path_layout_report){
@@ -1624,6 +1690,9 @@ report:
     if(path) kprintf("[C790] DMA path result=%u status=%08x CHEN=%08x data=%08x\n",
         c790_path_report.result,c790_path_report.irq,
         c790_path_report.chen_after,c790_path_report.observed);
+    if(c790_boot_requested)
+        kprintf("[C790] Boot preflight result=%u ID=%08x RX=%u\n",
+            c790_boot_report.result,c790_boot_report.id,c790_boot_report.rx_result);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -1657,6 +1726,13 @@ report:
     }
     if(path) dt_add_property(node,"c790-dma-path-prearm",
                              &c790_prearm,sizeof c790_prearm);
+    p=dt_find_property(node,"c790-boot-preflight-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-preflight-result");
+    }
+    if(c790_boot_requested) dt_add_property(node,"c790-boot-preflight-result",
+        &c790_boot_report,sizeof c790_boot_report);
 }
 
 
