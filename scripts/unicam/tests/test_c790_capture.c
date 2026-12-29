@@ -1,10 +1,43 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../../src/bcm2712/c790_boot_latch.h"
+#include "../../../src/bcm2712/c790_boot_frame.h"
 
 static uint32_t regs[64];
 static unsigned writes,latches,idle_latches,stops,delay_count,mode,pciebad,stream;
+static uint16_t cmd;
+static unsigned bme_writes, bad_window, reject_master;
+static struct c790_iso_window aperture={0x3b000007u,0x10,0x3b000001u,0,7u<<27};
+static uint32_t iso_read(unsigned off)
+{
+    switch(off) {
+    case C790_ISO_LO:return aperture.lo^(bad_window?1u:0u);
+    case C790_ISO_HI:return aperture.hi;
+    case C790_ISO_RLO:return aperture.rlo;
+    case C790_ISO_RHI:return aperture.rhi;
+    case C790_ISO_MISC:return aperture.misc;
+    default:assert(0);return 0;
+    }
+}
+static void iso_write(unsigned off,uint32_t v){(void)off;(void)v;assert(0);}
+static uint16_t command(void){return cmd;}
+static void set_command(uint16_t v)
+{
+    if(v&4u) {
+        assert(latches==1 && !stream);
+        ++bme_writes;
+        if(reject_master) return;
+    }
+    cmd=v;
+}
+static int quiet(void){return 1;}
+static void delay_us(unsigned us){assert(us==10||us==1000);}
+static const struct c790_iso_ops iso={iso_read,iso_write,command,set_command,quiet,delay_us};
+static uint32_t buffer[C790_DMA_SIZE/4u];
+static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));return buffer[off/4];}
+static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));buffer[off/4]=v;}
+static void barrier(void){}
+
 static uint32_t rd(uint32_t a)
 {
     switch(a) {
@@ -15,6 +48,7 @@ static uint32_t rd(uint32_t a)
     case 0xf6124068:return 0x30;
     case 0xf6124008:return 21u<<27;
     }
+    if(a==0xf312002cu) return 0;
     if(a==0xf3114048u) return mode==9 || (mode==10 && latches)?0x30000:0x10000;
     if(a==0xf311404cu) return 0x10001;
     assert(a>=C790_CSI && a<C790_CSI+0x100);
@@ -25,6 +59,7 @@ static uint32_t rd(uint32_t a)
     if((a==C790_CSI+0x3c || a==C790_CSI+0x2c) &&
        ((mode>=7 && mode<=11) && (!latches || mode==8))) return 0;
     if(a==C790_CSI+0x28 && mode==6 && regs[0x28/4]==C790_CH_ACTIVE) return 0xdead;
+    if(a==C790_CSI+0x2c && mode==12 && latches) return 0x1234;
     return regs[(a-C790_CSI)/4];
 }
 static void wr(uint32_t a,uint32_t v)
@@ -142,5 +177,55 @@ int main(void)
     trial=(struct c790_latch_context){0}; trial.capture=setup(); mode=9;
     assert(!c790_latch_prepare(&o,&trial) && !trial.exact && !trial.capture.armed && !writes);
     puts("CM5-U6A: muted boot latch never starts TX, exact/zero address and quiet rejection passed");
+    for(unsigned m=0;m<5;++m) {
+        struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142};
+        f.capture=setup(); cmd=0x142; bme_writes=bad_window=reject_master=0;
+        mode=8;
+        if(m==1) bad_window=1;
+        if(m==2) mode=12;
+        if(m==3) mode=10;
+        if(m==4) reject_master=1;
+        const int ready=c790_frame_prepare(&o,&f);
+        assert(ready==(m==0));
+        assert(bme_writes==(m==0||m==4));
+        if(ready) {
+            assert(cmd==0x146 && f.bme_armed);
+            stream=1;
+            assert(c790_frame_observe(&o,&f) && f.capture.ack);
+            stream=0;
+        }
+        assert(c790_frame_finish(&o,&f)==(m!=1));
+        assert(cmd==0x142);
+    }
+    /* Export report is fixed-size and decoded independent of alignment. */
+    assert(sizeof(struct c790_frame_report)==132);
+    struct c790_frame_report fr={.version=1,.base=0x3b000000,.width=720,.height=577,
+        .stride=2160,.length=0x200000,.link=0x8f,.link_after=0x8f,
+        .width_after=720,.height_after=577,.bme_armed=1,.command_after=0x142,
+        .muted=1,.stopped=1,.ack=1,.status=0x100,.changed=1};
+    assert(c790_frame_export_ok(&fr));
+    fr.guards=1; assert(!c790_frame_export_ok(&fr)); fr.guards=0;
+    fr.width_after=800; assert(!c790_frame_export_ok(&fr)); fr.width_after=720;
+    uint32_t cells[33]; unsigned char bytes[133];
+    memcpy(cells,&fr,sizeof fr);
+    for(unsigned i=0;i<33;++i)
+        for(unsigned j=0;j<4;++j)
+            bytes[1+i*4+j]=(unsigned char)(cells[i]>>(24-8*j));
+    struct c790_frame_report decoded;
+    assert(c790_frame_decode(bytes+1,132,&decoded) &&
+           !memcmp(&fr,&decoded,sizeof fr));
+    assert(!c790_frame_decode(bytes+1,131,&decoded));
+    assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier};
+    for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
+    struct c790_frame_report scan={0};
+    c790_frame_scan(&mem,&scan);
+    assert(!scan.changed && !scan.guards);
+    uint32_t blank_hash=scan.hash;
+    mem_write(C790_CAP_OFF,0x01020304);
+    mem_write(C790_CAP_OFF+C790_CAP_LEN,0);
+    scan=(struct c790_frame_report){0}; c790_frame_scan(&mem,&scan);
+    assert(scan.changed==1 && scan.guards==1 && scan.hash!=blank_hash);
+    puts("CM5-U6C: isolated zero-only gate, bad aperture, mismatch, nonquiet, BME refusal, stop, guard scan and export ABI passed");
     return 0;
 }

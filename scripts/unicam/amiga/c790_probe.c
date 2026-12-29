@@ -19,6 +19,7 @@
 #include "c790_capture.h"
 #include "c790_cli.h"
 #include "c790_pcie_audit.h"
+#include "c790_frame_report.h"
 
 static APTR dtbase;
 
@@ -504,6 +505,24 @@ static int dma_audit(void)
     dump_prop(key,"c790-dma-path-result",0);
     dump_prop(key,"c790-aperture-negative",0);
     dump_prop(key,"c790-aperture-negative-result",0);
+    dump_prop(key,"c790-boot-frame",0);
+    {
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-frame-result",&n);
+        struct c790_frame_report r;
+        dump_prop(key,"c790-boot-frame-result",0);
+        if(c790_frame_decode(p,n,&r)) {
+            printf("Boot frame result=%lu PHY=%lu %lux%lu stride=%lu BME=%lu zero_address=%lu\n",
+                (unsigned long)r.result,(unsigned long)r.phy_result,
+                (unsigned long)r.width,(unsigned long)r.height,(unsigned long)r.stride,
+                (unsigned long)r.bme_armed,(unsigned long)r.zero_address);
+            printf("CSI status=%08lx ACK=%lu stopped=%lu muted=%lu polls=%lu\n",
+                (unsigned long)r.status,(unsigned long)r.ack,(unsigned long)r.stopped,
+                (unsigned long)r.muted,(unsigned long)r.polls);
+            printf("Frame changed_words=%lu guard_errors=%lu hash=%08lx\n",
+                (unsigned long)r.changed,(unsigned long)r.guards,(unsigned long)r.hash);
+        }
+    }
     {
         ULONG n;
         const unsigned char *p=property(key,"c790-aperture-negative-result",&n);
@@ -658,6 +677,41 @@ static int dma_audit(void)
            (unsigned)c790_pcie_audit_same(&a,&b),
            (unsigned)((a.status&0x30u)==0x30u));
     return c790_pcie_audit_same(&a,&b)&&(a.status&0x30u)==0x30u?0:20;
+}
+
+/* Only export an already completed boot capture; no device writes. */
+static int export_boot_frame(void)
+{
+    uint32_t base,hash=2166136261u;
+    struct c790_frame_report r;
+    ULONG n;
+    const unsigned char *p;
+    const uint32_t marker[]={1};
+    if(dma_info(&base) || base!=0x3b000000u) return 20;
+    APTR key=open_key("/emu68");
+    int ok=match_cells(key,"c790-boot-frame",marker,1);
+    p=property(key,"c790-boot-frame-result",&n);
+    ok=ok && c790_frame_decode(p,n,&r) && c790_frame_export_ok(&r);
+    p=property(key,"c790-aperture-negative-result",&n);
+    ok=ok && p && n==88 && c790_dma_be32(p)==1 && c790_dma_be32(p+4)==9;
+    p=property(key,"c790-isolation-result",&n);
+    ok=ok && p && n==88 && c790_dma_be32(p)==1 && !c790_dma_be32(p+4) &&
+        c790_dma_be32(p+12)==c790_dma_be32(p+20) && !memcmp(p+28,p+68,20);
+    close_key(key);
+    if(!ok) { puts("No validated boot frame; no RAM read or raw file."); return 20; }
+    const volatile unsigned char *buf=(const volatile unsigned char *)(uintptr_t)
+        (base+C790_CAP_OFF);
+    for(unsigned i=0;i<C790_CAP_LEN;++i) hash=(hash^buf[i])*16777619u;
+    if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
+    FILE *f=fopen("USB:CM5-U6C.raw","wb");
+    if(!f) { puts("Cannot open raw output."); return 20; }
+    unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_CAP_OFF),
+                                      1,C790_CAP_LEN,f);
+    if(fclose(f)!=0 || count!=C790_CAP_LEN) {
+        puts("Raw output incomplete."); return 20;
+    }
+    puts("Verified boot capture saved to USB:CM5-U6C.raw.");
+    return 0;
 }
 
 static int capture_frame(void)
@@ -919,12 +973,13 @@ int main(int argc, char **argv)
     int rxphy = argc == 2 && c790_cli_match(argv[1], "RXPHY");
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
+    int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U6A");
+    puts("C790Probe CM5-U6C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -957,6 +1012,7 @@ int main(int argc, char **argv)
 
     if (dmainfo) return dma_info(NULL);
     if (dmaaudit) return dma_audit();
+    if (bootframe) return export_boot_frame();
     if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture)
         return register_preflight(capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 

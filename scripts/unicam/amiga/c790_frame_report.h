@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: MIT
+ * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
+ * Boot frame result, native big-endian DT cells.
+ */
+#ifndef C790_FRAME_REPORT_H
+#define C790_FRAME_REPORT_H
+#include <stdint.h>
+#include "c790_dma_audit.h"
+
+enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
+       C790_FRAME_TIMING, C790_FRAME_MEMORY, C790_FRAME_PHY,
+       C790_FRAME_EVIDENCE, C790_FRAME_FATAL };
+struct c790_frame_report {
+    uint32_t version,result,base,width,height,stride,length;
+    uint32_t link,vi,link_after,vi_after,width_after,height_after;
+    uint32_t init_result,phy_result,zero_address,bme_armed,command_after;
+    uint32_t muted,stopped,status,debug,frame_id,polls,ack;
+    uint32_t changed,guards,hash,active_lo,active_hi,active_ctrl;
+    uint32_t rx_after,stop_after;
+};
+static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
+{
+    for(unsigned i=0;i<4;++i) {
+        hash=(hash^(word&255u))*16777619u;
+        word>>=8;
+    }
+    return hash;
+}
+/* Read an unaligned DT property without assuming host byte order. */
+static inline int c790_frame_decode(const unsigned char *p,unsigned n,
+                                    struct c790_frame_report *r)
+{
+    uint32_t v[33];
+    if(!p || n!=sizeof v || sizeof *r!=sizeof v) return 0;
+    for(unsigned i=0;i<33;++i) v[i]=c790_dma_be32(p+4*i);
+    /* Keep this shared header independent of hosted libc headers. */
+    unsigned char *dst=(unsigned char *)r;
+    const unsigned char *src=(const unsigned char *)v;
+    for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
+    return r->version==1;
+}
+static inline int c790_frame_export_ok(const struct c790_frame_report *r)
+{
+    return r->version==1 && r->result==C790_FRAME_PASS &&
+       r->base==0x3b000000u && r->length==0x00200000u &&
+       ((r->width==720u && (r->height==576u || r->height==577u)) ||
+        (r->width==800u && (r->height==600u || r->height==601u))) &&
+       r->stride==((r->width*3u+15u)&~15u) && !(r->vi&1u) &&
+       r->width_after==r->width && r->height_after==r->height &&
+       r->vi_after==r->vi && (r->link&0x87u)==0x87u &&
+       (r->link_after&0x87u)==0x87u &&
+       r->bme_armed==1 && r->command_after==0x142u &&
+       !r->phy_result && r->muted==1 && r->stopped==1 && r->ack==1 &&
+       (r->status&0x100u) && !(r->status&0x00700000u) &&
+       r->changed && r->changed<=r->length/4u && !r->guards;
+}
+#endif

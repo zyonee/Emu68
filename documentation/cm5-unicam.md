@@ -1010,3 +1010,54 @@ If boot stalls, power off, remove the experimental overlays and
 restore the known-good kernel. Do not retry automatically.
 Host-model tests cover the drop, acceptance/breach, timeout and
 error cases; target compilation and hardware validation remain.
+
+## CM5-U6C: isolated boot frame capture
+
+U6B hardware passed: result 9, excluded destination 0xa55ac33c
+unchanged, zero guard errors, completion IRQ 2, CHEN=0, disabled
+command 0x142 and original PCIe windows restored. The narrowed
+window blocked the tested posted write despite the DMA completion.
+
+U6C explicitly requires c790-dma-test, c790-isolation-test,
+c790-dma-path-test, c790-boot-preflight, c790-aperture-negative
+and c790-boot-frame. Do NOT load c790-boot-latch. The original boot
+layout, PCIe/DT/ownership and preflight checks run before the positive
+and negative controls in the 4 MiB aperture. The new capture never
+starts unless the negative result is 9 on this same boot.
+
+Only the boot-only hook accepts both-zero idle and active address
+readback, with the original validated register order, exact active
+control, length/stride, geometry, and all three muted samples.
+A nonzero mismatch or a failed quiet check is still rejected.
+The ordinary guest CAPTURE command retains its previous strict gate.
+Recheck input lock/geometry twice; only supported progressive input
+is accepted (720x576/577 or 800x600/601). Fill and verify the entire
+8 MiB reservation with the sentinel before the DMA arm. Only enable
+endpoint bus mastering with the validated 4 MiB window, all other
+CSI channels disabled, source still muted, and one non-AUTO_ARM
+descriptor at 0x10_3b100000 with length 2 MiB. No HVS writes.
+The hardware address readback remains an uncertainty; the negative
+test demonstrates only the tested address, not global IOMMU isolation.
+
+Poll for frame-end acknowledgement for at most 30 ticks. Mute, force
+stop, disable endpoint bus mastering, check quiescence and inactive
+channels, then scan the whole original reservation. A mismatch in
+guard memory, incomplete changed buffer, uncertain stop or uncertain
+restoration is fatal: keep the narrowed window and stop boot rather
+than re-enable other RP1 clients. A clean no-data result can be
+reported as a failed capture. No automatic retry.
+
+The 33-cell boot-frame result reports geometry, timing, BME, status,
+stop, changed words, guard errors, and FNV-1a hash of the 2 MiB
+region. DMAAUDIT is read-only. BOOTFRAME has no device writes and
+exports only a successful boot result with the correct same-boot
+negative test and restored aperture, valid layout and matching
+buffer checksum. It writes USB:CM5-U6C.raw; no guest INIT or CAPTURE.
+
+Cold boot once and run:
+    USB:C790Probe DMAAUDIT > USB:CM5-U6C.txt
+    USB:C790Probe BOOTFRAME
+If the second command reports no validated frame, no raw file is
+expected. If boot stalls, power off and remove all six experimental
+overlays before reverting to the known-good kernel. This remains an
+experimental boot-only diagnostic, not continuous video capture.

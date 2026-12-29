@@ -1467,6 +1467,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_dma_path_test.h"
 #include "c790_boot_preflight.h"
 #include "c790_boot_latch.h"
+#include "c790_boot_frame.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1512,7 +1513,16 @@ static bool c790_iso_marker(of_node_t *node,const char *name)
  * memory or the cached direct map. Offsets are confined to two reserved pages. */
 static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
-static bool c790_negative_requested;
+static bool c790_negative_requested, c790_frame_requested;
+static struct c790_frame_report c790_frame_report;
+static uint32_t c790_frame_read(unsigned off)
+{
+    return rd32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+off));
+}
+static void c790_frame_write(unsigned off,uint32_t v)
+{
+    wr32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+off),v);
+}
 static struct c790_path_report c790_negative_report;
 static struct c790_path_prearm_report c790_negative_prearm;
 static uint32_t c790_path_read(unsigned off)
@@ -1631,7 +1641,7 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
     const struct c790_path_ops o={c790_path_read,c790_path_write,
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
     if(!c790_path_run(iso,&o,&c790_path_report,&c790_prearm)) return 0;
-    if(c790_negative_requested) {
+    if(c790_negative_requested && !c790_frame_requested) {
         if(c790_path_report.result!=C790_PATH_PASS) return 1;
         return c790_path_negative(iso,&o,&c790_negative_report,&c790_negative_prearm);
     }
@@ -1643,12 +1653,22 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
     }
     const struct c790_io io={c790_boot_read,c790_boot_write};
     if(!c790_boot_preflight(iso,&io,&c790_boot_report)) return 0;
-    if(!c790_latch_requested || c790_boot_report.result!=C790_BOOT_PASS)
-        return 1;
+    if(c790_boot_report.result!=C790_BOOT_PASS ||
+       (!c790_latch_requested && !c790_frame_requested)) return 1;
+    if(c790_frame_requested) {
+        if(!c790_path_negative(iso,&o,&c790_negative_report,&c790_negative_prearm))
+            return 0;
+        if(c790_negative_report.result!=C790_PATH_BLOCKED) return 1;
+    }
     const struct c790_bridge_ops bridge={c790_latch_write,c790_latch_read,
                                           c790_latch_delay};
     const struct c790_phy_ops phy={c790_boot_read,c790_boot_write,c790_latch_value,
                                    c790_latch_set,c790_latch_delay};
+    if(c790_frame_requested) {
+        const struct c790_frame_mem m={c790_frame_read,c790_frame_write,c790_path_barrier};
+        return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
+               !c790_latch_i2c_fatal;
+    }
     return c790_boot_latch(iso,&bridge,&phy,&c790_latch_report) &&
            !c790_latch_i2c_fatal;
 }
@@ -1682,6 +1702,8 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
+    c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
+    c790_frame_report=(struct c790_frame_report){.version=1,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1699,7 +1721,10 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_negative_requested && (!path || c790_boot_requested || c790_latch_requested)) ||
+    if((c790_frame_requested && (!path || !c790_negative_requested ||
+                                !c790_boot_requested || c790_latch_requested)) ||
+       (c790_negative_requested && (!path || c790_latch_requested ||
+                                    (c790_boot_requested && !c790_frame_requested))) ||
        !c790_iso_marker(node,"c790-dma-test") ||
        dt_find_node("/emu68/unicam") ||
        !p || !p->op_value || p->op_length!=8) goto report;
@@ -1764,6 +1789,10 @@ report:
         kprintf("[C790] Negative aperture result=%u IRQ=%08x CHEN=%08x data=%08x guards=%u\n",
             c790_negative_report.result,c790_negative_report.irq,c790_negative_report.chen_after,
             c790_negative_report.observed,c790_negative_report.guard_errors);
+    if(c790_frame_requested)
+        kprintf("[C790] Boot frame result=%u PHY=%u status=%08x words=%u guard=%u stop=%u\n",
+            c790_frame_report.result,c790_frame_report.phy_result,c790_frame_report.status,
+            c790_frame_report.changed,c790_frame_report.guards,c790_frame_report.stopped);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -1811,6 +1840,13 @@ report:
     }
     if(c790_boot_requested) dt_add_property(node,"c790-boot-preflight-result",
         &c790_boot_report,sizeof c790_boot_report);
+    p=dt_find_property(node,"c790-boot-frame-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-frame-result");
+    }
+    if(c790_frame_requested) dt_add_property(node,"c790-boot-frame-result",
+        &c790_frame_report,sizeof c790_frame_report);
     p=dt_find_property(node,"c790-boot-latch-result");
     while(p) {
         dt_rem_property(node,p);

@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in one-shot boot capture. Requires U5E, U5F and U6B markers. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-frame = <1>;
+            };
+        };
+    };
+};

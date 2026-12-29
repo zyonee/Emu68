@@ -74,7 +74,8 @@ static inline int c790_capture_quiet(const struct c790_phy_ops *o,
     return 1;
 }
 
-static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
+static inline int c790_capture_prepare_ex(const struct c790_phy_ops *o,void *arg,
+                                          unsigned isolated_zero)
 {
     struct c790_capture *c=arg;
     uint32_t b=C790_CSI;
@@ -147,8 +148,16 @@ static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
     c->active_hi=o->read(b+0x3c);
     c->active_ctrl=o->read(b+0x28);
     if(c->zero_idle && !c790_capture_quiet(o,c)) return 0;
-    return c->programmed[5]==c->addr_lo &&
-           c->active_hi==c->addr_hi && c->active_ctrl==C790_CH_ACTIVE;
+    return c->active_ctrl==C790_CH_ACTIVE &&
+        ((c->programmed[5]==c->addr_lo && c->active_hi==c->addr_hi) ||
+         (isolated_zero && c->zero_idle && c->quiet_samples==3 &&
+          c->programmed[5]==0 && c->active_hi==0));
+}
+
+static inline int c790_capture_prepare(const struct c790_phy_ops *o,void *arg)
+{
+    /* Guest capture NEVER accepts the ambiguous zero readback. */
+    return c790_capture_prepare_ex(o,arg,0);
 }
 
 static inline int c790_capture_observe(const struct c790_phy_ops *o,void *arg)
