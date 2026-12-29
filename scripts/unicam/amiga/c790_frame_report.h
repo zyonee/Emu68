@@ -13,6 +13,10 @@
 enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
        C790_FRAME_TIMING, C790_FRAME_MEMORY, C790_FRAME_PHY,
        C790_FRAME_EVIDENCE, C790_FRAME_FATAL };
+#define C790_BURST_FRAMES 4u
+struct c790_burst_entry {
+    uint32_t status,debug,id,rows,changed,hash,tail;
+};
 struct c790_frame_report {
     uint32_t version,result,base,width,height,stride,length;
     uint32_t link,vi,link_after,vi_after,width_after,height_after;
@@ -25,6 +29,8 @@ struct c790_frame_report {
     uint32_t first_rows,second_rows,second_tail_changed,first_tail_changed;
     uint32_t first_end_lo,first_end_hi,second_length_read,second_stride_read;
     uint32_t second_address_kind;
+    uint32_t burst_count,burst_attempt,burst_stage,burst_fault;
+    struct c790_burst_entry burst[C790_BURST_FRAMES];
 };
 static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 {
@@ -38,18 +44,32 @@ static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 static inline int c790_frame_decode(const unsigned char *p,unsigned n,
                                     struct c790_frame_report *r)
 {
-    uint32_t v[50];
+    uint32_t v[82];
     if(!p || n!=sizeof v || sizeof *r!=sizeof v) return 0;
-    for(unsigned i=0;i<50;++i) v[i]=c790_dma_be32(p+4*i);
+    for(unsigned i=0;i<82;++i) v[i]=c790_dma_be32(p+4*i);
     /* Keep this shared header independent of hosted libc headers. */
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==3;
+    return r->version==4;
+}
+/* Every entry after startup must contain the complete geometry. */
+static inline int c790_burst_export_ok(const struct c790_frame_report *r)
+{
+    if(r->burst_count!=C790_BURST_FRAMES || r->burst_attempt!=C790_BURST_FRAMES ||
+       r->burst_stage!=4 || r->burst_fault) return 0;
+    for(unsigned i=0;i<C790_BURST_FRAMES;++i) {
+        const struct c790_burst_entry *e=&r->burst[i];
+        if(!(e->status&0x100u) || (e->status&0x00700000u) ||
+           !e->rows || e->rows>r->height || (i && e->rows!=r->height) ||
+           !e->changed || e->changed>r->length/4u || e->tail) return 0;
+    }
+    return r->burst[3].hash==r->hash && r->burst[3].changed==r->changed &&
+           r->burst[3].rows==r->second_rows;
 }
 static inline int c790_frame_export_ok(const struct c790_frame_report *r)
 {
-    return r->version==3 && r->result==C790_FRAME_PASS &&
+    return r->version==4 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) &&
        r->base==0x3b000000u && r->length==C790_FRAME_SLOT_LEN &&
        ((r->width==720u && (r->height==576u || r->height==577u)) ||
         (r->width==800u && (r->height==600u || r->height==601u))) &&

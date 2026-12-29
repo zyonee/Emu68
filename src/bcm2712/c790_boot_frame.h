@@ -21,6 +21,7 @@ struct c790_frame_context {
     struct c790_capture capture;
     unsigned bme_armed;
     struct c790_frame_report *report;
+    const struct c790_frame_mem *mem;
 };
 static inline int c790_frame_window(struct c790_frame_context *c,unsigned master)
 {
@@ -167,6 +168,145 @@ static inline void c790_frame_scan(const struct c790_frame_mem *m,
         } else r->guards+=changed;
     }
 }
+/* DEBUG increments the upper half once and accumulates the number
+ * of DMA lines in the lower half (U7A.1: 0x10241 -> 0x20482).
+ * This check intentionally refuses any new/unexpected counter behaviour. */
+static inline unsigned c790_burst_lines(uint32_t before,uint32_t after,
+                                         unsigned height)
+{
+    if((after>>16)!=(before>>16)+1u ||
+       (after&0xffffu)<(before&0xffffu)) return 0;
+    unsigned lines=(after&0xffffu)-(before&0xffffu);
+    return lines && lines<=height?lines:0;
+}
+static inline void c790_burst_entry_set(struct c790_burst_entry *e,
+    uint32_t status,uint32_t debug,uint32_t id,
+    const struct c790_frame_report *s,unsigned slot)
+{
+    e->status=status;e->debug=debug;e->id=id;
+    e->rows=slot?s->second_rows:s->first_rows;
+    e->changed=slot?s->changed:s->first_changed;
+    e->hash=slot?s->hash:s->first_hash;
+    e->tail=slot?s->second_tail_changed:s->first_tail_changed;
+}
+static inline int c790_burst_same(const struct c790_burst_entry *e,
+    const struct c790_frame_report *s,unsigned slot)
+{
+    return e->rows==(slot?s->second_rows:s->first_rows) &&
+        e->changed==(slot?s->changed:s->first_changed) &&
+        e->hash==(slot?s->hash:s->first_hash) &&
+        e->tail==(slot?s->second_tail_changed:s->first_tail_changed);
+}
+static inline int c790_burst_entry_ok(const struct c790_frame_report *r,unsigned n)
+{
+    const struct c790_burst_entry *e=&r->burst[n];
+    const unsigned lines=c790_burst_lines(n?r->burst[n-1].debug:0,e->debug,r->height);
+    return (e->status&C790_FE_ACK) && !(e->status&C790_ERRORS) &&
+        lines && e->rows==lines && (!n || lines==r->height) &&
+        e->changed && !e->tail;
+}
+static inline int c790_burst_scan(struct c790_frame_context *c,
+                                  struct c790_frame_report *s)
+{
+    struct c790_frame_report *r=c->report;
+    if(!c790_frame_window(c,0)) return 0;
+    s->height=r->height;s->stride=r->stride;
+    c->mem->barrier();
+    c790_frame_scan(c->mem,s);
+    if(s->guards || s->first_tail_changed || s->second_tail_changed) {
+        r->burst_fault=1;return 0;
+    }
+    return c790_frame_window(c,0);
+}
+static inline int c790_burst_quiesce(struct c790_frame_context *c)
+{
+    if(!c790_frame_window(c,1)) return 0;
+    c->iso->set_command(c->cmd);
+    for(unsigned i=0;i<100;++i) {
+        if(c->iso->quiet()) break;
+        c->iso->delay(10);
+    }
+    c->iso->delay(1000);
+    return c790_frame_window(c,0);
+}
+/* Reuse only the other slot after a fresh FE_ACK, after BME is off,
+ * after both buffers were independently measured. No AUTO_ARM. */
+static inline int c790_burst_queue(const struct c790_phy_ops *o,
+    struct c790_frame_context *c,unsigned n)
+{
+    struct c790_frame_report *r=c->report;
+    struct c790_capture *cap=&c->capture;
+    if(n<2 || n>=C790_BURST_FRAMES || r->burst_count!=n ||
+       !c790_frame_window(c,0) || !(cap->status&C790_FE_ACK) ||
+       o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
+       o->read(C790_CSI+0x20u) || o->read(0xf312002cu)) return 0;
+    for(unsigned i=1;i<4;++i)
+        if(o->read(C790_CSI+0x28u+0x40u*i)&1u) return 0;
+    const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
+    const unsigned prevslot=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
+    const uint64_t prior=(0x1000000000ULL+cap->base+prevslot+
+        (uint64_t)r->burst[n-1].rows*cap->stride-16u)>>4;
+    if(o->read(C790_CSI+0x2cu)!=(uint32_t)prior ||
+       o->read(C790_CSI+0x3cu)!=(uint32_t)(prior>>32)) return 0;
+    /* The existing descriptor has ended. With BME blocked, clear only
+     * the destination slot; the opposite slot is retained untouched. */
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4)
+        c->mem->write(slot+i,C790_CAP_FILL);
+    c->mem->barrier();
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4)
+        if(c->mem->read(slot+i)!=C790_CAP_FILL) {r->burst_fault=1;return 0;}
+    if(!c790_frame_window(c,0)) return 0;
+    o->write(C790_CSI,cap->status&C790_CH_MASK);
+    if(o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) return 0;
+    c->iso->set_command(c->cmd|4u);
+    if(!c790_frame_window(c,1) || (o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) ||
+       o->read(C790_CSI+0x2cu)!=(uint32_t)prior ||
+       o->read(C790_CSI+0x3cu)!=(uint32_t)(prior>>32)) return 0;
+    const uint64_t addr=(0x1000000000ULL+cap->base+slot)>>4;
+    cap->addr_lo=(uint32_t)addr;cap->addr_hi=(uint32_t)(addr>>32);
+    cap->ack=0;cap->status=0;cap->polls=0;
+    r->burst_attempt=n+1;
+    o->write(C790_CSI+0x34u,cap->length>>4);
+    o->write(C790_CSI+0x30u,cap->stride>>4);
+    o->write(C790_CSI+0x3cu,cap->addr_hi);
+    o->write(C790_CSI+0x2cu,cap->addr_lo);
+    uint32_t lo=o->read(C790_CSI+0x2cu),hi=o->read(C790_CSI+0x3cu);
+    if(o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
+       o->read(C790_CSI+0x34u)!=(cap->length>>4) ||
+       o->read(C790_CSI+0x30u)!=(cap->stride>>4) ||
+       !((lo==cap->addr_lo && hi==cap->addr_hi) ||
+         (lo==(uint32_t)prior && hi==(uint32_t)(prior>>32)))) return 0;
+    return c790_capture_observe(o,cap);
+}
+static inline int c790_burst_observe(const struct c790_phy_ops *o,void *arg)
+{
+    struct c790_frame_context *c=arg;
+    struct c790_frame_report *r=c->report;
+    struct c790_capture *cap=&c->capture;
+    r->burst_stage=1;
+    if(!c790_frame_observe(o,arg)) return 0;
+    r->burst_attempt=2;
+    if(!c790_burst_quiesce(c)) return 0;
+    struct c790_frame_report s={0};
+    if(!c790_burst_scan(c,&s)) return 0;
+    c790_burst_entry_set(&r->burst[0],r->first_status,r->first_debug,r->first_id,&s,0);
+    c790_burst_entry_set(&r->burst[1],cap->status,cap->debug,cap->frame_id,&s,1);
+    r->first_rows=s.first_rows;r->first_changed=s.first_changed;r->first_hash=s.first_hash;
+    if(!c790_burst_entry_ok(r,0)||!c790_burst_entry_ok(r,1)) return 0;
+    r->burst_count=2;r->burst_stage=2;
+    for(unsigned n=2;n<C790_BURST_FRAMES;++n) {
+        if(!c790_burst_queue(o,c,n) || !c790_burst_quiesce(c)) return 0;
+        s=(struct c790_frame_report){0};
+        if(!c790_burst_scan(c,&s)) return 0;
+        if(!c790_burst_same(&r->burst[n-1],&s,(n-1)&1)) {
+            r->burst_fault=1;return 0;
+        }
+        c790_burst_entry_set(&r->burst[n],cap->status,cap->debug,cap->frame_id,&s,n&1);
+        if(!c790_burst_entry_ok(r,n)) return 0;
+        r->burst_count=n+1;r->burst_stage=n+1;
+    }
+    return 1;
+}
 static inline int c790_frame_timing(const struct c790_phy_ops *p,
     uint32_t *link,uint32_t *vi,uint32_t *w,uint32_t *h)
 {
@@ -181,8 +321,8 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     const struct c790_frame_mem *m,struct c790_frame_report *r)
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
-                                 .cmd=iso->command(),.report=r};
-    r->version=3; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+                                 .cmd=iso->command(),.report=r,.mem=m};
+    r->version=4; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;
@@ -210,7 +350,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4)
         if(m->read(i)!=C790_CAP_FILL) goto mute;
     const struct c790_phy_hooks hooks={&c,c790_frame_prepare,
-                                         c790_frame_observe,c790_frame_finish};
+                                         c790_burst_observe,c790_frame_finish};
     struct c790_phy_report phy=c790_phy_run_ex(p,&hooks);
     r->phy_result=phy.result; r->muted=phy.muted;
     r->zero_address=c.capture.zero_idle && !c.capture.programmed[5] &&
@@ -237,15 +377,29 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     if(!phy.muted) goto mute;
     if(!c.bme_armed) goto done;
     m->barrier();
-    c790_frame_scan(m,r);
-    if(r->guards || r->first_tail_changed || r->second_tail_changed ||
-       (r->first_changed && (!r->first_ack || (r->first_status&C790_ERRORS))) ||
-       (r->changed && (!r->ack || (r->status&C790_ERRORS)))) goto fatal;
+    struct c790_frame_report final={.height=r->height,.stride=r->stride};
+    c790_frame_scan(m,&final);
+    r->guards=final.guards;r->first_tail_changed=final.first_tail_changed;
+    r->second_tail_changed=final.second_tail_changed;
+    r->changed=final.changed;r->hash=final.hash;r->second_rows=final.second_rows;
+    if(!r->burst_count) {
+        r->first_rows=final.first_rows;r->first_changed=final.first_changed;
+        r->first_hash=final.first_hash;
+    }
+    if(r->guards || r->first_tail_changed || r->second_tail_changed || r->burst_fault ||
+       (!r->burst_count && ((final.first_changed && (!r->first_ack || (r->first_status&C790_ERRORS))) ||
+       (final.changed && (!r->ack || (r->status&C790_ERRORS))))) ||
+       (r->burst_attempt>r->burst_count && r->burst_attempt>=3 &&
+        ((r->burst_attempt&1)?final.first_changed:final.changed) &&
+        (!r->ack || (r->status&C790_ERRORS)))) goto fatal;
+    if(r->burst_count==4 &&
+       (!c790_burst_same(&r->burst[2],&final,0) ||
+        !c790_burst_same(&r->burst[3],&final,1))) goto fatal;
     r->result=C790_FRAME_EVIDENCE;
     if(!c790_frame_timing(p,&r->link_after,&r->vi_after,
                           &r->width_after,&r->height_after)) goto done;
     if(!phy.result && c.capture.ack && !(r->status&C790_ERRORS) &&
-       r->second_armed && r->changed &&
+       r->second_armed && r->changed && c790_burst_export_ok(r) &&
        (r->second_address_kind!=3 || r->first_rows==(r->first_debug&0xffffu)) &&
        r->width_after==r->width &&
        r->height_after==r->height && r->vi_after==r->vi)

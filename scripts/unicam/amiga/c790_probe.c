@@ -533,6 +533,17 @@ static int dma_audit(void)
                 (unsigned long)r.active_hi,(unsigned long)r.active_lo,
                 (unsigned long)r.second_length_read,(unsigned long)r.second_stride_read,
                 (unsigned long)r.second_address_kind);
+            printf("Burst completed=%lu attempted=%lu stage=%lu fault=%lu\n",
+                (unsigned long)r.burst_count,(unsigned long)r.burst_attempt,
+                (unsigned long)r.burst_stage,(unsigned long)r.burst_fault);
+            for(unsigned i=0;i<C790_BURST_FRAMES;++i) {
+                const struct c790_burst_entry *e=&r.burst[i];
+                printf("Frame %lu slot=%lu status=%08lx debug=%08lx id=%08lx rows=%lu changed=%lu hash=%08lx tail=%lu\n",
+                    (unsigned long)i+1,(unsigned long)(i&1),
+                    (unsigned long)e->status,(unsigned long)e->debug,(unsigned long)e->id,
+                    (unsigned long)e->rows,(unsigned long)e->changed,(unsigned long)e->hash,
+                    (unsigned long)e->tail);
+            }
         }
     }
     {
@@ -715,14 +726,14 @@ static int export_boot_frame(void)
         (base+C790_FRAME_SLOT2_OFF);
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U7A.1.raw","wb");
+    FILE *f=fopen("USB:CM5-U7B.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U7A.1.raw.");
+    puts("Verified boot capture saved to USB:CM5-U7B.raw.");
     return 0;
 }
 
@@ -991,7 +1002,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U7A.1");
+    puts("C790Probe CM5-U7B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

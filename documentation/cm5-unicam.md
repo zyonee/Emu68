@@ -1132,3 +1132,39 @@ BOOTFRAME exports USB:CM5-U7A.1.raw on a validated completion only.
 The host tests reproduce the exact U7A pointer, reject mismatches,
 and test stale ACK/timeout and ordinary export guards. Target build
 and hardware verification are still required.
+
+## CM5-U7B: bounded four-frame buffer reuse
+
+U7A.1 hardware completed two 720x577 frames (each 1246320 bytes,
+311580 changed words, FNV-1a 0x5be54ebd, no tail or guard changes).
+The second buffer exported a complete RGB888 Kickstart image. DEBUG
+advanced from 0x00010241 to 0x00020482, consistent with a frame
+counter and cumulative line counter.
+
+Keep the six U7A overlays. The first two descriptors follow U7A.1
+unchanged. After their fresh completions, require PCIe/DMAC idle,
+disable endpoint BME, verify that it is disabled, then scan both
+slots and every guard. Reuse slot 1 and then slot 2 exactly once
+more, each time clearing the destination to the original sentinel
+with BME disabled and verifying the entire fill. The opposite slot
+must remain byte-hash and coverage consistent. Reenable BME only
+within the same verified narrow aperture, clear stale ACK and latch
+one bounded descriptor. Require the previous exact end pointer
+before queueing; after queueing only that pointer or the new exact
+base is accepted. Require fresh ACK, bounded DEBUG deltas and complete
+coverage for frames 2 through 4. A partial first frame remains valid.
+No AUTO_ARM, no guest DMA, no HVS operations, no timing claims:
+the expensive scans deliberately allow video frames to be skipped.
+
+Version 4 of the boot report contains four independent records and
+a completion/attempt/stage/fault summary. After muted stop and BME
+disable, both final slots must match the last two validated hashes
+and guard checks. BOOTFRAME exports the final slot 2 only on success
+to USB:CM5-U7B.raw. Rebuild the guest probe, cold boot, and run:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U7B.txt
+    C:C790Probe BOOTFRAME
+
+Host tests model four distinct frames including a partial first one,
+verify CPU slot refill only with BME off, and exercise a third-frame
+timeout and a guard breach. Target and hardware testing are pending.
