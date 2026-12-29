@@ -771,3 +771,22 @@ results alone do not qualify the DMA path.
 Reinstall the kernel, probe and c790-dma-path-test.dtbo, verify all three
 test overlays are loaded in the active config.txt section and cold boot
 with the U5E precautions. Collect USB:CM5-U5E.1.txt using DMAAUDIT.
+
+### CM5-U5E.2: boot-time layout rejection evidence
+
+U5E.1 still returned NOT_RUN with zero source and destination, despite
+the guest-visible layout matching the expected bounds. Capture the
+actual property lengths and values at the boot-time gate rather than
+assuming the guest view or kernel revision. The separate 19-cell
+c790-dma-path-layout property contains version (1), failure mask,
+memory/VC/CMA property byte lengths, PPC property presence and runtime
+flag, then eight memory, two VC and two CMA cells. Missing properties
+have length 0xffffffff. A mask of 0xffffffff means the gate was not
+reached; 0 means pass; bits 0/1/2/3 identify memory/VC/CMA/PPC
+rejection respectively. No memory or isolation checks are relaxed;
+the runtime PPC flag is also checked defensively. The original
+22-cell DMA path result ABI is unchanged. With all existing U5E
+precautions and overlays unchanged, rebuild and install both kernel
+and C790Probe, cold boot and export USB:CM5-U5E.2.txt via DMAAUDIT.
+An absent layout property means the new kernel evidence is unavailable,
+not that the memory test passed.

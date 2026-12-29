@@ -111,6 +111,26 @@ int main(void)
     mem[5]=0x3b000000;
     assert(!c790_path_memory_layout(mem,sizeof mem));
     puts("CM5-U5E.1: both observed upper RAM lengths accepted; altered low RAM, base or cell count rejected");
+    struct c790_path_layout_report l={
+        .version=1,.mem_bytes=32,.vc_bytes=8,.cma_bytes=8,
+        .mem={0,0x01000000,0,0x39e00000,0,0x42000000,0,0x36600000},
+        .vc={0x3c000000,0x01000000},.cma={0x3ba00000,0x00400000}};
+    assert(sizeof l==76 && !c790_path_layout_failures(&l));
+    l.mem[7]=0x32600000;
+    assert(!c790_path_layout_failures(&l));
+    l.mem_bytes=UINT32_MAX;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_MEM);
+    l.mem_bytes=32; l.vc[0]^=1;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_VC);
+    l.vc[0]^=1; l.cma_bytes=4;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_CMA);
+    l.cma_bytes=8; l.ppc_property=1;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_PPC);
+    l.ppc_property=0; l.ppc_enabled=1;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_PPC);
+    l.mem[0]=1; l.vc_bytes=0; l.cma[1]=0;
+    assert(c790_path_layout_failures(&l)==15u);
+    puts("CM5-U5E.2: boot layout evidence ABI and independent/combined reject masks passed");
     struct c790_iso_report r=run(0);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_PASS);
     assert(launches==1 && report.observed==C790_PATH_WORD && !report.guard_errors);

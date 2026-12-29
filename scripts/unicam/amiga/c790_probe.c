@@ -502,6 +502,27 @@ static int dma_audit(void)
     puts("SAR_LO HI DAR_LO HI BLOCK CTL_LO HI CFG_LO HI;");
     puts("IRQ/CHEN at completion, data, guard errors, CHEN/command after.");
     dump_prop(key,"c790-dma-path-result",0);
+    puts("Boot layout cells: version/failure-mask/memory-bytes/VC-bytes/CMA-bytes;");
+    puts("PPC property/flag; memory[8], VC[2], CMA[2].");
+    dump_prop(key,"c790-dma-path-layout",0);
+    {
+        ULONG n;
+        const unsigned char *layout=property(key,"c790-dma-path-layout",&n);
+        if (!layout || n != 76 || c790_dma_be32(layout)!=1)
+            puts("Boot layout evidence unavailable (check installed kernel).");
+        else {
+            uint32_t mask=c790_dma_be32(layout+4);
+            printf("Boot layout failure mask=%08lx\n",(unsigned long)mask);
+            if(mask==0xffffffffu) puts("Boot layout gate not reached.");
+            else if(!mask) puts("Boot layout gate passed.");
+            else {
+                if(mask&1u) puts("Rejected: guest memory layout.");
+                if(mask&2u) puts("Rejected: VC reservation.");
+                if(mask&4u) puts("Rejected: CMA reservation.");
+                if(mask&8u) puts("Rejected: PPC enabled.");
+            }
+        }
+    }
     {
         static const uint32_t marker[] = {1};
         ULONG n;
@@ -803,7 +824,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5E.1");
+    puts("C790Probe CM5-U5E.2");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

@@ -1533,28 +1533,29 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
     return c790_path_run(iso,&o,&c790_path_report);
 }
-static bool c790_path_cells(of_node_t *node,const char *name,
-                            const uint32_t *cells,unsigned count)
+static struct c790_path_layout_report c790_layout;
+static uint32_t c790_path_snapshot(of_node_t *node,const char *name,
+                                  uint32_t *cells,unsigned count)
 {
-    if(!node) return false;
-    of_property_t *p=dt_find_property(node,name);
-    if(!p || !p->op_value || p->op_length!=4u*count) return false;
+    of_property_t *p=node?dt_find_property(node,name):0;
+    if(!p || !p->op_value) return UINT32_MAX;
+    unsigned n=p->op_length/4u;
+    if(n>count) n=count;
     const uint32_t *v=p->op_value;
-    for(unsigned i=0;i<count;++i) if(v[i]!=cells[i]) return false;
-    return true;
+    for(unsigned i=0;i<n;++i) cells[i]=v[i];
+    return p->op_length;
 }
 static bool c790_path_layout(of_node_t *node)
 {
-    /* U5D and U5E report identical low RAM, capture, VC and CMA
-     * ranges. Only the length of the disjoint upper RAM bank differs. */
-    of_node_t *memory=dt_find_node("/memory");
-    of_property_t *p=memory?dt_find_property(memory,"reg"):0;
-    const uint32_t vc[]={0x3c000000,0x01000000};
-    const uint32_t cma[]={0x3ba00000,0x00400000};
-    return p && c790_path_memory_layout(p->op_value,p->op_length) &&
-           c790_path_cells(node,"vc4-mem",vc,2) &&
-           c790_path_cells(dt_find_node("/emu68/cma@0"),"reg",cma,2) &&
-           !dt_find_property(node,"enable-ppc");
+    c790_layout.mem_bytes=c790_path_snapshot(dt_find_node("/memory"),
+        "reg",c790_layout.mem,8);
+    c790_layout.vc_bytes=c790_path_snapshot(node,"vc4-mem",c790_layout.vc,2);
+    c790_layout.cma_bytes=c790_path_snapshot(dt_find_node("/emu68/cma@0"),
+        "reg",c790_layout.cma,2);
+    c790_layout.ppc_property=!!dt_find_property(node,"enable-ppc");
+    c790_layout.ppc_enabled=!!globals.ppc_enable;
+    c790_layout.failures=c790_path_layout_failures(&c790_layout);
+    return c790_layout.failures==0;
 }
 static void c790_iso_boot(void)
 {
@@ -1562,6 +1563,9 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
+    c790_layout=(struct c790_path_layout_report){
+        .version=1,.failures=UINT32_MAX,.mem_bytes=UINT32_MAX,
+        .vc_bytes=UINT32_MAX,.cma_bytes=UINT32_MAX};
     struct c790_iso_report r={0};
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
@@ -1637,6 +1641,13 @@ report:
     }
     if(path) dt_add_property(node,"c790-dma-path-result",
                              &c790_path_report,sizeof c790_path_report);
+    p=dt_find_property(node,"c790-dma-path-layout");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-dma-path-layout");
+    }
+    if(path) dt_add_property(node,"c790-dma-path-layout",
+                             &c790_layout,sizeof c790_layout);
 }
 
 

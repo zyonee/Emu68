@@ -48,6 +48,31 @@ static inline int c790_path_memory_layout(const uint32_t *v,unsigned bytes)
            v[6]==0 && (v[7]==0x32600000u || v[7]==0x36600000u);
 }
 
+/* Boot-time gate evidence; separate from the unchanged DMA result ABI.
+ * UINT32_MAX means the layout gate was never reached (or property absent
+ * for a length field). Only the exact previously accepted ranges pass. */
+struct c790_path_layout_report {
+    uint32_t version, failures, mem_bytes, vc_bytes, cma_bytes;
+    uint32_t ppc_property, ppc_enabled;
+    uint32_t mem[8], vc[2], cma[2];
+};
+enum { C790_LAYOUT_MEM=1u, C790_LAYOUT_VC=2u,
+       C790_LAYOUT_CMA=4u, C790_LAYOUT_PPC=8u };
+static inline uint32_t c790_path_layout_failures(
+    const struct c790_path_layout_report *r)
+{
+    uint32_t fail=0;
+    if(!c790_path_memory_layout(r->mem,r->mem_bytes))
+        fail|=C790_LAYOUT_MEM;
+    if(r->vc_bytes!=8u || r->vc[0]!=0x3c000000u || r->vc[1]!=0x01000000u)
+        fail|=C790_LAYOUT_VC;
+    if(r->cma_bytes!=8u || r->cma[0]!=0x3ba00000u || r->cma[1]!=0x00400000u)
+        fail|=C790_LAYOUT_CMA;
+    if(r->ppc_property || r->ppc_enabled)
+        fail|=C790_LAYOUT_PPC;
+    return fail;
+}
+
 /* Return 1 only when it is safe for the outer rehearsal to restore BAR2.
  * DMA only starts with the verified narrow aperture and exact descriptor.
  * A timeout/error or inability to prove stopped is fatal: keep the
