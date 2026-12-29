@@ -9,7 +9,7 @@ static uint16_t cmd;
 static unsigned bme_writes, bad_window, reject_master, ack_cleared, second_fail, pointer_mode;
 static unsigned burst_model,completed,burst_ack,burst_lines,burst_stall,burst_breach;
 static uint32_t burst_ptr;
-static unsigned bad_ptr;
+static unsigned bad_ptr,latch_cost,slow_poll;
 static uint64_t fake_ticks;
 static void simulate_frame(void);
 static uint64_t ticks(void){return fake_ticks;}
@@ -38,7 +38,7 @@ static void set_command(uint16_t v)
     cmd=v;
 }
 static int quiet(void){return 1;}
-static void delay_us(unsigned us){assert(us==10||us==100||us==1000);fake_ticks+=us;if(us==100) simulate_frame();}
+static void delay_us(unsigned us){assert(us==10||us==5||us==1000);fake_ticks+=us+(us==5?slow_poll:0u);if(us==5) simulate_frame();}
 static const struct c790_iso_ops iso={iso_read,iso_write,command,set_command,quiet,delay_us};
 static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
@@ -96,7 +96,7 @@ static void wr(uint32_t a,uint32_t v)
                regs[0x30/4]==150 && regs[0x3c/4]==1);
         if(regs[0x28/4]==8) ++stops;
         else if(regs[0x28/4]==0) ++idle_latches;
-        else { assert(regs[0x28/4]==C790_CH_ACTIVE && idle_latches); ++latches; }
+        else { assert(regs[0x28/4]==C790_CH_ACTIVE && idle_latches); ++latches; if(latches>=6) fake_ticks+=latch_cost; }
     }
     assert(a>=C790_CSI && a<C790_CSI+0x100);
     if(a==C790_CSI) { regs[0]&=~v; if(stream && (v&C790_FE_ACK)) { ack_cleared=1; burst_ack=0; } }
@@ -143,7 +143,7 @@ static struct c790_capture setup(void)
     memset(regs,0,sizeof regs);
     regs[0x28/4]=0x08020000;
     writes=latches=idle_latches=stops=delay_count=mode=pciebad=stream=ack_cleared=second_fail=pointer_mode=burst_model=completed=burst_ack=burst_lines=burst_stall=burst_breach=burst_ptr=0;
-    fake_ticks=bad_ptr=0;
+    fake_ticks=bad_ptr=latch_cost=slow_poll=0;
     c.base=0x3b000000;
     assert(c790_capture_geometry(&c,800,601,0));
     assert(c.addr_hi==1 && c.addr_lo==0x03b10000u);
@@ -264,8 +264,8 @@ int main(void)
     observed.first_debug=0x10242;
     assert(!c790_frame_second_address(&c,&observed));
     /* Export report is fixed-size and decoded independent of alignment. */
-    assert(sizeof(struct c790_frame_report)==384);
-    struct c790_frame_report fr={.version=5,.base=0x3b000000,.width=720,.height=577,
+    assert(sizeof(struct c790_frame_report)==408);
+    struct c790_frame_report fr={.version=6,.base=0x3b000000,.width=720,.height=577,
         .stride=2160,.length=C790_FRAME_SLOT_LEN,.link=0x8f,.link_after=0x8f,
         .width_after=720,.height_after=577,.bme_armed=1,.command_after=0x142,
         .muted=1,.stopped=1,.ack=1,.status=0x100,.changed=1,.first_ack=1,.second_attempted=1,.second_armed=1,
@@ -273,6 +273,7 @@ int main(void)
     fr.burst_count=fr.burst_attempt=fr.burst_stage=4;
     fr.second_rows=577;
     fr.run_prepared=1; fr.run_attempt=fr.run_completed=60;
+    fr.run_first_ack_us=1000; fr.run_gap_le25=59; fr.run_gap_sum_us=59000;
     fr.run_elapsed_us=60000; fr.run_min_gap_us=fr.run_max_gap_us=1000;
     fr.run_slot0_rows=577; fr.run_slot0_changed=1;
     fr.run_last_debug=(60u<<16)|60u*577u;
@@ -281,6 +282,7 @@ int main(void)
     for(unsigned i=0;i<4;++i)
         fr.burst[i]=(struct c790_burst_entry){.status=0x100,.rows=577,.changed=1};
     assert(c790_frame_export_ok(&fr));
+    --fr.run_gap_le25; assert(!c790_frame_export_ok(&fr)); ++fr.run_gap_le25;
     ++fr.run_last_lo; assert(!c790_frame_export_ok(&fr)); --fr.run_last_lo;
     --fr.run_completed; assert(!c790_frame_export_ok(&fr)); ++fr.run_completed;
     fr.burst[2].rows=576; assert(!c790_frame_export_ok(&fr)); fr.burst[2].rows=577;
@@ -289,15 +291,15 @@ int main(void)
     fr.second_address_kind=3; fr.first_debug=0x100b0; fr.first_rows=175;
     assert(!c790_frame_export_ok(&fr)); fr.first_rows=176;
     assert(c790_frame_export_ok(&fr));
-    uint32_t cells[96]; unsigned char bytes[385];
+    uint32_t cells[102]; unsigned char bytes[409];
     memcpy(cells,&fr,sizeof fr);
-    for(unsigned i=0;i<96;++i)
+    for(unsigned i=0;i<102;++i)
         for(unsigned j=0;j<4;++j)
             bytes[1+i*4+j]=(unsigned char)(cells[i]>>(24-8*j));
     struct c790_frame_report decoded;
-    assert(c790_frame_decode(bytes+1,384,&decoded) &&
+    assert(c790_frame_decode(bytes+1,408,&decoded) &&
            !memcmp(&fr,&decoded,sizeof fr));
-    assert(!c790_frame_decode(bytes+1,383,&decoded));
+    assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
     const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
@@ -346,8 +348,8 @@ int main(void)
         struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&mem};
         f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
         cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
-        burst_model=1;
-        if(m==1) burst_stall=7;
+        burst_model=1; latch_cost=3;
+        if(m==1) {burst_stall=7;slow_poll=5;}
         if(m==2) burst_breach=7;
         if(m==3) bad_ptr=7;
         for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
@@ -357,7 +359,8 @@ int main(void)
         assert(rep.burst_count==4 && rep.run_prepared==1);
         if(m==0||m==2) {
             assert(completed==64 && rep.run_completed==60 && !rep.run_fault && cmd==0x142);
-            assert(rep.run_elapsed_us==6000 && rep.run_min_gap_us==100 && rep.run_max_gap_us==100);
+            assert(rep.run_elapsed_us==477 && rep.run_min_gap_us==8 && rep.run_max_gap_us==8);
+            assert(rep.run_first_ack_us==5 && rep.run_gap_sum_us==472 && rep.run_max_rearm_us==3 && rep.run_gap_le25==59 && !rep.run_gap_le50 && !rep.run_gap_over50);
             struct c790_frame_report final={.height=601,.stride=2400};
             c790_frame_scan(&mem,&final);
             assert(final.first_rows==601 && final.second_rows==601);
@@ -365,9 +368,18 @@ int main(void)
         } else {
             assert(rep.run_completed==2 && rep.run_attempt==3);
             assert(rep.run_fault==(m==1?5:6));
+            if(m==1) assert(f.capture.polls==10001);
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
+    struct c790_frame_report cadence={0};
+    c790_run_record_gap(&cadence,19621);
+    c790_run_record_gap(&cadence,39117);
+    c790_run_record_gap(&cadence,60000);
+    assert(cadence.run_gap_le25==1 && cadence.run_gap_le50==1 &&
+           cadence.run_gap_over50==1 && cadence.run_min_gap_us==19621 &&
+           cadence.run_max_gap_us==60000 && cadence.run_gap_sum_us==118738);
+    puts("CM5-U7D: rapid polling, elapsed timeout, ACK cadence, rearm and report validation passed");
     puts("CM5-U7C: timed 60-frame run, no RAM access with BME enabled, timeout, pointer mismatch and final guards passed");
     puts("CM5-U7B: four-frame reuse, blocked-BME refill, cumulative counters, timeout and breach containment passed");
     puts("CM5-U7A.1: exact completed-frame pointer, mismatch, fresh ACK, timeout, aperture and export ABI passed");

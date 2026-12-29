@@ -335,23 +335,41 @@ static inline uint32_t c790_run_us(uint64_t delta,uint32_t freq)
     if(!freq || delta>(uint64_t)freq*10u) return 0;
     return (uint32_t)((delta*1000000u)/freq);
 }
+/* Shorten polling delay without weakening any ownership checks.
+ * Both elapsed timer and poll count bound the wait. */
 static inline int c790_run_wait(const struct c790_phy_ops *o,
-                                struct c790_frame_context *c)
+                                struct c790_frame_context *c,
+                                uint32_t freq,uint64_t *ack_tick)
 {
     struct c790_capture *cap=&c->capture;
-    for(cap->polls=1;cap->polls<=1000;++cap->polls) {
+    const uint64_t start=c->mem->ticks();
+    const uint64_t limit=(uint64_t)freq/10u;
+    if(!limit) return 0;
+    for(cap->polls=1;cap->polls<=20000;++cap->polls) {
+        if(c->mem->ticks()-start>=limit) return 0;
         cap->status=o->read(C790_CSI);
         if(cap->status&C790_ERRORS) return 0;
         if(cap->status&C790_FE_ACK) {
+            *ack_tick=c->mem->ticks();
             cap->ack=1;
             if(!c790_run_idle(c)) return 0;
             cap->debug=o->read(C790_CSI+0x38u);
             cap->frame_id=o->read(C790_CSI+0x48u);
             return 1;
         }
-        c->iso->delay(100);
+        c->iso->delay(5);
     }
     return 0;
+}
+/* Fixed timing bins are observations, not a source refresh detector. */
+static inline void c790_run_record_gap(struct c790_frame_report *r,uint32_t gap)
+{
+    if(!r->run_min_gap_us || gap<r->run_min_gap_us) r->run_min_gap_us=gap;
+    if(gap>r->run_max_gap_us) r->run_max_gap_us=gap;
+    if(gap<=25000u) ++r->run_gap_le25;
+    else if(gap<=50000u) ++r->run_gap_le50;
+    else ++r->run_gap_over50;
+    r->run_gap_sum_us+=gap;
 }
 static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
 {
@@ -407,6 +425,12 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         o->write(C790_CSI+0x30u,cap->stride>>4);
         o->write(C790_CSI+0x3cu,cap->addr_hi);
         o->write(C790_CSI+0x2cu,cap->addr_lo);
+        if(n) {
+            const uint64_t delta=c->mem->ticks()-prev;
+            const uint32_t us=c790_run_us(delta,freq);
+            if(delta>(uint64_t)freq*10u) return 0;
+            if(us>r->run_max_rearm_us) r->run_max_rearm_us=us;
+        }
         uint32_t lo=o->read(C790_CSI+0x2cu),hi=o->read(C790_CSI+0x3cu);
         if(o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
            o->read(C790_CSI+0x34u)!=(cap->length>>4) ||
@@ -414,7 +438,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
            !((lo==cap->addr_lo && hi==cap->addr_hi) ||
              (lo==(uint32_t)prior && hi==(uint32_t)(prior>>32)))) return 0;
         r->run_fault=5; /* fresh completion timeout/error */
-        if(!c790_run_wait(o,c)) return 0;
+        uint64_t now=0;
+        if(!c790_run_wait(o,c,freq,&now)) return 0;
         r->run_last_debug=cap->debug;
         r->run_last_lo=o->read(C790_CSI+0x2cu);
         r->run_last_hi=o->read(C790_CSI+0x3cu);
@@ -422,15 +447,12 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         if(c790_burst_lines(before,cap->debug,cap->height)!=cap->height ||
            !c790_run_pointer(o,c790_run_end(cap,slot))) return 0;
         before=cap->debug;
-        const uint64_t now=c->mem->ticks();
         const uint32_t gap=c790_run_us(now-prev,freq);
         r->run_elapsed_us=c790_run_us(now-start,freq);
         r->run_fault=7;
         if(!gap || !r->run_elapsed_us) return 0;
-        if(n) {
-            if(!r->run_min_gap_us || gap<r->run_min_gap_us) r->run_min_gap_us=gap;
-            if(gap>r->run_max_gap_us) r->run_max_gap_us=gap;
-        }
+        if(n) c790_run_record_gap(r,gap);
+        else r->run_first_ack_us=gap;
         prev=now;
         r->run_completed=n+1;
     }
@@ -454,7 +476,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=5; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=6; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;

@@ -36,6 +36,8 @@ struct c790_frame_report {
     uint32_t run_first_debug,run_last_debug,run_last_lo,run_last_hi;
     uint32_t run_elapsed_us,run_min_gap_us,run_max_gap_us;
     uint32_t run_slot0_rows,run_slot0_changed,run_slot0_hash;
+    uint32_t run_first_ack_us,run_max_rearm_us;
+    uint32_t run_gap_le25,run_gap_le50,run_gap_over50,run_gap_sum_us;
 };
 static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 {
@@ -49,14 +51,14 @@ static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 static inline int c790_frame_decode(const unsigned char *p,unsigned n,
                                     struct c790_frame_report *r)
 {
-    uint32_t v[96];
+    uint32_t v[102];
     if(!p || n!=sizeof v || sizeof *r!=sizeof v) return 0;
-    for(unsigned i=0;i<96;++i) v[i]=c790_dma_be32(p+4*i);
+    for(unsigned i=0;i<102;++i) v[i]=c790_dma_be32(p+4*i);
     /* Keep this shared header independent of hosted libc headers. */
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==5;
+    return r->version==6;
 }
 /* Every entry after startup must contain the complete geometry. */
 static inline int c790_burst_export_ok(const struct c790_frame_report *r)
@@ -83,7 +85,12 @@ static inline int c790_run_export_ok(const struct c790_frame_report *r)
         (r->run_last_debug>>16)==(r->run_first_debug>>16)+C790_RUN_FRAMES &&
         (r->run_last_debug&0xffffu)==(r->run_first_debug&0xffffu)+C790_RUN_FRAMES*r->height &&
         r->run_last_lo==(uint32_t)end && r->run_last_hi==(uint32_t)(end>>32) &&
-        r->run_elapsed_us && r->run_min_gap_us &&
+        r->run_elapsed_us && r->run_min_gap_us && r->run_first_ack_us &&
+        r->run_gap_le25<C790_RUN_FRAMES && r->run_gap_le50<C790_RUN_FRAMES &&
+        r->run_gap_over50<C790_RUN_FRAMES &&
+        r->run_gap_le25+r->run_gap_le50+r->run_gap_over50==C790_RUN_FRAMES-1u &&
+        r->run_gap_sum_us<=r->run_elapsed_us &&
+        r->run_first_ack_us<=r->run_elapsed_us-r->run_gap_sum_us &&
         r->run_max_gap_us>=r->run_min_gap_us &&
         r->run_slot0_rows==r->height && r->second_rows==r->height &&
         r->run_slot0_changed && r->changed &&
@@ -91,7 +98,7 @@ static inline int c790_run_export_ok(const struct c790_frame_report *r)
 }
 static inline int c790_frame_export_ok(const struct c790_frame_report *r)
 {
-    return r->version==5 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
+    return r->version==6 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
        r->base==0x3b000000u && r->length==C790_FRAME_SLOT_LEN &&
        ((r->width==720u && (r->height==576u || r->height==577u)) ||
         (r->width==800u && (r->height==600u || r->height==601u))) &&

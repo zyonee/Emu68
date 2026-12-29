@@ -1207,3 +1207,38 @@ The final slot 2 is exported as USB:CM5-U7C.raw only when validated.
 Host tests exercise successful reuse, lack of CPU RAM accesses with
 BME enabled, timing, timeout, pointer mismatch and final guard scan.
 Target build and hardware verification are still required.
+
+## CM5-U7D: manual capture cadence measurement
+
+U7C hardware completed all 60 rapid descriptors in 1767406 us
+(approximately 33.95 captures/s), with observed inter-completion
+gaps of 19621 to 39117 us. Both final slots contained complete
+720x577 frames with matching FNV-1a 0xfbe000f5, no tail or guard
+changes, and the negative aperture sentinel was preserved. The
+raw image differed from U7B only in the Kickstart disk animation.
+
+Keep the U7C preflight and all ownership, address, counter, fresh
+ACK, stop and aperture requirements. Change the rapid-run polling
+delay from 100 us to 5 us. Allow at most 20000 polls or 100 ms of
+architectural timer time per completion, whichever occurs first.
+Record the software-observed ACK tick before the idle and pointer
+checks; also record maximum time from this observation until the
+next address latch completes. No checks are bypassed or reordered
+ahead of completion, and there is no AUTO_ARM or guest DMA.
+
+Version 6 of the report adds first ACK time, maximum rearm time,
+sum of inter-ACK gaps and counts in three disjoint bins: up to
+25 ms, over 25 through 50 ms, and over 50 ms. Bins exclude the
+initial wait. They describe cadence rather than independently
+proving source frame loss; compare with observed source timing.
+The final two slots remain independently checked after stop.
+
+Use the same six overlays, rebuild kernel and probe, cold boot:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U7D.txt
+    C:C790Probe BOOTFRAME
+
+The final slot 2 is exported as USB:CM5-U7D.raw on success.
+Host tests exercise the faster polling and elapsed timeout,
+rearm measurement, timing bins, ABI validation and previous
+failure containment. Target and hardware verification are pending.

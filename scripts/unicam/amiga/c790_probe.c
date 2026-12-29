@@ -540,6 +540,10 @@ static int dma_audit(void)
                 (unsigned long)r.run_prepared,(unsigned long)r.run_attempt,(unsigned long)r.run_completed,
                 (unsigned long)r.run_fault,(unsigned long)r.run_elapsed_us,
                 (unsigned long)r.run_min_gap_us,(unsigned long)r.run_max_gap_us);
+            printf("Cadence first_ack_us=%lu max_rearm_us=%lu gap_sum_us=%lu gaps_le25ms=%lu le50ms=%lu over50ms=%lu\n",
+                (unsigned long)r.run_first_ack_us,(unsigned long)r.run_max_rearm_us,
+                (unsigned long)r.run_gap_sum_us,(unsigned long)r.run_gap_le25,
+                (unsigned long)r.run_gap_le50,(unsigned long)r.run_gap_over50);
             printf("Rapid debug=%08lx->%08lx end=%08lx:%08lx slot0 rows=%lu changed=%lu hash=%08lx\n",
                 (unsigned long)r.run_first_debug,(unsigned long)r.run_last_debug,
                 (unsigned long)r.run_last_hi,(unsigned long)r.run_last_lo,
@@ -735,14 +739,14 @@ static int export_boot_frame(void)
         (base+C790_FRAME_SLOT2_OFF);
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U7C.raw","wb");
+    FILE *f=fopen("USB:CM5-U7D.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U7C.raw.");
+    puts("Verified boot capture saved to USB:CM5-U7D.raw.");
     return 0;
 }
 
@@ -1011,7 +1015,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U7C");
+    puts("C790Probe CM5-U7D");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
