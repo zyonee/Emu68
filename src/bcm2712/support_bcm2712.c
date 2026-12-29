@@ -1509,6 +1509,7 @@ static bool c790_iso_marker(of_node_t *node,const char *name)
 /* U5E uses the existing 1 GiB uncached bootstrap alias, not guest
  * memory or the cached direct map. All offsets are confined to one page. */
 static struct c790_path_report c790_path_report;
+static struct c790_path_prearm_report c790_prearm;
 static uint32_t c790_path_read(unsigned off)
 {
     return rd32le(BCM2712_RP1_DMAC_VA+off);
@@ -1531,7 +1532,7 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={c790_path_read,c790_path_write,
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
-    return c790_path_run(iso,&o,&c790_path_report);
+    return c790_path_run(iso,&o,&c790_path_report,&c790_prearm);
 }
 static struct c790_path_layout_report c790_layout;
 static uint32_t c790_path_snapshot(of_node_t *node,const char *name,
@@ -1563,6 +1564,7 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
+    c790_prearm=(struct c790_path_prearm_report){.version=1};
     c790_layout=(struct c790_path_layout_report){
         .version=1,.failures=UINT32_MAX,.mem_bytes=UINT32_MAX,
         .vc_bytes=UINT32_MAX,.cma_bytes=UINT32_MAX};
@@ -1648,6 +1650,13 @@ report:
     }
     if(path) dt_add_property(node,"c790-dma-path-layout",
                              &c790_layout,sizeof c790_layout);
+    p=dt_find_property(node,"c790-dma-path-prearm");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-dma-path-prearm");
+    }
+    if(path) dt_add_property(node,"c790-dma-path-prearm",
+                             &c790_prearm,sizeof c790_prearm);
 }
 
 

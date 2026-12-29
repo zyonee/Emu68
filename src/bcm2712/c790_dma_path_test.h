@@ -27,6 +27,18 @@ struct c790_path_report {
     uint32_t sar_lo,sar_hi,dar_lo,dar_hi,block,ctl_lo,ctl_hi,cfg_lo,cfg_hi;
     uint32_t irq,chen,observed,guard_errors,chen_after,command_after;
 };
+/* Pre-arm diagnostics, deliberately separate from the path result ABI. */
+#define C790_PATH_REG_COUNT 16u
+enum { C790_PREARM_NOT_REACHED, C790_PREARM_CFG,
+       C790_PREARM_REGS, C790_PREARM_QUIET, C790_PREARM_WINDOW,
+       C790_PREARM_BME, C790_PREARM_BME_QUIET, C790_PREARM_BME_WINDOW,
+       C790_PREARM_ARMED };
+struct c790_path_prearm_report {
+    uint32_t version,stage,mismatch,cfg,command;
+    uint32_t saved[C790_PATH_REG_COUNT];
+    uint32_t expected[C790_PATH_REG_COUNT];
+    uint32_t actual[C790_PATH_REG_COUNT];
+};
 struct c790_path_ops {
     uint32_t (*read)(unsigned);
     void (*write)(unsigned,uint32_t);
@@ -80,7 +92,8 @@ static inline uint32_t c790_path_layout_failures(
  * narrow window and disable BME, and require a cold power cycle. */
 static inline int c790_path_run(const struct c790_iso_ops *iso,
                                 const struct c790_path_ops *o,
-                                struct c790_path_report *r)
+                                struct c790_path_report *r,
+                                struct c790_path_prearm_report *d)
 {
     const unsigned regs[]={0x100,0x104,0x108,0x10c,0x110,0x114,
                            0x118,0x11c,0x120,0x124,0x128,0x12c,
@@ -92,7 +105,7 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     const uint32_t values[]={src,0x10,dst,0x10,0,0,
                              0x1250,0x8040,0,0x18,0,0,
                              C790_PATH_ERR|2u,0,0,0};
-    uint32_t saved[sizeof regs/sizeof regs[0]];
+    uint32_t *saved=d->saved;
     const unsigned n=sizeof regs/sizeof regs[0];
     const uint16_t cmd=iso->command();
     const struct c790_iso_window w=c790_iso_read(iso);
@@ -111,7 +124,10 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
         r->result=C790_PATH_BUSY;
         return 1;
     }
-    for(i=0;i<n;++i) saved[i]=o->read(regs[i]);
+    for(i=0;i<n;++i) {
+        saved[i]=o->read(regs[i]);
+        d->expected[i]=values[i];
+    }
 
     /* Completely initialized 4 KiB scratch page; only destination
      * word may change. No data outside the reserved page is touched
@@ -126,7 +142,9 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
         }
     r->result=C790_PATH_DESCRIPTOR;
     o->write(C790_PATH_CFG,1u); /* controller on, global IRQ off */
-    if(o->read(C790_PATH_CFG)!=1u) goto cleanup;
+    d->stage=C790_PREARM_CFG;
+    d->cfg=o->read(C790_PATH_CFG);
+    if(d->cfg!=1u) goto cleanup;
     /* Mask channel IRQ before changing descriptor. */
     o->write(0x190,0); o->write(0x194,0);
     for(i=0;i<n;++i) o->write(regs[i],values[i]);
@@ -136,14 +154,27 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     r->block=o->read(0x110); r->ctl_lo=o->read(0x118);
     r->ctl_hi=o->read(0x11c); r->cfg_lo=o->read(0x120);
     r->cfg_hi=o->read(0x124);
-    for(i=0;i<n;++i)
-        if(o->read(regs[i])!=values[i]) goto cleanup;
-    if(!iso->quiet() || !c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
+    d->stage=C790_PREARM_REGS;
+    for(i=0;i<n;++i) {
+        d->actual[i]=o->read(regs[i]);
+        if(d->actual[i]!=values[i]) d->mismatch|=1u<<i;
+    }
+    if(d->mismatch) goto cleanup;
+    d->stage=C790_PREARM_QUIET;
+    if(!iso->quiet()) goto cleanup;
+    d->stage=C790_PREARM_WINDOW;
+    if(!c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
 
     r->result=C790_PATH_ENABLE;
+    d->stage=C790_PREARM_BME;
     iso->set_command(cmd|4u);
-    if(iso->command()!=(cmd|4u)) goto cleanup;
-    if(!iso->quiet() || !c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
+    d->command=iso->command();
+    if(d->command!=(cmd|4u)) goto cleanup;
+    d->stage=C790_PREARM_BME_QUIET;
+    if(!iso->quiet()) goto cleanup;
+    d->stage=C790_PREARM_BME_WINDOW;
+    if(!c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
+    d->stage=C790_PREARM_ARMED;
     armed=1;
     o->write(C790_PATH_CHEN,0x101u); /* exactly one enable */
     o->barrier();

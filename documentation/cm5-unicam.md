@@ -813,3 +813,30 @@ DMAAUDIT. On a completed successful test expect layout mask 0,
 DMA result 0, observed 0x13579bdf, no guard errors and exact
 isolation restoration. This is still only a single in-window DMA
 test, not authorization for CSI streaming or out-of-window DMA.
+
+### CM5-U5E.4: descriptor pre-arm evidence
+
+U5E.3 hardware passed the early memory gate (mask 0) and returned
+DMA result 3, with source/destination and the nine reported descriptor
+words matching. The destination remained at 0xa55ac33c, controller
+channel bits were zero, and BAR2 and PCI command were restored exactly.
+The exact failed test is not identifiable from those nine words alone.
+
+Keep the existing exact readback and idle/aperture checks. Record all 16
+descriptor and interrupt-mask register values (saved, intended and actual),
+a mismatch bitset, and the last pre-arm stage. The separate 53-cell
+c790-dma-path-prearm property (version 1) has five header cells:
+version, stage, mismatch, controller CFG readback, BME command readback;
+then 16 saved, 16 intended, 16 actual values. Stages 0 through 8 are
+not reached, controller CFG, register verification, pre-BME idle,
+pre-BME window, BME command, post-BME idle, post-BME window, armed.
+The original layout and DMA result properties are unchanged.
+DMAAUDIT decodes all values and labels mismatches; no relaxed comparisons
+or extra descriptor writes are introduced. A mismatch still prevents
+bus mastering and DMA launch. Existing cleanup and fatal containment
+remain in force.
+
+Reinstall both kernel and C790Probe. Keep existing U5E prerequisites
+and overlays; cold boot and export USB:CM5-U5E.4.txt via DMAAUDIT.
+Do not use INIT or CAPTURE. If boot stalls, power off and remove the
+isolation and DMA path overlays before restoring the known-good kernel.

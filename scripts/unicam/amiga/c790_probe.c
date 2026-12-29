@@ -534,6 +534,35 @@ static int dma_audit(void)
         else
             printf("DMA path result=%lu\n",(unsigned long)c790_dma_be32(result+4));
     }
+    {
+        static const unsigned offsets[]={0x100,0x104,0x108,0x10c,
+            0x110,0x114,0x118,0x11c,0x120,0x124,0x128,0x12c,
+            0x180,0x184,0x190,0x194};
+        static const char *steps[]={"not reached","controller CFG",
+            "descriptor registers","pre-BME idle","pre-BME aperture",
+            "BME command","post-BME idle","post-BME aperture","armed"};
+        ULONG n;
+        const unsigned char *p=property(key,"c790-dma-path-prearm",&n);
+        if(!p || n!=212 || c790_dma_be32(p)!=1)
+            puts("DMA pre-arm evidence unavailable.");
+        else {
+            uint32_t stage=c790_dma_be32(p+4), mask=c790_dma_be32(p+8);
+            printf("DMA pre-arm stage=%lu (%s) mismatch=%08lx CFG=%08lx BME_CMD=%08lx\n",
+                (unsigned long)stage,stage<9?steps[stage]:"unknown",
+                (unsigned long)mask,(unsigned long)c790_dma_be32(p+12),
+                (unsigned long)c790_dma_be32(p+16));
+            if(stage>=2) {
+                puts("Offset  Saved     Expected  Actual");
+                for(unsigned j=0;j<16;++j)
+                    printf("%04lx    %08lx  %08lx  %08lx %s\n",
+                        (unsigned long)offsets[j],
+                        (unsigned long)c790_dma_be32(p+20+4*j),
+                        (unsigned long)c790_dma_be32(p+84+4*j),
+                        (unsigned long)c790_dma_be32(p+148+4*j),
+                        mask&(1u<<j)?"MISMATCH":"");
+            }
+        }
+    }
     close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
@@ -824,7 +853,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5E.3");
+    puts("C790Probe CM5-U5E.4");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

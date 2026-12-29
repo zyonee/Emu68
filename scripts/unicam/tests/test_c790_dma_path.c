@@ -9,6 +9,10 @@ static uint16_t cmd;
 static uint32_t regs[0x200/4],page[1024];
 static unsigned launches,mode;
 static struct c790_path_report report;
+static struct c790_path_prearm_report prearm;
+static const unsigned offsets[]={0x100,0x104,0x108,0x10c,0x110,0x114,
+    0x118,0x11c,0x120,0x124,0x128,0x12c,0x180,0x184,0x190,0x194};
+static unsigned narrow_bme;
 static uint32_t *field(unsigned off)
 {
     switch(off) {
@@ -31,6 +35,7 @@ static void set_command(uint16_t v)
 {
     if(v&4u) assert(c790_iso_equal(win,original) ||
                    (win.lo==0x3b000008 && win.rlo==0x3b000001));
+    if((v&4u) && !c790_iso_equal(win,original)) ++narrow_bme;
     cmd=v;
 }
 static int quiet(void){return !(regs[C790_PATH_CHEN/4]&255);}
@@ -67,6 +72,9 @@ static void wr(unsigned off,uint32_t v)
     if(off==C790_PATH_CLR) { regs[C790_PATH_IRQ/4]&=~v; return; }
     if(off==C790_PATH_CLR+4) return;
     if(mode==1 && off==0x108 && v==0x3b100200) return;
+    if(mode>=10 && mode<26 && off==offsets[mode-10] &&
+       v!=0x10000000u) return;
+    if(mode==6 && off==C790_PATH_CFG && v==1u) return;
     regs[off/4]=v;
 }
 static uint32_t mr(unsigned off){assert(off<4096 && !(off&3));return page[off/4];}
@@ -79,7 +87,7 @@ static void barrier(void){}
 static int inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={rd,wr,mr,mw,barrier};
-    return c790_path_run(iso,&o,&report);
+    return c790_path_run(iso,&o,&report,&prearm);
 }
 static struct c790_iso_report run(unsigned m)
 {
@@ -87,10 +95,13 @@ static struct c790_iso_report run(unsigned m)
     struct c790_iso_report r={.version=1,.base=C790_PATH_BASE};
     memset(regs,0,sizeof regs); memset(page,0,sizeof page);
     memset(&report,0,sizeof report);
+    prearm=(struct c790_path_prearm_report){.version=1};
+    narrow_bme=0;
     regs[C790_PATH_CFG/4]=2;
     regs[0x100/4]=0x1234; /* original idle descriptor is restored */
     win=original; cmd=0x146; launches=0; mode=m;
     if(m==5) regs[C790_PATH_IRQ/4]=2;
+    if(m>=10 && m<26) regs[offsets[m-10]/4]=0x10000000u;
     c790_iso_run_with(&iso,&r,inside);
     return r;
 }
@@ -141,6 +152,8 @@ int main(void)
     struct c790_iso_report r=run(0);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_PASS);
     assert(launches==1 && report.observed==C790_PATH_WORD && !report.guard_errors);
+    assert(sizeof prearm==212 && prearm.stage==C790_PREARM_ARMED &&
+           prearm.mismatch==0 && narrow_bme==1);
     assert(c790_iso_equal(win,original) && cmd==0x146 && rd(0x100)==0x1234);
     r=run(1);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR && !launches);
@@ -154,6 +167,18 @@ int main(void)
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DATA && report.guard_errors==1);
     r=run(5);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_BUSY && !launches);
+    r=run(6);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR);
+    assert(prearm.stage==C790_PREARM_CFG && prearm.cfg==2 && !narrow_bme);
+    for(unsigned i=0;i<16;++i) {
+        r=run(10+i);
+        assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR);
+        assert(prearm.stage==C790_PREARM_REGS && prearm.mismatch==(1u<<i));
+        assert(prearm.actual[i]==0x10000000u && prearm.saved[i]==0x10000000u);
+        assert(prearm.actual[i]!=prearm.expected[i] && !launches && !narrow_bme);
+        assert(c790_iso_equal(win,original) && cmd==0x146);
+    }
+    puts("CM5-U5E.4: controller CFG and all 16 readback mismatches diagnosed before bus mastering");
     puts("CM5-U5E: bounded DMA descriptor, one-word transfer, guard check, no-arm reject and fatal containment passed");
     return 0;
 }
