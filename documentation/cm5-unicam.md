@@ -1168,3 +1168,42 @@ to USB:CM5-U7B.raw. Rebuild the guest probe, cold boot, and run:
 Host tests model four distinct frames including a partial first one,
 verify CPU slot refill only with BME off, and exercise a third-frame
 timeout and a guard breach. Target and hardware testing are pending.
+
+## CM5-U7C: bounded rapid manual frame capture
+
+U7B hardware confirmed four captures on the CM5 Lite: 345 lines
+during stream startup, then three complete 720x577 frames. Both
+slots were reused successfully; all guards and tails remained
+unchanged. The exported final slot was byte-identical to U7A.1.
+
+Retain the complete four-frame preflight. With BME disabled,
+clear and verify both slots once. Then manually arm at most 60
+additional descriptors, alternating the two fixed slots inside the
+same verified aperture. Keep BME enabled between these descriptors
+but never use AUTO_ARM. No CPU buffer reads or writes are allowed
+during the rapid run. Each descriptor requires fresh FE_ACK, an
+exact complete-frame DEBUG increment, an exact terminal pointer,
+idle PCIe/DMAC, unchanged aperture, disabled unrelated channels
+and interrupts, and the original length/stride/control checks.
+Poll at 100 microsecond intervals, at most 1000 times per frame.
+Stop on any error or unexpected readback without retrying.
+
+After stopping and blocking BME, independently scan both slots
+and all guards/tails. Export only on a successful run. This checks
+the final two buffers, not the contents of every intervening frame.
+Version 5 of the boot report records the attempted/completed count,
+fault stage, first/last DEBUG and final pointer, elapsed microseconds,
+minimum/maximum inter-completion gaps, and final slot 1 evidence.
+The first completion gap is excluded from min/max. These timings
+measure the manual capture cadence, not the HDMI source refresh
+rate directly. No guest DMA, HVS presentation or live video yet.
+
+Use the same six overlays, rebuild kernel and probe, cold boot:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U7C.txt
+    C:C790Probe BOOTFRAME
+
+The final slot 2 is exported as USB:CM5-U7C.raw only when validated.
+Host tests exercise successful reuse, lack of CPU RAM accesses with
+BME enabled, timing, timeout, pointer mismatch and final guard scan.
+Target build and hardware verification are still required.

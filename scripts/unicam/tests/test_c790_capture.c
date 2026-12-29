@@ -9,6 +9,11 @@ static uint16_t cmd;
 static unsigned bme_writes, bad_window, reject_master, ack_cleared, second_fail, pointer_mode;
 static unsigned burst_model,completed,burst_ack,burst_lines,burst_stall,burst_breach;
 static uint32_t burst_ptr;
+static unsigned bad_ptr;
+static uint64_t fake_ticks;
+static void simulate_frame(void);
+static uint64_t ticks(void){return fake_ticks;}
+static uint32_t frequency(void){return 1000000;}
 static struct c790_iso_window aperture={0x3b000007u,0x10,0x3b000001u,0,7u<<27};
 static uint32_t iso_read(unsigned off)
 {
@@ -33,10 +38,10 @@ static void set_command(uint16_t v)
     cmd=v;
 }
 static int quiet(void){return 1;}
-static void delay_us(unsigned us){assert(us==10||us==1000);}
+static void delay_us(unsigned us){assert(us==10||us==100||us==1000);fake_ticks+=us;if(us==100) simulate_frame();}
 static const struct c790_iso_ops iso={iso_read,iso_write,command,set_command,quiet,delay_us};
 static uint32_t buffer[C790_DMA_SIZE/4u];
-static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));return buffer[off/4];}
+static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
 static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));buffer[off/4]=v;}
 static void barrier(void){}
 
@@ -97,21 +102,22 @@ static void wr(uint32_t a,uint32_t v)
     if(a==C790_CSI) { regs[0]&=~v; if(stream && (v&C790_FE_ACK)) { ack_cleared=1; burst_ack=0; } }
     else regs[(a-C790_CSI)/4]=v;
 }
-static void pause(unsigned n) {
-    delay_count+=n;
+static void simulate_frame(void) {
     if(!burst_model || !stream || !(cmd&4) || latches<=completed ||
        (burst_stall && latches==burst_stall)) return;
     assert(latches==completed+1 && !burst_ack);
     unsigned slot=(completed&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
     unsigned rows=completed?601:176;
     for(unsigned i=0;i<rows*2400u;i+=4) {
-        assert(buffer[(slot+i)/4]==C790_CAP_FILL);
+        if(completed<6) assert(buffer[(slot+i)/4]==C790_CAP_FILL);
         buffer[(slot+i)/4]=completed+1;
     }
     if(burst_breach && latches==burst_breach) buffer[0]=0;
     burst_ptr=(0x3b000000u+slot+rows*2400u-16u)>>4;
+    if(bad_ptr==latches) ++burst_ptr;
     burst_lines+=rows;++completed;burst_ack=1;
 }
+static void pause(unsigned n){delay_count+=n;fake_ticks+=(uint64_t)n*20000;simulate_frame();}
 static int bridge_read(uint16_t a,unsigned n,uint32_t *v)
 {
     (void)n;
@@ -137,6 +143,7 @@ static struct c790_capture setup(void)
     memset(regs,0,sizeof regs);
     regs[0x28/4]=0x08020000;
     writes=latches=idle_latches=stops=delay_count=mode=pciebad=stream=ack_cleared=second_fail=pointer_mode=burst_model=completed=burst_ack=burst_lines=burst_stall=burst_breach=burst_ptr=0;
+    fake_ticks=bad_ptr=0;
     c.base=0x3b000000;
     assert(c790_capture_geometry(&c,800,601,0));
     assert(c.addr_hi==1 && c.addr_lo==0x03b10000u);
@@ -257,34 +264,42 @@ int main(void)
     observed.first_debug=0x10242;
     assert(!c790_frame_second_address(&c,&observed));
     /* Export report is fixed-size and decoded independent of alignment. */
-    assert(sizeof(struct c790_frame_report)==328);
-    struct c790_frame_report fr={.version=4,.base=0x3b000000,.width=720,.height=577,
+    assert(sizeof(struct c790_frame_report)==384);
+    struct c790_frame_report fr={.version=5,.base=0x3b000000,.width=720,.height=577,
         .stride=2160,.length=C790_FRAME_SLOT_LEN,.link=0x8f,.link_after=0x8f,
         .width_after=720,.height_after=577,.bme_armed=1,.command_after=0x142,
         .muted=1,.stopped=1,.ack=1,.status=0x100,.changed=1,.first_ack=1,.second_attempted=1,.second_armed=1,
         .second_address_kind=1,.second_length_read=C790_FRAME_SLOT_LEN/16,.second_stride_read=135};
     fr.burst_count=fr.burst_attempt=fr.burst_stage=4;
     fr.second_rows=577;
+    fr.run_prepared=1; fr.run_attempt=fr.run_completed=60;
+    fr.run_elapsed_us=60000; fr.run_min_gap_us=fr.run_max_gap_us=1000;
+    fr.run_slot0_rows=577; fr.run_slot0_changed=1;
+    fr.run_last_debug=(60u<<16)|60u*577u;
+    const uint64_t end=(0x1000000000ULL+fr.base+C790_FRAME_SLOT2_OFF+577u*2160u-16u)>>4;
+    fr.run_last_lo=(uint32_t)end; fr.run_last_hi=(uint32_t)(end>>32);
     for(unsigned i=0;i<4;++i)
         fr.burst[i]=(struct c790_burst_entry){.status=0x100,.rows=577,.changed=1};
     assert(c790_frame_export_ok(&fr));
+    ++fr.run_last_lo; assert(!c790_frame_export_ok(&fr)); --fr.run_last_lo;
+    --fr.run_completed; assert(!c790_frame_export_ok(&fr)); ++fr.run_completed;
     fr.burst[2].rows=576; assert(!c790_frame_export_ok(&fr)); fr.burst[2].rows=577;
     fr.guards=1; assert(!c790_frame_export_ok(&fr)); fr.guards=0;
     fr.width_after=800; assert(!c790_frame_export_ok(&fr)); fr.width_after=720;
     fr.second_address_kind=3; fr.first_debug=0x100b0; fr.first_rows=175;
     assert(!c790_frame_export_ok(&fr)); fr.first_rows=176;
     assert(c790_frame_export_ok(&fr));
-    uint32_t cells[82]; unsigned char bytes[329];
+    uint32_t cells[96]; unsigned char bytes[385];
     memcpy(cells,&fr,sizeof fr);
-    for(unsigned i=0;i<82;++i)
+    for(unsigned i=0;i<96;++i)
         for(unsigned j=0;j<4;++j)
             bytes[1+i*4+j]=(unsigned char)(cells[i]>>(24-8*j));
     struct c790_frame_report decoded;
-    assert(c790_frame_decode(bytes+1,328,&decoded) &&
+    assert(c790_frame_decode(bytes+1,384,&decoded) &&
            !memcmp(&fr,&decoded,sizeof fr));
-    assert(!c790_frame_decode(bytes+1,327,&decoded));
+    assert(!c790_frame_decode(bytes+1,383,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -326,6 +341,34 @@ int main(void)
         if(m==2) assert(rep.burst_fault);
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
+    for(unsigned m=0;m<4;++m) {
+        struct c790_frame_report rep={.height=601,.stride=2400};
+        struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&mem};
+        f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
+        cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
+        burst_model=1;
+        if(m==1) burst_stall=7;
+        if(m==2) burst_breach=7;
+        if(m==3) bad_ptr=7;
+        for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
+        assert(c790_frame_prepare(&o,&f));
+        stream=1;
+        assert(c790_run_capture(&o,&f)==(m==0||m==2));
+        assert(rep.burst_count==4 && rep.run_prepared==1);
+        if(m==0||m==2) {
+            assert(completed==64 && rep.run_completed==60 && !rep.run_fault && cmd==0x142);
+            assert(rep.run_elapsed_us==6000 && rep.run_min_gap_us==100 && rep.run_max_gap_us==100);
+            struct c790_frame_report final={.height=601,.stride=2400};
+            c790_frame_scan(&mem,&final);
+            assert(final.first_rows==601 && final.second_rows==601);
+            assert(final.guards==(m==2));
+        } else {
+            assert(rep.run_completed==2 && rep.run_attempt==3);
+            assert(rep.run_fault==(m==1?5:6));
+        }
+        stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
+    }
+    puts("CM5-U7C: timed 60-frame run, no RAM access with BME enabled, timeout, pointer mismatch and final guards passed");
     puts("CM5-U7B: four-frame reuse, blocked-BME refill, cumulative counters, timeout and breach containment passed");
     puts("CM5-U7A.1: exact completed-frame pointer, mismatch, fresh ACK, timeout, aperture and export ABI passed");
     return 0;

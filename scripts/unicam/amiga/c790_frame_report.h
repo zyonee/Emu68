@@ -14,6 +14,7 @@ enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
        C790_FRAME_TIMING, C790_FRAME_MEMORY, C790_FRAME_PHY,
        C790_FRAME_EVIDENCE, C790_FRAME_FATAL };
 #define C790_BURST_FRAMES 4u
+#define C790_RUN_FRAMES 60u
 struct c790_burst_entry {
     uint32_t status,debug,id,rows,changed,hash,tail;
 };
@@ -31,6 +32,10 @@ struct c790_frame_report {
     uint32_t second_address_kind;
     uint32_t burst_count,burst_attempt,burst_stage,burst_fault;
     struct c790_burst_entry burst[C790_BURST_FRAMES];
+    uint32_t run_prepared,run_attempt,run_completed,run_fault;
+    uint32_t run_first_debug,run_last_debug,run_last_lo,run_last_hi;
+    uint32_t run_elapsed_us,run_min_gap_us,run_max_gap_us;
+    uint32_t run_slot0_rows,run_slot0_changed,run_slot0_hash;
 };
 static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 {
@@ -44,14 +49,14 @@ static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 static inline int c790_frame_decode(const unsigned char *p,unsigned n,
                                     struct c790_frame_report *r)
 {
-    uint32_t v[82];
+    uint32_t v[96];
     if(!p || n!=sizeof v || sizeof *r!=sizeof v) return 0;
-    for(unsigned i=0;i<82;++i) v[i]=c790_dma_be32(p+4*i);
+    for(unsigned i=0;i<96;++i) v[i]=c790_dma_be32(p+4*i);
     /* Keep this shared header independent of hosted libc headers. */
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==4;
+    return r->version==5;
 }
 /* Every entry after startup must contain the complete geometry. */
 static inline int c790_burst_export_ok(const struct c790_frame_report *r)
@@ -64,12 +69,29 @@ static inline int c790_burst_export_ok(const struct c790_frame_report *r)
            !e->rows || e->rows>r->height || (i && e->rows!=r->height) ||
            !e->changed || e->changed>r->length/4u || e->tail) return 0;
     }
-    return r->burst[3].hash==r->hash && r->burst[3].changed==r->changed &&
-           r->burst[3].rows==r->second_rows;
+    return 1;
+}
+static inline int c790_run_export_ok(const struct c790_frame_report *r)
+{
+    if(!r->height || r->height>601u || !r->stride || r->stride>2400u)
+        return 0;
+    const uint64_t end=(0x1000000000ULL+r->base+C790_FRAME_SLOT2_OFF+
+        (uint64_t)r->height*r->stride-16u)>>4;
+    return r->run_prepared==1 && r->run_attempt==C790_RUN_FRAMES &&
+        r->run_completed==C790_RUN_FRAMES && !r->run_fault &&
+        r->run_first_debug==r->burst[3].debug &&
+        (r->run_last_debug>>16)==(r->run_first_debug>>16)+C790_RUN_FRAMES &&
+        (r->run_last_debug&0xffffu)==(r->run_first_debug&0xffffu)+C790_RUN_FRAMES*r->height &&
+        r->run_last_lo==(uint32_t)end && r->run_last_hi==(uint32_t)(end>>32) &&
+        r->run_elapsed_us && r->run_min_gap_us &&
+        r->run_max_gap_us>=r->run_min_gap_us &&
+        r->run_slot0_rows==r->height && r->second_rows==r->height &&
+        r->run_slot0_changed && r->changed &&
+        r->run_slot0_changed<=r->length/4u && r->changed<=r->length/4u;
 }
 static inline int c790_frame_export_ok(const struct c790_frame_report *r)
 {
-    return r->version==4 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) &&
+    return r->version==5 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
        r->base==0x3b000000u && r->length==C790_FRAME_SLOT_LEN &&
        ((r->width==720u && (r->height==576u || r->height==577u)) ||
         (r->width==800u && (r->height==600u || r->height==601u))) &&

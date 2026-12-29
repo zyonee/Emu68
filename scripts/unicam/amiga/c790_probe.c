@@ -536,6 +536,15 @@ static int dma_audit(void)
             printf("Burst completed=%lu attempted=%lu stage=%lu fault=%lu\n",
                 (unsigned long)r.burst_count,(unsigned long)r.burst_attempt,
                 (unsigned long)r.burst_stage,(unsigned long)r.burst_fault);
+            printf("Rapid prepared=%lu attempted=%lu completed=%lu fault=%lu elapsed_us=%lu min_gap_us=%lu max_gap_us=%lu\n",
+                (unsigned long)r.run_prepared,(unsigned long)r.run_attempt,(unsigned long)r.run_completed,
+                (unsigned long)r.run_fault,(unsigned long)r.run_elapsed_us,
+                (unsigned long)r.run_min_gap_us,(unsigned long)r.run_max_gap_us);
+            printf("Rapid debug=%08lx->%08lx end=%08lx:%08lx slot0 rows=%lu changed=%lu hash=%08lx\n",
+                (unsigned long)r.run_first_debug,(unsigned long)r.run_last_debug,
+                (unsigned long)r.run_last_hi,(unsigned long)r.run_last_lo,
+                (unsigned long)r.run_slot0_rows,(unsigned long)r.run_slot0_changed,
+                (unsigned long)r.run_slot0_hash);
             for(unsigned i=0;i<C790_BURST_FRAMES;++i) {
                 const struct c790_burst_entry *e=&r.burst[i];
                 printf("Frame %lu slot=%lu status=%08lx debug=%08lx id=%08lx rows=%lu changed=%lu hash=%08lx tail=%lu\n",
@@ -726,14 +735,14 @@ static int export_boot_frame(void)
         (base+C790_FRAME_SLOT2_OFF);
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U7B.raw","wb");
+    FILE *f=fopen("USB:CM5-U7C.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U7B.raw.");
+    puts("Verified boot capture saved to USB:CM5-U7C.raw.");
     return 0;
 }
 
@@ -1002,7 +1011,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U7B");
+    puts("C790Probe CM5-U7C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

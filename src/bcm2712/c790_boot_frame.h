@@ -13,6 +13,8 @@ struct c790_frame_mem {
     uint32_t (*read)(unsigned);
     void (*write)(unsigned,uint32_t);
     void (*barrier)(void);
+    uint64_t (*ticks)(void);
+    uint32_t (*frequency)(void);
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -307,6 +309,136 @@ static inline int c790_burst_observe(const struct c790_phy_ops *o,void *arg)
     }
     return 1;
 }
+/* U7C: after hardware-proven four-frame preflight, clear both slots
+ * once with BME blocked. Keep BME enabled throughout the timed run.
+ * No RAM reads/writes or new descriptor before the preceding FE_ACK. */
+static inline uint64_t c790_run_end(const struct c790_capture *cap,unsigned slot)
+{
+    return (0x1000000000ULL+cap->base+slot+
+        (uint64_t)cap->height*cap->stride-16u)>>4;
+}
+static inline int c790_run_pointer(const struct c790_phy_ops *o,uint64_t p)
+{
+    return o->read(C790_CSI+0x2cu)==(uint32_t)p &&
+        o->read(C790_CSI+0x3cu)==(uint32_t)(p>>32);
+}
+static inline int c790_run_idle(struct c790_frame_context *c)
+{
+    for(unsigned i=0;i<200;++i) {
+        if(c->iso->quiet()) return c790_frame_window(c,1);
+        c->iso->delay(10);
+    }
+    return 0;
+}
+static inline uint32_t c790_run_us(uint64_t delta,uint32_t freq)
+{
+    if(!freq || delta>(uint64_t)freq*10u) return 0;
+    return (uint32_t)((delta*1000000u)/freq);
+}
+static inline int c790_run_wait(const struct c790_phy_ops *o,
+                                struct c790_frame_context *c)
+{
+    struct c790_capture *cap=&c->capture;
+    for(cap->polls=1;cap->polls<=1000;++cap->polls) {
+        cap->status=o->read(C790_CSI);
+        if(cap->status&C790_ERRORS) return 0;
+        if(cap->status&C790_FE_ACK) {
+            cap->ack=1;
+            if(!c790_run_idle(c)) return 0;
+            cap->debug=o->read(C790_CSI+0x38u);
+            cap->frame_id=o->read(C790_CSI+0x48u);
+            return 1;
+        }
+        c->iso->delay(100);
+    }
+    return 0;
+}
+static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
+{
+    struct c790_frame_context *c=arg;
+    struct c790_frame_report *r=c->report;
+    struct c790_capture *cap=&c->capture;
+    if(!c790_burst_observe(o,arg)) return 0;
+    r->run_fault=1; /* blocked preparation */
+    if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
+       !c790_run_pointer(o,c790_run_end(cap,C790_FRAME_SLOT2_OFF))) return 0;
+    const uint32_t freq=c->mem->frequency();
+    if(!freq) return 0;
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4) {
+        c->mem->write(C790_CAP_OFF+i,C790_CAP_FILL);
+        c->mem->write(C790_FRAME_SLOT2_OFF+i,C790_CAP_FILL);
+    }
+    c->mem->barrier();
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4)
+        if(c->mem->read(C790_CAP_OFF+i)!=C790_CAP_FILL ||
+           c->mem->read(C790_FRAME_SLOT2_OFF+i)!=C790_CAP_FILL) {
+            r->burst_fault=1;return 0;
+        }
+    if(!c790_frame_window(c,0)) return 0;
+    r->run_prepared=1;
+    uint32_t before=cap->debug;
+    r->run_first_debug=before;r->run_last_debug=before;
+    uint64_t start=c->mem->ticks(),prev=start;
+    for(unsigned n=0;n<C790_RUN_FRAMES;++n) {
+        const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
+        const unsigned old=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
+        uint64_t prior=c790_run_end(cap,old);
+        r->run_fault=2; /* ownership or prior terminal pointer */
+        if(!(n?c790_run_idle(c):c790_frame_window(c,0)) || !(cap->status&C790_FE_ACK) ||
+           o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
+           o->read(C790_CSI+0x20u) || o->read(0xf312002cu) ||
+           !c790_run_pointer(o,prior)) return 0;
+        for(unsigned i=1;i<4;++i)
+            if(o->read(C790_CSI+0x28u+0x40u*i)&1u) return 0;
+        r->run_fault=3; /* stale ACK/error */
+        o->write(C790_CSI,cap->status&C790_CH_MASK);
+        if(o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) return 0;
+        if(!n) {
+            c->iso->set_command(c->cmd|4u);
+            if(!c790_frame_window(c,1) || !c790_run_pointer(o,prior) ||
+               (o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS))) return 0;
+        }
+        const uint64_t addr=(0x1000000000ULL+cap->base+slot)>>4;
+        cap->addr_lo=(uint32_t)addr;cap->addr_hi=(uint32_t)(addr>>32);
+        cap->ack=0;cap->status=0;cap->polls=0;
+        r->run_attempt=n+1;
+        r->run_fault=4; /* descriptor readback */
+        o->write(C790_CSI+0x34u,cap->length>>4);
+        o->write(C790_CSI+0x30u,cap->stride>>4);
+        o->write(C790_CSI+0x3cu,cap->addr_hi);
+        o->write(C790_CSI+0x2cu,cap->addr_lo);
+        uint32_t lo=o->read(C790_CSI+0x2cu),hi=o->read(C790_CSI+0x3cu);
+        if(o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
+           o->read(C790_CSI+0x34u)!=(cap->length>>4) ||
+           o->read(C790_CSI+0x30u)!=(cap->stride>>4) ||
+           !((lo==cap->addr_lo && hi==cap->addr_hi) ||
+             (lo==(uint32_t)prior && hi==(uint32_t)(prior>>32)))) return 0;
+        r->run_fault=5; /* fresh completion timeout/error */
+        if(!c790_run_wait(o,c)) return 0;
+        r->run_last_debug=cap->debug;
+        r->run_last_lo=o->read(C790_CSI+0x2cu);
+        r->run_last_hi=o->read(C790_CSI+0x3cu);
+        r->run_fault=6; /* exact counter and terminal pointer */
+        if(c790_burst_lines(before,cap->debug,cap->height)!=cap->height ||
+           !c790_run_pointer(o,c790_run_end(cap,slot))) return 0;
+        before=cap->debug;
+        const uint64_t now=c->mem->ticks();
+        const uint32_t gap=c790_run_us(now-prev,freq);
+        r->run_elapsed_us=c790_run_us(now-start,freq);
+        r->run_fault=7;
+        if(!gap || !r->run_elapsed_us) return 0;
+        if(n) {
+            if(!r->run_min_gap_us || gap<r->run_min_gap_us) r->run_min_gap_us=gap;
+            if(gap>r->run_max_gap_us) r->run_max_gap_us=gap;
+        }
+        prev=now;
+        r->run_completed=n+1;
+    }
+    r->run_fault=8;
+    if(!c790_burst_quiesce(c)) return 0;
+    r->run_fault=0;
+    return 1;
+}
 static inline int c790_frame_timing(const struct c790_phy_ops *p,
     uint32_t *link,uint32_t *vi,uint32_t *w,uint32_t *h)
 {
@@ -322,7 +454,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=4; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=5; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;
@@ -350,7 +482,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4)
         if(m->read(i)!=C790_CAP_FILL) goto mute;
     const struct c790_phy_hooks hooks={&c,c790_frame_prepare,
-                                         c790_burst_observe,c790_frame_finish};
+                                         c790_run_capture,c790_frame_finish};
     struct c790_phy_report phy=c790_phy_run_ex(p,&hooks);
     r->phy_result=phy.result; r->muted=phy.muted;
     r->zero_address=c.capture.zero_idle && !c.capture.programmed[5] &&
@@ -392,14 +524,22 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
        (r->burst_attempt>r->burst_count && r->burst_attempt>=3 &&
         ((r->burst_attempt&1)?final.first_changed:final.changed) &&
         (!r->ack || (r->status&C790_ERRORS)))) goto fatal;
-    if(r->burst_count==4 &&
+    if(r->run_attempt>r->run_completed && r->run_attempt &&
+       ((r->run_attempt&1)?final.first_changed:final.changed) &&
+       (!r->ack || (r->status&C790_ERRORS))) goto fatal;
+    if(r->run_prepared) {
+        r->run_slot0_rows=final.first_rows;
+        r->run_slot0_changed=final.first_changed;
+        r->run_slot0_hash=final.first_hash;
+    }
+    if(r->burst_count==4 && !r->run_prepared &&
        (!c790_burst_same(&r->burst[2],&final,0) ||
         !c790_burst_same(&r->burst[3],&final,1))) goto fatal;
     r->result=C790_FRAME_EVIDENCE;
     if(!c790_frame_timing(p,&r->link_after,&r->vi_after,
                           &r->width_after,&r->height_after)) goto done;
     if(!phy.result && c.capture.ack && !(r->status&C790_ERRORS) &&
-       r->second_armed && r->changed && c790_burst_export_ok(r) &&
+       r->second_armed && r->changed && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
        (r->second_address_kind!=3 || r->first_rows==(r->first_debug&0xffffu)) &&
        r->width_after==r->width &&
        r->height_after==r->height && r->vi_after==r->vi)

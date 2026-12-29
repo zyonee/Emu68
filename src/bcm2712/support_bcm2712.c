@@ -1515,6 +1515,8 @@ static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
 static bool c790_negative_requested, c790_frame_requested;
 static struct c790_frame_report c790_frame_report;
+static uint64_t c790_frame_ticks(void) { return bcm2712_cntpct(); }
+static uint32_t c790_frame_frequency(void) { return bcm2712_cntfrq(); }
 static uint32_t c790_frame_read(unsigned off)
 {
     return rd32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+off));
@@ -1665,7 +1667,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
     const struct c790_phy_ops phy={c790_boot_read,c790_boot_write,c790_latch_value,
                                    c790_latch_set,c790_latch_delay};
     if(c790_frame_requested) {
-        const struct c790_frame_mem m={c790_frame_read,c790_frame_write,c790_path_barrier};
+        const struct c790_frame_mem m={c790_frame_read,c790_frame_write,c790_path_barrier,
+            c790_frame_ticks,c790_frame_frequency};
         return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
                !c790_latch_i2c_fatal;
     }
@@ -1703,7 +1706,7 @@ static void c790_iso_boot(void)
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
-    c790_frame_report=(struct c790_frame_report){.version=4,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=5,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
