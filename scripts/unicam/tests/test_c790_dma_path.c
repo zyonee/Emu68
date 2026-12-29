@@ -96,6 +96,21 @@ static struct c790_iso_report run(unsigned m)
 }
 int main(void)
 {
+    uint32_t mem[]={0,0x01000000,0,0x39e00000,0,0x42000000,0,0x32600000};
+    assert(c790_path_memory_layout(mem,sizeof mem));
+    mem[7]=0x36600000;
+    assert(c790_path_memory_layout(mem,sizeof mem));
+    assert(!c790_path_memory_layout(mem,sizeof mem-4));
+    assert(!c790_path_memory_layout(0,sizeof mem));
+    for(unsigned i=0;i<8;++i) {
+        uint32_t saved=mem[i];
+        mem[i]^=1u;
+        assert(!c790_path_memory_layout(mem,sizeof mem));
+        mem[i]=saved;
+    }
+    mem[5]=0x3b000000;
+    assert(!c790_path_memory_layout(mem,sizeof mem));
+    puts("CM5-U5E.1: both observed upper RAM lengths accepted; altered low RAM, base or cell count rejected");
     struct c790_iso_report r=run(0);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_PASS);
     assert(launches==1 && report.observed==C790_PATH_WORD && !report.guard_errors);

@@ -35,6 +35,19 @@ struct c790_path_ops {
     void (*barrier)(void);
 };
 
+/* Exact observed native DT memory cells, except that either observed
+ * upper-bank length is permitted. The lower bank and both bank bases
+ * remain fixed. The upper bank is entirely above the DMA aperture.
+ * Caller must additionally check the existing VC/CMA/overlay gates. */
+static inline int c790_path_memory_layout(const uint32_t *v,unsigned bytes)
+{
+    return v && bytes==32u &&
+           v[0]==0 && v[1]==0x01000000u &&
+           v[2]==0 && v[3]==0x39e00000u &&
+           v[4]==0 && v[5]==0x42000000u &&
+           v[6]==0 && (v[7]==0x32600000u || v[7]==0x36600000u);
+}
+
 /* Return 1 only when it is safe for the outer rehearsal to restore BAR2.
  * DMA only starts with the verified narrow aperture and exact descriptor.
  * A timeout/error or inability to prove stopped is fatal: keep the

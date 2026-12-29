@@ -502,6 +502,17 @@ static int dma_audit(void)
     puts("SAR_LO HI DAR_LO HI BLOCK CTL_LO HI CFG_LO HI;");
     puts("IRQ/CHEN at completion, data, guard errors, CHEN/command after.");
     dump_prop(key,"c790-dma-path-result",0);
+    {
+        static const uint32_t marker[] = {1};
+        ULONG n;
+        const unsigned char *result = property(key,"c790-dma-path-result",&n);
+        if (!match_cells(key,"c790-dma-path-test",marker,1))
+            puts("DMA path test NOT REQUESTED (overlay missing or invalid).");
+        else if (!result || n != 88 || c790_dma_be32(result) != 1)
+            puts("DMA path result unavailable (check kernel and boot prerequisites).");
+        else
+            printf("DMA path result=%lu\n",(unsigned long)c790_dma_be32(result+4));
+    }
     close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
@@ -792,7 +803,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5E");
+    puts("C790Probe CM5-U5E.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

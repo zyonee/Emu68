@@ -755,3 +755,19 @@ Target compilation and hardware validation remain required.
 Register semantics cross-check: Linux drivers/dma/dw-axi-dmac/dw-axi-dmac.h
 (https://github.com/torvalds/linux/blob/master/drivers/dma/dw-axi-dmac/dw-axi-dmac.h)
 and Emu68's existing BCM2712 RP1 DMAC helpers.
+
+### CM5-U5E.1: accept the observed upper memory range
+
+The U5E guest log confirmed isolation restoration, but both DMA path
+properties were absent: the third overlay was not active. The log also
+showed an upper guest bank of 0x36600000 bytes instead of 0x32600000.
+Accept exactly these two upper-bank lengths, with every other memory
+cell unchanged. The reserved DMA region, VC and CMA ranges, PPC exclusion,
+PCIe/DMAC checks and fatal cleanup requirements remain unchanged.
+DMAAUDIT now explicitly reports when the DMA path test was not requested
+or a valid result is unavailable. Successful DMAINFO and isolation
+results alone do not qualify the DMA path.
+
+Reinstall the kernel, probe and c790-dma-path-test.dtbo, verify all three
+test overlays are loaded in the active config.txt section and cold boot
+with the U5E precautions. Collect USB:CM5-U5E.1.txt using DMAAUDIT.

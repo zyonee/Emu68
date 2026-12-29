@@ -1545,13 +1545,13 @@ static bool c790_path_cells(of_node_t *node,const char *name,
 }
 static bool c790_path_layout(of_node_t *node)
 {
-    /* Exact physical layout verified by U5D, after upstream mmu_init
-     * has removed the reservation and guard from guest RAM. */
-    const uint32_t mem[]={0,0x01000000,0,0x39e00000,
-                         0,0x42000000,0,0x32600000};
+    /* U5D and U5E report identical low RAM, capture, VC and CMA
+     * ranges. Only the length of the disjoint upper RAM bank differs. */
+    of_node_t *memory=dt_find_node("/memory");
+    of_property_t *p=memory?dt_find_property(memory,"reg"):0;
     const uint32_t vc[]={0x3c000000,0x01000000};
     const uint32_t cma[]={0x3ba00000,0x00400000};
-    return c790_path_cells(dt_find_node("/memory"),"reg",mem,8) &&
+    return p && c790_path_memory_layout(p->op_value,p->op_length) &&
            c790_path_cells(node,"vc4-mem",vc,2) &&
            c790_path_cells(dt_find_node("/emu68/cma@0"),"reg",cma,2) &&
            !dt_find_property(node,"enable-ppc");
