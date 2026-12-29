@@ -35,22 +35,23 @@ struct c790_path_ops {
     void (*barrier)(void);
 };
 
-/* Exact observed native DT memory cells, except that either observed
- * upper-bank length is permitted. The lower bank and both bank bases
- * remain fixed. The upper bank is entirely above the DMA aperture.
- * Caller must additionally check the existing VC/CMA/overlay gates. */
+/* Exact native DT memory cells at platform_init, after mmu_init
+ * but before boot relocates the kernel and subtracts its 48 MiB
+ * reservation from the upper bank. U5E.2 recorded this cold-boot
+ * layout. The later guest-visible lengths are not valid here.
+ * Caller must additionally check VC/CMA/PPC/overlay gates. */
 static inline int c790_path_memory_layout(const uint32_t *v,unsigned bytes)
 {
     return v && bytes==32u &&
            v[0]==0 && v[1]==0x01000000u &&
            v[2]==0 && v[3]==0x39e00000u &&
            v[4]==0 && v[5]==0x42000000u &&
-           v[6]==0 && (v[7]==0x32600000u || v[7]==0x36600000u);
+           v[6]==0 && v[7]==0x39600000u;
 }
 
 /* Boot-time gate evidence; separate from the unchanged DMA result ABI.
  * UINT32_MAX means the layout gate was never reached (or property absent
- * for a length field). Only the exact previously accepted ranges pass. */
+ * for a length field). Only the exact observed early boot ranges pass. */
 struct c790_path_layout_report {
     uint32_t version, failures, mem_bytes, vc_bytes, cma_bytes;
     uint32_t ppc_property, ppc_enabled;

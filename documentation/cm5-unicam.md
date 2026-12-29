@@ -790,3 +790,26 @@ precautions and overlays unchanged, rebuild and install both kernel
 and C790Probe, cold boot and export USB:CM5-U5E.2.txt via DMAAUDIT.
 An absent layout property means the new kernel evidence is unavailable,
 not that the memory test passed.
+
+### CM5-U5E.3: validate at the correct boot phase
+
+U5E.2 hardware reports failure mask 1, with all other gates passed,
+PPC property and runtime flag both clear. Its early upper memory bank
+is 0x42000000 + 0x39600000 (918 MiB); the guest-visible bank is
+0x42000000 + 0x36600000 (870 MiB). The difference is exactly
+0x03000000 = 48 MiB, corresponding to KERNEL_RSRVD_PAGES (24)
+times 2 MiB. In the RC4 upstream startup sequence, platform_init
+and the DMA test precede the kernel reservation and subsequent
+device-tree memory update. Earlier stages used late guest memory
+lengths for an early boot test.
+
+Validate only the measured early layout, not either late layout.
+All lower memory cells, reservations, PPC exclusion, narrowed
+aperture, idle and endpoint bus-master checks remain unchanged.
+The boot layout and DMA result properties retain their existing
+formats. Rebuild/install kernel and C790Probe and cold boot under
+the existing U5E precautions. Collect USB:CM5-U5E.3.txt using
+DMAAUDIT. On a completed successful test expect layout mask 0,
+DMA result 0, observed 0x13579bdf, no guard errors and exact
+isolation restoration. This is still only a single in-window DMA
+test, not authorization for CSI streaming or out-of-window DMA.

@@ -97,9 +97,12 @@ static struct c790_iso_report run(unsigned m)
 int main(void)
 {
     uint32_t mem[]={0,0x01000000,0,0x39e00000,0,0x42000000,0,0x32600000};
-    assert(c790_path_memory_layout(mem,sizeof mem));
+    assert(!c790_path_memory_layout(mem,sizeof mem));
     mem[7]=0x36600000;
+    assert(!c790_path_memory_layout(mem,sizeof mem));
+    mem[7]=0x39600000;
     assert(c790_path_memory_layout(mem,sizeof mem));
+    assert(mem[7]-0x36600000u==24u*(2u<<20));
     assert(!c790_path_memory_layout(mem,sizeof mem-4));
     assert(!c790_path_memory_layout(0,sizeof mem));
     for(unsigned i=0;i<8;++i) {
@@ -110,13 +113,17 @@ int main(void)
     }
     mem[5]=0x3b000000;
     assert(!c790_path_memory_layout(mem,sizeof mem));
-    puts("CM5-U5E.1: both observed upper RAM lengths accepted; altered low RAM, base or cell count rejected");
+    puts("CM5-U5E.3: early boot layout accepted; guest layouts, altered cells and malformed lengths rejected");
     struct c790_path_layout_report l={
         .version=1,.mem_bytes=32,.vc_bytes=8,.cma_bytes=8,
-        .mem={0,0x01000000,0,0x39e00000,0,0x42000000,0,0x36600000},
+        .mem={0,0x01000000,0,0x39e00000,0,0x42000000,0,0x39600000},
         .vc={0x3c000000,0x01000000},.cma={0x3ba00000,0x00400000}};
     assert(sizeof l==76 && !c790_path_layout_failures(&l));
     l.mem[7]=0x32600000;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_MEM);
+    l.mem[7]=0x36600000;
+    assert(c790_path_layout_failures(&l)==C790_LAYOUT_MEM);
+    l.mem[7]=0x39600000;
     assert(!c790_path_layout_failures(&l));
     l.mem_bytes=UINT32_MAX;
     assert(c790_path_layout_failures(&l)==C790_LAYOUT_MEM);
