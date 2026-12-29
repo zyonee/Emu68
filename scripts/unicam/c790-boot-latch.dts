@@ -1,0 +1,14 @@
+/dts-v1/;
+/plugin/;
+
+/* Explicit opt-in; requires all four U5F overlays. No CSI DMA transfer. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-latch = <1>;
+            };
+        };
+    };
+};

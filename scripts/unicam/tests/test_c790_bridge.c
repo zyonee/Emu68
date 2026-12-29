@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../amiga/c790_bridge.h"
 
 enum { GOOD, BAD_ID, NACK, EDID_BAD, FINAL_BAD };

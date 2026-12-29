@@ -8,7 +8,7 @@
 #ifndef C790_BRIDGE_H
 #define C790_BRIDGE_H
 #include <stdint.h>
-#include <string.h>
+
 
 struct c790_bridge_ops {
     int (*write)(uint16_t reg, const uint8_t *data, unsigned n);
@@ -128,6 +128,12 @@ struct c790_init_report {
     unsigned completed;
     int bridge_changed;
 };
+static inline int c790_bridge_equal16(const uint8_t *a,const uint8_t *b)
+{
+    unsigned mismatch=0;
+    for(unsigned i=0;i<16;++i) mismatch|=a[i]^b[i];
+    return mismatch==0;
+}
 static struct c790_init_report c790_bridge_init(const struct c790_bridge_ops *ops)
 {
     struct c790_init_report r={C790_INIT_ID,0,0,0};
@@ -153,7 +159,7 @@ static struct c790_init_report c790_bridge_init(const struct c790_bridge_ops *op
             for (j=0;j<sizeof(c790_edid);j+=16) {
                 r.reg=(uint16_t)(0x8c00+j);
                 if (!ops->read(r.reg,buf,16) ||
-                    memcmp(buf,c790_edid+j,16)) return r;
+                    !c790_bridge_equal16(buf,c790_edid+j)) return r;
             }
         } else {
             ops->delay_ticks(step->value);

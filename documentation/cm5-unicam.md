@@ -914,3 +914,52 @@ If boot stalls, power off and remove all isolation/path/preflight
 overlays before reverting to the known-good kernel. Remove those
 overlays again after the test. Host tests use register models;
 cross compilation and hardware validation remain required.
+
+## CM5-U6A: muted boot-time CSI address latch
+
+U5F hardware passed the early boot gates, with bridge ID 0, I2C
+transaction/restoration success, clock active 0x10000800 and restored
+to zero, PHY 0x3132302a, all channels 0x08020000 and no IRQ enabled.
+The preceding isolated one-word DMA path again completed successfully.
+
+Before allowing a frame transfer, repeat the U5B.2 descriptor latch
+in the isolated early boot environment. Require all four previous
+test overlays and a successful same-boot U5F result. Reuse the U3
+bridge initialization and U4C receiver sequence, with kernel timer
+delays replacing DOS ticks. The initial bridge profile is programmed
+while receiver DMA is inactive and endpoint bus mastering is off.
+Once the receiver is ready, mute the bridge and verify two quiet
+snapshots before attempting the same 800x601 test descriptor at
+host 0x3b100000 / RP1 0x10_3b100000. Input timing is observed but not
+used for this diagnostic: the Amiga may not yet be supplying video.
+
+The address is staged/latching exactly as in the earlier guest test.
+Even if the active readback is exact, the hook always refuses to
+execute the subsequent transmitter-start sequence. Stop the channel
+with FORCE and the same address latch twice. Confirm mute, idle
+receiver, all DMA_EN bits off and the unchanged narrow aperture and
+disabled command before restoring the PCIe mapping. No additional DMA
+transfer or buffer access is attempted. As in U4C, leave the receiver
+clock enabled after touching the PHY rather than resetting it.
+Fatal restoration or I2C ownership failure halts boot; power off and
+remove the experimental isolation, path, preflight and latch overlays
+before restoring the working kernel. Do not retry without a cold boot.
+
+The 54-cell c790-boot-latch-result property version 1 reports
+result 0=exact active address, 1=not run, 2=bridge/timing access
+failure, 3=address/quiet gate rejection after arm, 4=PHY/prepare
+precondition failure, 5=cleanup failure (fatal), 6=isolation failure
+(fatal). PHY result 9 is intentional: the prepare hook always stops
+before transmitter restart. Expected encoded address=1:03b10000.
+A repeat of both-zero address readback is useful diagnostic evidence,
+but does not prove that the registers are write-only. No relaxation
+of the existing guest CAPTURE gate.
+
+Compile the fifth overlay separately and load it with the four U5F
+overlays:
+    dtoverlay=c790-boot-latch
+Rebuild/install kernel and C790Probe. Keep legacy Unicam, Paula and PPC
+disabled. Cold boot and export USB:CM5-U6A.txt via DMAAUDIT.
+Do not run INIT or CAPTURE. No raw image is expected for this test.
+Host tests exercise the shared bridge and PHY routines and the
+muted latch hook; target compilation and hardware validation remain.

@@ -591,6 +591,38 @@ static int dma_audit(void)
             }
         }
     }
+    dump_prop(key,"c790-boot-latch",0);
+    {
+        static const uint32_t marker[]={1};
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-latch-result",&n);
+        if(match_cells(key,"c790-boot-latch",marker,1)) {
+            if(!p || n!=216 || c790_dma_be32(p)!=1)
+                puts("Boot CSI latch evidence unavailable.");
+            else {
+                static const char *names[]={
+                    "version","result","command_before","command_after",
+                    "init_result","init_reg","init_completed","phy_result","phy_touched","muted",
+                    "expected_lo","expected_hi","active_lo","active_hi","active_ctrl",
+                    "idle_lo","idle_hi","idle_ctrl","zero_idle","armed","stopped","stop_ctrl",
+                    "quiet_samples"};
+                puts("Boot CSI latch (no new DMA transfer):");
+                for(unsigned j=0;j<23;++j)
+                    printf("  %s=%08lx\n",names[j],(unsigned long)c790_dma_be32(p+4*j));
+                for(unsigned j=0;j<6;++j)
+                    printf("  programmed[%u]=%08lx\n",j,(unsigned long)c790_dma_be32(p+4*(23+j)));
+                for(unsigned j=0;j<3;++j) {
+                    printf("  quiet[%u]:",j);
+                    for(unsigned k=0;k<7;++k)
+                        printf(" %08lx",(unsigned long)c790_dma_be32(p+4*(29+j*7+k)));
+                    putchar('\n');
+                }
+                printf("  input link=%08lx VI=%08lx width=%lu height=%lu\n",
+                    (unsigned long)c790_dma_be32(p+200),(unsigned long)c790_dma_be32(p+204),
+                    (unsigned long)c790_dma_be32(p+208),(unsigned long)c790_dma_be32(p+212));
+            }
+        }
+    }
     close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
@@ -881,7 +913,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5F");
+    puts("C790Probe CM5-U6A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

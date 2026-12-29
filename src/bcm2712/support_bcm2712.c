@@ -1466,6 +1466,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_isolation_test.h"
 #include "c790_dma_path_test.h"
 #include "c790_boot_preflight.h"
+#include "c790_boot_latch.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1583,6 +1584,45 @@ static bool c790_boot_dt_validate(void)
         c790_boot_symbol(s,"rp1_csi0",csi,16,true) &&
         c790_boot_symbol(s,"rp1_dsi0",dsi,12,true);
 }
+static bool c790_latch_requested, c790_latch_i2c_fatal;
+static struct c790_latch_report c790_latch_report;
+static int c790_latch_transfer(uint16_t reg,const uint8_t *out,unsigned outlen,
+                              uint8_t *in,unsigned inlen)
+{
+    if(c790_latch_i2c_fatal) return 0;
+    const struct c790_io io={c790_boot_read,c790_boot_write};
+    struct c790_report r=c790_transfer(&io,reg,out,outlen,in,inlen);
+    if(r.touched && !r.restored) c790_latch_i2c_fatal=true;
+    return r.result==C790_OK && r.restored;
+}
+static int c790_latch_read(uint16_t reg,uint8_t *buf,unsigned n)
+{
+    return c790_latch_transfer(reg,0,0,buf,n);
+}
+static int c790_latch_write(uint16_t reg,const uint8_t *buf,unsigned n)
+{
+    return c790_latch_transfer(reg,buf,n,0,0);
+}
+static int c790_latch_value(uint16_t reg,unsigned n,uint32_t *value)
+{
+    uint8_t buf[4];
+    if(!n || n>4 || !c790_latch_read(reg,buf,n)) return 0;
+    *value=0;
+    for(unsigned i=0;i<n;++i) *value|=(uint32_t)buf[i]<<(8*i);
+    return 1;
+}
+static int c790_latch_set(uint16_t reg,unsigned n,uint32_t value)
+{
+    uint8_t buf[4];
+    if(!n || n>4) return 0;
+    for(unsigned i=0;i<n;++i) buf[i]=(uint8_t)(value>>(8*i));
+    return c790_latch_write(reg,buf,n);
+}
+static void c790_latch_delay(unsigned ticks)
+{
+    /* Existing diagnostic delays use full 50 Hz DOS ticks. */
+    while(ticks--) bcm2712_udelay(20000u);
+}
 static int c790_path_inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={c790_path_read,c790_path_write,
@@ -1595,7 +1635,15 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
         return 1;
     }
     const struct c790_io io={c790_boot_read,c790_boot_write};
-    return c790_boot_preflight(iso,&io,&c790_boot_report);
+    if(!c790_boot_preflight(iso,&io,&c790_boot_report)) return 0;
+    if(!c790_latch_requested || c790_boot_report.result!=C790_BOOT_PASS)
+        return 1;
+    const struct c790_bridge_ops bridge={c790_latch_write,c790_latch_read,
+                                          c790_latch_delay};
+    const struct c790_phy_ops phy={c790_boot_read,c790_boot_write,c790_latch_value,
+                                   c790_latch_set,c790_latch_delay};
+    return c790_boot_latch(iso,&bridge,&phy,&c790_latch_report) &&
+           !c790_latch_i2c_fatal;
 }
 static struct c790_path_layout_report c790_layout;
 static uint32_t c790_path_snapshot(of_node_t *node,const char *name,
@@ -1627,6 +1675,9 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
+    c790_latch_requested=c790_iso_marker(node,"c790-boot-latch");
+    c790_latch_i2c_fatal=false;
+    c790_latch_report=(struct c790_latch_report){.version=1,.result=C790_LATCH_NOT_RUN};
     c790_boot_dt_ok=c790_boot_requested && path && c790_boot_dt_validate();
     c790_boot_report=(struct c790_boot_report){.version=1,.result=C790_BOOT_NOT_RUN};
     c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
@@ -1693,6 +1744,11 @@ report:
     if(c790_boot_requested)
         kprintf("[C790] Boot preflight result=%u ID=%08x RX=%u\n",
             c790_boot_report.result,c790_boot_report.id,c790_boot_report.rx_result);
+    if(c790_latch_requested)
+        kprintf("[C790] Boot latch result=%u PHY=%u ADDR=%08x:%08x stop=%u\n",
+            c790_latch_report.result,c790_latch_report.phy_result,
+            c790_latch_report.active_hi,c790_latch_report.active_lo,
+            c790_latch_report.stopped);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -1733,6 +1789,13 @@ report:
     }
     if(c790_boot_requested) dt_add_property(node,"c790-boot-preflight-result",
         &c790_boot_report,sizeof c790_boot_report);
+    p=dt_find_property(node,"c790-boot-latch-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-latch-result");
+    }
+    if(c790_latch_requested) dt_add_property(node,"c790-boot-latch-result",
+        &c790_latch_report,sizeof c790_latch_report);
 }
 
 

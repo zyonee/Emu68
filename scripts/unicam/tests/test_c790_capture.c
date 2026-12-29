@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../amiga/c790_capture.h"
+#include "../../../src/bcm2712/c790_boot_latch.h"
 
 static uint32_t regs[64];
 static unsigned writes,latches,idle_latches,stops,delay_count,mode,pciebad,stream;
@@ -130,5 +130,17 @@ int main(void)
     c=setup(); regs[0x28/4]|=1;
     assert(!c790_capture_prepare(&o,&c)&&!writes);
     puts("CM5-U5B.2: idle/active latch, muted-arm quiet gates, persistent-zero rejection, ACK/timeout/error and cleanup passed");
+    /* The boot latch hook never authorizes TX, even on exact readback. */
+    assert(sizeof(struct c790_latch_report)==216);
+    struct c790_latch_context trial={0};
+    trial.capture=setup();
+    assert(!c790_latch_prepare(&o,&trial) && trial.exact && trial.capture.armed);
+    assert(c790_latch_finish(&o,&trial) && trial.capture.stopped && !stream);
+    trial=(struct c790_latch_context){0}; trial.capture=setup(); mode=8;
+    assert(!c790_latch_prepare(&o,&trial) && !trial.exact && trial.capture.armed);
+    assert(c790_latch_finish(&o,&trial) && trial.capture.stopped && !stream);
+    trial=(struct c790_latch_context){0}; trial.capture=setup(); mode=9;
+    assert(!c790_latch_prepare(&o,&trial) && !trial.exact && !trial.capture.armed && !writes);
+    puts("CM5-U6A: muted boot latch never starts TX, exact/zero address and quiet rejection passed");
     return 0;
 }
