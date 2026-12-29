@@ -11,6 +11,7 @@
 #define C790_PATH_PAGE 0x00100000u
 #define C790_PATH_SRC  0x100u
 #define C790_PATH_DST  0x200u
+#define C790_PATH_EXCLUDED 0x00400000u /* second page at reservation + 5 MiB */
 #define C790_PATH_WORD 0x13579bdfu
 #define C790_PATH_FILL 0xa55ac33cu
 #define C790_PATH_CFG  0x010u
@@ -24,7 +25,8 @@
 #define C790_PATH_IRQ_DEFINED  0xf83f7ffbu
 enum { C790_PATH_PASS, C790_PATH_NOT_RUN, C790_PATH_BUSY,
        C790_PATH_DESCRIPTOR, C790_PATH_ENABLE, C790_PATH_TIMEOUT,
-       C790_PATH_ERROR, C790_PATH_DATA, C790_PATH_CLEANUP };
+       C790_PATH_ERROR, C790_PATH_DATA, C790_PATH_CLEANUP,
+       C790_PATH_BLOCKED, C790_PATH_BREACH };
 struct c790_path_report {
     uint32_t version,result,src,dst,cfg_before,chen_before,irq_before;
     uint32_t sar_lo,sar_hi,dar_lo,dar_hi,block,ctl_lo,ctl_hi,cfg_lo,cfg_hi;
@@ -93,16 +95,19 @@ static inline uint32_t c790_path_layout_failures(
  * DMA only starts with the verified narrow aperture and exact descriptor.
  * A timeout/error or inability to prove stopped is fatal: keep the
  * narrow window and disable BME, and require a cold power cycle. */
-static inline int c790_path_run(const struct c790_iso_ops *iso,
+static inline int c790_path_run_ex(const struct c790_iso_ops *iso,
                                 const struct c790_path_ops *o,
                                 struct c790_path_report *r,
-                                struct c790_path_prearm_report *d)
+                                struct c790_path_prearm_report *d, unsigned mode)
 {
     const unsigned regs[]={0x100,0x104,0x108,0x10c,0x110,0x114,
                            0x118,0x11c,0x120,0x124,0x128,0x12c,
                            0x180,0x184,0x190,0x194};
     const uint32_t src=C790_PATH_BASE+C790_PATH_PAGE+C790_PATH_SRC;
-    const uint32_t dst=C790_PATH_BASE+C790_PATH_PAGE+C790_PATH_DST;
+    const unsigned excluded=mode==1u;
+    const unsigned dst_off=C790_PATH_DST+(excluded?C790_PATH_EXCLUDED:0u);
+    const uint32_t dst=C790_PATH_BASE+C790_PATH_PAGE+dst_off;
+    const unsigned size_code=mode?7u:8u;
     /* Single-block memory-to-memory, no LLP or hardware handshake,
      * fixed one-beat bursts and 32-bit source/destination widths. */
     const uint32_t values[]={src,0x10,dst,0x10,0,0,
@@ -117,8 +122,8 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     d->version=2;
     r->version=1; r->result=C790_PATH_NOT_RUN;
     r->src=src; r->dst=dst;
-    if((cmd&6u)!=2u || w.lo!=0x3b000008u || w.hi!=0x10u ||
-       w.rlo!=0x3b000001u || w.rhi || (w.misc>>27)!=8u ||
+    if((cmd&6u)!=2u || w.lo!=(C790_PATH_BASE|size_code) || w.hi!=0x10u ||
+       w.rlo!=0x3b000001u || w.rhi || (w.misc>>27)!=size_code ||
        !iso->quiet()) return 1;
     r->cfg_before=o->read(C790_PATH_CFG);
     r->chen_before=o->read(C790_PATH_CHEN);
@@ -128,17 +133,25 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
         r->result=C790_PATH_BUSY;
         return 1;
     }
-    /* Completely initialized 4 KiB scratch page; only destination
-     * word may change. No data outside the reserved page is touched
-     * by CPU or deliberately addressed by DMA. */
+    /* Completely initialize each reserved scratch page. The negative
+     * destination is in the second page, outside only the reduced
+     * PCIe window, not outside the original reservation. */
     for(i=0;i<4096;i+=4)
         o->mem_write(i,i==C790_PATH_SRC?C790_PATH_WORD:C790_PATH_FILL);
+    if(excluded)
+        for(i=0;i<4096;i+=4) o->mem_write(C790_PATH_EXCLUDED+i,C790_PATH_FILL);
     o->barrier();
     for(i=0;i<4096;i+=4)
         if(o->mem_read(i)!=(i==C790_PATH_SRC?C790_PATH_WORD:C790_PATH_FILL)) {
             r->result=C790_PATH_DATA;
             return 1;
         }
+    if(excluded)
+        for(i=0;i<4096;i+=4)
+            if(o->mem_read(C790_PATH_EXCLUDED+i)!=C790_PATH_FILL) {
+                r->result=C790_PATH_DATA;
+                return 1;
+            }
     r->result=C790_PATH_DESCRIPTOR;
     o->write(C790_PATH_CFG,1u); /* controller on, global IRQ off */
     d->stage=C790_PREARM_CFG;
@@ -236,14 +249,19 @@ cleanup:
         return 0;
     }
     o->barrier();
-    r->observed=o->mem_read(C790_PATH_DST);
+    r->observed=o->mem_read(dst_off);
     if(r->result==C790_PATH_PASS) {
         for(i=0;i<4096;i+=4) {
-            uint32_t expect=(i==C790_PATH_SRC||i==C790_PATH_DST)?
+            uint32_t expect=(i==C790_PATH_SRC||(!excluded && i==C790_PATH_DST))?
                 C790_PATH_WORD:C790_PATH_FILL;
             if(o->mem_read(i)!=expect) ++r->guard_errors;
         }
-        if(r->guard_errors) r->result=C790_PATH_DATA;
+        if(excluded) {
+            for(i=0;i<4096;i+=4)
+                if(o->mem_read(C790_PATH_EXCLUDED+i)!=C790_PATH_FILL)
+                    ++r->guard_errors;
+            r->result=r->guard_errors?C790_PATH_BREACH:C790_PATH_BLOCKED;
+        } else if(r->guard_errors) r->result=C790_PATH_DATA;
     }
     o->write(C790_PATH_CLR,C790_PATH_IRQ_DEFINED);
     /* Restore and verify while enabled, stopped, and BME disabled.
@@ -281,5 +299,40 @@ restore_cfg:
         return 0;
     }
     return 1;
+}
+/* The existing positive test keeps the original eight-MiB contract. */
+static inline int c790_path_run(const struct c790_iso_ops *iso,
+    const struct c790_path_ops *o,struct c790_path_report *r,
+    struct c790_path_prearm_report *d)
+{
+    return c790_path_run_ex(iso,o,r,d,0);
+}
+
+/* Both addresses remain in the original reserved RAM; only the PCIe
+ * decode is reduced. Do not retry or reopen on uncertain completion. */
+static inline int c790_path_negative(const struct c790_iso_ops *iso,
+    const struct c790_path_ops *o,struct c790_path_report *r,
+    struct c790_path_prearm_report *d)
+{
+    struct c790_iso_window w=c790_iso_read(iso), n=w;
+    r->version=1; r->result=C790_PATH_NOT_RUN;
+    if((iso->command()&6u)!=2u || w.lo!=0x3b000008u ||
+       w.hi!=0x10u || w.rlo!=0x3b000001u || w.rhi ||
+       (w.misc>>27)!=8u || !iso->quiet()) return 0;
+    n.lo=C790_PATH_BASE|7u;
+    n.misc=(n.misc&~C790_ISO_SIZE_MASK)|(7u<<27);
+    if(!c790_iso_program(iso,n)) return 0;
+    /* Outer isolation runner restores the original mapping only after
+     * the exact same stopped/quiet/descriptor restoration gates. */
+    const uint16_t cmd=iso->command();
+    /* Positive control under the SAME reduced decode, not merely
+     * the preceding eight-MiB test. No negative launch on failure. */
+    if(!c790_path_run_ex(iso,o,r,d,2)) return 0;
+    if(r->result!=C790_PATH_PASS) return iso->command()==cmd &&
+        iso->quiet() && c790_iso_equal(c790_iso_read(iso),n);
+    *r=(struct c790_path_report){0};
+    *d=(struct c790_path_prearm_report){0};
+    return c790_path_run_ex(iso,o,r,d,1) && iso->command()==cmd &&
+        iso->quiet() && c790_iso_equal(c790_iso_read(iso),n);
 }
 #endif

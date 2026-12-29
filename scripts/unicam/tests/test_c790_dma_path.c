@@ -6,7 +6,7 @@
 static struct c790_iso_window win;
 static const struct c790_iso_window original={21,0x10,1,0,0xa8263480};
 static uint16_t cmd;
-static uint32_t regs[0x200/4],page[1024];
+static uint32_t regs[0x200/4],page[1024],excluded_page[1024];
 static unsigned launches,mode;
 static struct c790_path_report report;
 static struct c790_path_prearm_report prearm;
@@ -34,7 +34,7 @@ static uint16_t command(void){return cmd;}
 static void set_command(uint16_t v)
 {
     if(v&4u) assert(c790_iso_equal(win,original) ||
-                   (win.lo==0x3b000008 && win.rlo==0x3b000001));
+                   ((win.lo==0x3b000008 || win.lo==0x3b000007) && win.rlo==0x3b000001));
     if((v&4u) && !c790_iso_equal(win,original)) ++narrow_bme;
     cmd=v;
 }
@@ -61,17 +61,28 @@ static void wr(unsigned off,uint32_t v)
     if(off==C790_PATH_CHEN) {
         if(v==0x101) {
             assert(cmd&4u);
-            assert(win.lo==0x3b000008 && win.rlo==0x3b000001);
+            const int negative=rd(0x108)==0x3b500200;
+            assert((win.lo==0x3b000008 || win.lo==0x3b000007) && win.rlo==0x3b000001);
             assert(rd(0x100)==0x3b100100 && rd(0x104)==0x10);
-            assert(rd(0x108)==0x3b100200 && rd(0x10c)==0x10);
+            assert(rd(0x108)==(negative?0x3b500200:0x3b100200) && rd(0x10c)==0x10);
             assert(!rd(0x110) && !rd(0x114) && rd(0x118)==0x1250);
             assert(!rd(0x128) && !rd(0x12c) && !(rd(0x190)&C790_PATH_IRQ_DEFINED));
             assert(rd(0x180)==(C790_PATH_ERR|2u|C790_PATH_IRQ_RESERVED));
             assert(rd(0x190)==C790_PATH_IRQ_RESERVED);
             ++launches;
+            if(mode==35 && win.lo==0x3b000007 && !negative) {
+                regs[C790_PATH_IRQ/4]=2;
+                regs[off/4]=0;
+                return;
+            }
             if(mode==2) { regs[off/4]=1; return; }
             if(mode==3) { regs[C790_PATH_IRQ/4]=0x100; return; }
-            page[C790_PATH_DST/4]=page[C790_PATH_SRC/4];
+            if(negative) {
+                if(mode==31) excluded_page[C790_PATH_DST/4]=page[C790_PATH_SRC/4];
+                if(mode==32) { regs[C790_PATH_IRQ/4]=0x100; return; }
+                if(mode==33) page[3]^=1;
+                if(mode==34) { regs[off/4]=1; return; }
+            } else page[C790_PATH_DST/4]=page[C790_PATH_SRC/4];
             if(mode==4) page[3]^=1;
             regs[C790_PATH_IRQ/4]=2;
             regs[off/4]=0;
@@ -88,23 +99,36 @@ static void wr(unsigned off,uint32_t v)
     if(mode==6 && off==C790_PATH_CFG && v==1u) return;
     regs[off/4]=v;
 }
-static uint32_t mr(unsigned off){assert(off<4096 && !(off&3));return page[off/4];}
+static uint32_t *memword(unsigned off)
+{
+    assert(!(off&3));
+    if(off<4096) return &page[off/4];
+    assert(off>=C790_PATH_EXCLUDED && off<C790_PATH_EXCLUDED+4096);
+    return &excluded_page[(off-C790_PATH_EXCLUDED)/4];
+}
+static uint32_t mr(unsigned off){return *memword(off);}
 static void mw(unsigned off,uint32_t v)
 {
-    assert(off<4096 && !(off&3) && !(cmd&4u));
-    page[off/4]=v;
+    assert(!(cmd&4u));
+    *memword(off)=v;
 }
 static void barrier(void){}
 static int inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={rd,wr,mr,mw,barrier};
-    return c790_path_run(iso,&o,&report,&prearm);
+    if(!c790_path_run(iso,&o,&report,&prearm)) return 0;
+    if(mode<30 || report.result!=C790_PATH_PASS) return 1;
+    struct c790_path_report neg={0};
+    struct c790_path_prearm_report pre={0};
+    int safe=c790_path_negative(iso,&o,&neg,&pre);
+    report=neg; prearm=pre;
+    return safe;
 }
 static struct c790_iso_report run(unsigned m)
 {
     const struct c790_iso_ops iso={ir,iw,command,set_command,quiet,delay};
     struct c790_iso_report r={.version=1,.base=C790_PATH_BASE};
-    memset(regs,0,sizeof regs); memset(page,0,sizeof page);
+    memset(regs,0,sizeof regs); memset(page,0,sizeof page); memset(excluded_page,0,sizeof excluded_page);
     memset(&report,0,sizeof report);
     prearm=(struct c790_path_prearm_report){.version=2};
     narrow_bme=irq_writes=0;
@@ -205,5 +229,22 @@ int main(void)
     assert(launches==1 && narrow_bme==1 && irq_writes==5);
     puts("CM5-U5E.5: observed RP1 reserved bits, disabled readback, 32-bit IRQ access and enabled restoration passed");
     puts("CM5-U5E: bounded DMA descriptor, one-word transfer, guard check, no-arm reject and fatal containment passed");
+    for(unsigned m=30;m<=34;++m) {
+        r=run(m);
+        assert(launches==3 && report.dst==0x3b500200 && prearm.stage==C790_PREARM_ARMED);
+        if(m==32 || m==34) {
+            assert(r.result==C790_ISO_RESTORE_FATAL && !(cmd&4u) && win.lo==0x3b000007);
+            assert(report.result==(m==32?C790_PATH_ERROR:C790_PATH_TIMEOUT));
+        } else {
+            assert(r.result==C790_ISO_PASS && cmd==0x146 && c790_iso_equal(win,original));
+            assert(report.result==(m==30?C790_PATH_BLOCKED:C790_PATH_BREACH));
+            assert(report.guard_errors==(m==30?0:1));
+            assert(report.observed==(m==31?C790_PATH_WORD:C790_PATH_FILL));
+        }
+    }
+    r=run(35);
+    assert(r.result==C790_ISO_PASS && launches==2 && report.result==C790_PATH_DATA);
+    assert(report.dst==0x3b100200 && c790_iso_equal(win,original));
+    puts("CM5-U6B: positive control rejection, excluded sentinel, dropped write, breach, DMA error and timeout containment passed");
     return 0;
 }

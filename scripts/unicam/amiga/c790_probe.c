@@ -502,6 +502,17 @@ static int dma_audit(void)
     puts("SAR_LO HI DAR_LO HI BLOCK CTL_LO HI CFG_LO HI;");
     puts("IRQ/CHEN at completion, data, guard errors, CHEN/command after.");
     dump_prop(key,"c790-dma-path-result",0);
+    dump_prop(key,"c790-aperture-negative",0);
+    dump_prop(key,"c790-aperture-negative-result",0);
+    {
+        ULONG n;
+        const unsigned char *p=property(key,"c790-aperture-negative-result",&n);
+        if(p && n==88 && c790_dma_be32(p)==1)
+            printf("Negative aperture result=%lu data=%08lx guard errors=%lu\n",
+                (unsigned long)c790_dma_be32(p+4),
+                (unsigned long)c790_dma_be32(p+72),
+                (unsigned long)c790_dma_be32(p+76));
+    }
     puts("Boot layout cells: version/failure-mask/memory-bytes/VC-bytes/CMA-bytes;");
     puts("PPC property/flag; memory[8], VC[2], CMA[2].");
     dump_prop(key,"c790-dma-path-layout",0);

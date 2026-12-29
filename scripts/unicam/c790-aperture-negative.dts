@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in only: requires the three U5E overlays; no CSI stream. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-aperture-negative = <1>;
+            };
+        };
+    };
+};

@@ -963,3 +963,50 @@ disabled. Cold boot and export USB:CM5-U6A.txt via DMAAUDIT.
 Do not run INIT or CAPTURE. No raw image is expected for this test.
 Host tests exercise the shared bridge and PHY routines and the
 muted latch hook; target compilation and hardware validation remain.
+
+## CM5-U6B: qualify the narrowed aperture with a reserved sentinel
+
+U6A hardware reproduced both-zero CSI ADDR0/ADDR1 after the idle and
+muted-active latches, with exact CTRL/geometry, successful forced stop,
+and full aperture restoration. The initial HDMI input was 720x577
+progressive. In an RP1 CSI troubleshooting discussion, a zero ADDRESS0
+readback was explained as no memory writes having occurred yet:
+https://forums.raspberrypi.com/viewtopic.php?p=2385482
+Linux's RP1 CFE driver also writes ADDR0 last without comparing an
+immediate address readback. This is evidence against interpreting a
+zero as proof of a failed latch, but not a full register specification.
+
+Before testing actual CSI payload DMA, qualify a negative PCIe
+window case without touching any non-reserved RAM intentionally.
+After the original U5E one-word transfer, disable endpoint bus
+mastering and reduce BAR2 from 8 MiB to 4 MiB (size encoding 7).
+Keep the same bus-to-RAM offset. Run the existing positive one-word
+test again under the smaller aperture. Only on success, try one
+32-bit transfer from 0x10_3b100100 to 0x10_3b500200. Both CPU
+scratch pages are within the original verified 8 MiB reservation;
+the second is outside only the reduced 4 MiB PCIe window.
+Verify both whole pages. All CSI, I2C, HVS and bridge activity is
+excluded from this test. Never expand the window after an uncertain
+completion, timeout, descriptor-restoration failure or DMA error.
+This is experimental: an unsupported posted write could cause a
+PCIe error or hang requiring a cold power cycle. A successful
+negative result demonstrates this tested address only, not a
+general IOMMU guarantee or the CSI register semantics.
+
+Load only the three U5E overlays and c790-aperture-negative; remove
+c790-boot-preflight and c790-boot-latch. The latter two are mutually
+exclusive with this test. Keep Paula, PPC and legacy Unicam off.
+Install the rebuilt kernel and C790Probe. Cold boot and run
+    C790Probe DMAAUDIT > USB:CM5-U6B.txt
+No INIT, CAPTURE or raw image. The report uses the same 22-cell
+layout as the positive test. Negative result 9 means the second
+transfer completed but the excluded destination/guards remained
+unchanged (0xa55ac33c); result 10 means at least one unexpected
+memory modification. If the reduced-window positive control fails,
+its result and in-window destination are reported instead. A DMA
+error or timeout is fatal even if the excluded destination might
+have been protected: do not reopen the aperture on uncertainty.
+If boot stalls, power off, remove the experimental overlays and
+restore the known-good kernel. Do not retry automatically.
+Host-model tests cover the drop, acceptance/breach, timeout and
+error cases; target compilation and hardware validation remain.

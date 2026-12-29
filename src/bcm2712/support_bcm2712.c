@@ -1509,9 +1509,12 @@ static bool c790_iso_marker(of_node_t *node,const char *name)
            *(const uint32_t *)p->op_value==1u;
 }
 /* U5E uses the existing 1 GiB uncached bootstrap alias, not guest
- * memory or the cached direct map. All offsets are confined to one page. */
+ * memory or the cached direct map. Offsets are confined to two reserved pages. */
 static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
+static bool c790_negative_requested;
+static struct c790_path_report c790_negative_report;
+static struct c790_path_prearm_report c790_negative_prearm;
 static uint32_t c790_path_read(unsigned off)
 {
     return rd32le(BCM2712_RP1_DMAC_VA+off);
@@ -1628,6 +1631,10 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
     const struct c790_path_ops o={c790_path_read,c790_path_write,
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
     if(!c790_path_run(iso,&o,&c790_path_report,&c790_prearm)) return 0;
+    if(c790_negative_requested) {
+        if(c790_path_report.result!=C790_PATH_PASS) return 1;
+        return c790_path_negative(iso,&o,&c790_negative_report,&c790_negative_prearm);
+    }
     if(!c790_boot_requested || c790_path_report.result!=C790_PATH_PASS)
         return 1;
     if(!c790_boot_dt_ok) {
@@ -1674,6 +1681,9 @@ static void c790_iso_boot(void)
     of_node_t *node=dt_find_node("/emu68");
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
+    c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
+    c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
+    c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
     c790_latch_requested=c790_iso_marker(node,"c790-boot-latch");
     c790_latch_i2c_fatal=false;
@@ -1689,7 +1699,8 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if(!c790_iso_marker(node,"c790-dma-test") ||
+    if((c790_negative_requested && (!path || c790_boot_requested || c790_latch_requested)) ||
+       !c790_iso_marker(node,"c790-dma-test") ||
        dt_find_node("/emu68/unicam") ||
        !p || !p->op_value || p->op_length!=8) goto report;
     const uint32_t *reg=p->op_value;
@@ -1749,6 +1760,10 @@ report:
             c790_latch_report.result,c790_latch_report.phy_result,
             c790_latch_report.active_hi,c790_latch_report.active_lo,
             c790_latch_report.stopped);
+    if(c790_negative_requested)
+        kprintf("[C790] Negative aperture result=%u IRQ=%08x CHEN=%08x data=%08x guards=%u\n",
+            c790_negative_report.result,c790_negative_report.irq,c790_negative_report.chen_after,
+            c790_negative_report.observed,c790_negative_report.guard_errors);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -1782,6 +1797,13 @@ report:
     }
     if(path) dt_add_property(node,"c790-dma-path-prearm",
                              &c790_prearm,sizeof c790_prearm);
+    p=dt_find_property(node,"c790-aperture-negative-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-aperture-negative-result");
+    }
+    if(c790_negative_requested) dt_add_property(node,"c790-aperture-negative-result",
+        &c790_negative_report,sizeof c790_negative_report);
     p=dt_find_property(node,"c790-boot-preflight-result");
     while(p) {
         dt_rem_property(node,p);
