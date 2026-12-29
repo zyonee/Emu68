@@ -1564,7 +1564,7 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
-    c790_prearm=(struct c790_path_prearm_report){.version=1};
+    c790_prearm=(struct c790_path_prearm_report){.version=2};
     c790_layout=(struct c790_path_layout_report){
         .version=1,.failures=UINT32_MAX,.mem_bytes=UINT32_MAX,
         .vc_bytes=UINT32_MAX,.cma_bytes=UINT32_MAX};

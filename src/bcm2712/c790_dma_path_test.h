@@ -19,6 +19,9 @@
 #define C790_PATH_IRQ  0x188u
 #define C790_PATH_CLR  0x198u
 #define C790_PATH_ERR  0x003f7fe0u
+/* Undefined interrupt bits: 2, 15, 22..26. RP1 reads these as ones. */
+#define C790_PATH_IRQ_RESERVED 0x07c08004u
+#define C790_PATH_IRQ_DEFINED  0xf83f7ffbu
 enum { C790_PATH_PASS, C790_PATH_NOT_RUN, C790_PATH_BUSY,
        C790_PATH_DESCRIPTOR, C790_PATH_ENABLE, C790_PATH_TIMEOUT,
        C790_PATH_ERROR, C790_PATH_DATA, C790_PATH_CLEANUP };
@@ -111,6 +114,7 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     const struct c790_iso_window w=c790_iso_read(iso);
     unsigned i;
     int safe=1,armed=0;
+    d->version=2;
     r->version=1; r->result=C790_PATH_NOT_RUN;
     r->src=src; r->dst=dst;
     if((cmd&6u)!=2u || w.lo!=0x3b000008u || w.hi!=0x10u ||
@@ -119,16 +123,11 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     r->cfg_before=o->read(C790_PATH_CFG);
     r->chen_before=o->read(C790_PATH_CHEN);
     r->irq_before=o->read(C790_PATH_IRQ);
-    if((r->cfg_before&~3u) || r->chen_before || r->irq_before ||
-       o->read(C790_PATH_IRQ+4u)) {
+    if((r->cfg_before&~3u) || r->chen_before ||
+       (r->irq_before&C790_PATH_IRQ_DEFINED)) {
         r->result=C790_PATH_BUSY;
         return 1;
     }
-    for(i=0;i<n;++i) {
-        saved[i]=o->read(regs[i]);
-        d->expected[i]=values[i];
-    }
-
     /* Completely initialized 4 KiB scratch page; only destination
      * word may change. No data outside the reserved page is touched
      * by CPU or deliberately addressed by DMA. */
@@ -144,10 +143,26 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     o->write(C790_PATH_CFG,1u); /* controller on, global IRQ off */
     d->stage=C790_PREARM_CFG;
     d->cfg=o->read(C790_PATH_CFG);
-    if(d->cfg!=1u) goto cleanup;
+    if(d->cfg!=1u) goto restore_cfg;
+    /* Disabled-controller IRQ enable reads were all ones on RP1.
+     * Save the actual enabled, idle channel state, before our writes.
+     * Interrupt registers are 32-bit; never access their upper words. */
+    if(!iso->quiet() || o->read(C790_PATH_CHEN) ||
+       (o->read(C790_PATH_IRQ)&C790_PATH_IRQ_DEFINED)) {
+        r->result=C790_PATH_BUSY;
+        goto restore_cfg;
+    }
+    for(i=0;i<n;++i) {
+        if(i==13 || i==15) continue;
+        saved[i]=o->read(regs[i]);
+        d->expected[i]=values[i];
+        if(i==12 || i==14)
+            d->expected[i]|=saved[i]&C790_PATH_IRQ_RESERVED;
+    }
     /* Mask channel IRQ before changing descriptor. */
-    o->write(0x190,0); o->write(0x194,0);
-    for(i=0;i<n;++i) o->write(regs[i],values[i]);
+    o->write(0x190,0);
+    for(i=0;i<n;++i)
+        if(i!=13 && i!=15) o->write(regs[i],values[i]);
     o->barrier();
     r->sar_lo=o->read(0x100); r->sar_hi=o->read(0x104);
     r->dar_lo=o->read(0x108); r->dar_hi=o->read(0x10c);
@@ -156,12 +171,14 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     r->cfg_hi=o->read(0x124);
     d->stage=C790_PREARM_REGS;
     for(i=0;i<n;++i) {
+        if(i==13 || i==15) continue;
         d->actual[i]=o->read(regs[i]);
-        if(d->actual[i]!=values[i]) d->mismatch|=1u<<i;
+        if(d->actual[i]!=d->expected[i]) d->mismatch|=1u<<i;
     }
     if(d->mismatch) goto cleanup;
     d->stage=C790_PREARM_QUIET;
-    if(!iso->quiet()) goto cleanup;
+    if(!iso->quiet() || o->read(C790_PATH_CFG)!=1u ||
+       (o->read(C790_PATH_IRQ)&C790_PATH_IRQ_DEFINED)) goto cleanup;
     d->stage=C790_PREARM_WINDOW;
     if(!c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
 
@@ -171,7 +188,8 @@ static inline int c790_path_run(const struct c790_iso_ops *iso,
     d->command=iso->command();
     if(d->command!=(cmd|4u)) goto cleanup;
     d->stage=C790_PREARM_BME_QUIET;
-    if(!iso->quiet()) goto cleanup;
+    if(!iso->quiet() || o->read(C790_PATH_CFG)!=1u ||
+       (o->read(C790_PATH_IRQ)&C790_PATH_IRQ_DEFINED)) goto cleanup;
     d->stage=C790_PREARM_BME_WINDOW;
     if(!c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
     d->stage=C790_PREARM_ARMED;
@@ -227,18 +245,38 @@ cleanup:
         }
         if(r->guard_errors) r->result=C790_PATH_DATA;
     }
-    o->write(C790_PATH_CLR,0xffffffffu);
-    o->write(C790_PATH_CLR+4u,0);
-    /* Restore descriptors only while stopped and BME disabled. */
-    for(i=0;i<n;++i) o->write(regs[i],saved[i]);
-    o->write(C790_PATH_CFG,r->cfg_before);
+    o->write(C790_PATH_CLR,C790_PATH_IRQ_DEFINED);
+    /* Restore and verify while enabled, stopped, and BME disabled.
+     * Never write undefined interrupt bits or unimplemented upper words. */
+    for(i=0;i<n;++i) {
+        if(i==13 || i==15) continue;
+        o->write(regs[i],(i==12 || i==14)?
+                 saved[i]&C790_PATH_IRQ_DEFINED:saved[i]);
+    }
     o->barrier();
-    if(o->read(C790_PATH_CFG)!=r->cfg_before || o->read(C790_PATH_IRQ) ||
-       o->read(C790_PATH_IRQ+4u) || !iso->quiet()) {
+    if((o->read(C790_PATH_IRQ)&C790_PATH_IRQ_DEFINED) || !iso->quiet() ||
+       o->read(C790_PATH_CFG)!=1u) {
         r->result=C790_PATH_CLEANUP;
         return 0;
     }
-    for(i=0;i<n;++i) if(o->read(regs[i])!=saved[i]) {
+    for(i=0;i<n;++i) {
+        if(i==13 || i==15) continue;
+        if(o->read(regs[i])!=saved[i]) {
+            r->result=C790_PATH_CLEANUP;
+            return 0;
+        }
+    }
+
+restore_cfg:
+    /* Also used on an early rejection, before any descriptor was changed.
+     * Do not touch channel registers in that case. */
+    if(!iso->quiet() || iso->command()!=cmd) {
+        r->result=C790_PATH_CLEANUP;
+        return 0;
+    }
+    o->write(C790_PATH_CFG,r->cfg_before);
+    o->barrier();
+    if(o->read(C790_PATH_CFG)!=r->cfg_before || !iso->quiet()) {
         r->result=C790_PATH_CLEANUP;
         return 0;
     }

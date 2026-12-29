@@ -840,3 +840,32 @@ Reinstall both kernel and C790Probe. Keep existing U5E prerequisites
 and overlays; cold boot and export USB:CM5-U5E.4.txt via DMAAUDIT.
 Do not use INIT or CAPTURE. If boot stalls, power off and remove the
 isolation and DMA path overlays before restoring the known-good kernel.
+
+### CM5-U5E.5: RP1 interrupt register access and restoration
+
+U5E.4 passed the layout and isolation gates. All twelve descriptor
+words matched, but the four interrupt-enable slots differed (mask
+0x0000f000). The lower status-enable and signal-enable words both
+read back with extra bits 0x07c08004 (bits 2, 15, 22 through 26).
+These are undefined in the DesignWare AXI DMAC interrupt definitions.
+The upper words read as all ones; the interrupt registers are
+accessed as 32-bit registers in the Linux driver.
+
+Do not access the interrupt register upper words. Sample the real
+channel state after enabling the controller and confirming that
+it is idle with no defined interrupt pending. Preserve the observed
+reserved bits in the raw readback expectation, and write only
+defined interrupt bits. Restore and verify the saved channel
+registers before restoring the original controller enable state.
+All twelve descriptor words still require exact readback, and
+defined interrupt bits must match exactly. Repeat the controller
+and pending interrupt checks before and after enabling bus mastering.
+Keep the original aperture, single-word transfer, guard checks and
+fatal containment unchanged.
+
+The 53-cell pre-arm property is version 2; indices 13 and 15 are
+unused and the updated probe labels them as not accessed. Older
+version 1 reports remain readable. The layout and transfer properties
+are unchanged. Reinstall both kernel and C790Probe, cold boot using
+the same three overlays and U5E prerequisites, and export
+USB:CM5-U5E.5.txt via DMAAUDIT. Do not use INIT or CAPTURE.

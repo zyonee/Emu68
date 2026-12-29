@@ -543,7 +543,7 @@ static int dma_audit(void)
             "BME command","post-BME idle","post-BME aperture","armed"};
         ULONG n;
         const unsigned char *p=property(key,"c790-dma-path-prearm",&n);
-        if(!p || n!=212 || c790_dma_be32(p)!=1)
+        if(!p || n!=212 || (c790_dma_be32(p)!=1 && c790_dma_be32(p)!=2))
             puts("DMA pre-arm evidence unavailable.");
         else {
             uint32_t stage=c790_dma_be32(p+4), mask=c790_dma_be32(p+8);
@@ -553,13 +553,19 @@ static int dma_audit(void)
                 (unsigned long)c790_dma_be32(p+16));
             if(stage>=2) {
                 puts("Offset  Saved     Expected  Actual");
-                for(unsigned j=0;j<16;++j)
+                for(unsigned j=0;j<16;++j) {
+                    if(c790_dma_be32(p)==2 && (j==13 || j==15)) {
+                        printf("%04lx    not accessed (32-bit interrupt register)\n",
+                               (unsigned long)offsets[j]);
+                        continue;
+                    }
                     printf("%04lx    %08lx  %08lx  %08lx %s\n",
                         (unsigned long)offsets[j],
                         (unsigned long)c790_dma_be32(p+20+4*j),
                         (unsigned long)c790_dma_be32(p+84+4*j),
                         (unsigned long)c790_dma_be32(p+148+4*j),
                         mask&(1u<<j)?"MISMATCH":"");
+                }
             }
         }
     }
@@ -853,7 +859,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5E.4");
+    puts("C790Probe CM5-U5E.5");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

@@ -12,7 +12,7 @@ static struct c790_path_report report;
 static struct c790_path_prearm_report prearm;
 static const unsigned offsets[]={0x100,0x104,0x108,0x10c,0x110,0x114,
     0x118,0x11c,0x120,0x124,0x128,0x12c,0x180,0x184,0x190,0x194};
-static unsigned narrow_bme;
+static unsigned narrow_bme,irq_writes;
 static uint32_t *field(unsigned off)
 {
     switch(off) {
@@ -43,11 +43,21 @@ static void delay(unsigned us){assert(us==10||us==1000);}
 static uint32_t rd(unsigned off)
 {
     assert(off<sizeof regs && !(off&3));
+    assert(off!=0x184 && off!=0x194 && off!=C790_PATH_IRQ+4);
+    if(off==0x180 || off==0x190) {
+        if(!(regs[C790_PATH_CFG/4]&1u)) return UINT32_MAX;
+        return regs[off/4]|C790_PATH_IRQ_RESERVED;
+    }
     return regs[off/4];
 }
 static void wr(unsigned off,uint32_t v)
 {
     assert(off<sizeof regs && !(off&3));
+    assert(off!=0x184 && off!=0x194 && off!=C790_PATH_CLR+4);
+    if(off==0x180 || off==0x190) {
+        assert((regs[C790_PATH_CFG/4]&3u)==1u && !(v&C790_PATH_IRQ_RESERVED));
+        ++irq_writes;
+    }
     if(off==C790_PATH_CHEN) {
         if(v==0x101) {
             assert(cmd&4u);
@@ -55,7 +65,9 @@ static void wr(unsigned off,uint32_t v)
             assert(rd(0x100)==0x3b100100 && rd(0x104)==0x10);
             assert(rd(0x108)==0x3b100200 && rd(0x10c)==0x10);
             assert(!rd(0x110) && !rd(0x114) && rd(0x118)==0x1250);
-            assert(!rd(0x128) && !rd(0x12c) && !rd(0x190));
+            assert(!rd(0x128) && !rd(0x12c) && !(rd(0x190)&C790_PATH_IRQ_DEFINED));
+            assert(rd(0x180)==(C790_PATH_ERR|2u|C790_PATH_IRQ_RESERVED));
+            assert(rd(0x190)==C790_PATH_IRQ_RESERVED);
             ++launches;
             if(mode==2) { regs[off/4]=1; return; }
             if(mode==3) { regs[C790_PATH_IRQ/4]=0x100; return; }
@@ -69,8 +81,7 @@ static void wr(unsigned off,uint32_t v)
         regs[off/4]=0;
         return;
     }
-    if(off==C790_PATH_CLR) { regs[C790_PATH_IRQ/4]&=~v; return; }
-    if(off==C790_PATH_CLR+4) return;
+    if(off==C790_PATH_CLR) { assert(v==C790_PATH_IRQ_DEFINED); regs[C790_PATH_IRQ/4]&=~v; return; }
     if(mode==1 && off==0x108 && v==0x3b100200) return;
     if(mode>=10 && mode<26 && off==offsets[mode-10] &&
        v!=0x10000000u) return;
@@ -95,9 +106,11 @@ static struct c790_iso_report run(unsigned m)
     struct c790_iso_report r={.version=1,.base=C790_PATH_BASE};
     memset(regs,0,sizeof regs); memset(page,0,sizeof page);
     memset(&report,0,sizeof report);
-    prearm=(struct c790_path_prearm_report){.version=1};
-    narrow_bme=0;
-    regs[C790_PATH_CFG/4]=2;
+    prearm=(struct c790_path_prearm_report){.version=2};
+    narrow_bme=irq_writes=0;
+    regs[C790_PATH_CFG/4]=m==7?0:2;
+    regs[0x180/4]=0x100;
+    regs[0x190/4]=0x200;
     regs[0x100/4]=0x1234; /* original idle descriptor is restored */
     win=original; cmd=0x146; launches=0; mode=m;
     if(m==5) regs[C790_PATH_IRQ/4]=2;
@@ -169,16 +182,28 @@ int main(void)
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_BUSY && !launches);
     r=run(6);
     assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR);
-    assert(prearm.stage==C790_PREARM_CFG && prearm.cfg==2 && !narrow_bme);
+    assert(prearm.stage==C790_PREARM_CFG && prearm.cfg==2 && !narrow_bme && !irq_writes);
     for(unsigned i=0;i<16;++i) {
+        if(i==13 || i==15) continue;
         r=run(10+i);
         assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR);
         assert(prearm.stage==C790_PREARM_REGS && prearm.mismatch==(1u<<i));
-        assert(prearm.actual[i]==0x10000000u && prearm.saved[i]==0x10000000u);
+        uint32_t stuck=0x10000000u|((i==12||i==14)?C790_PATH_IRQ_RESERVED:0);
+        assert(prearm.actual[i]==stuck && prearm.saved[i]==stuck);
         assert(prearm.actual[i]!=prearm.expected[i] && !launches && !narrow_bme);
         assert(c790_iso_equal(win,original) && cmd==0x146);
     }
-    puts("CM5-U5E.4: controller CFG and all 16 readback mismatches diagnosed before bus mastering");
+    puts("CM5-U5E.5: controller CFG and all 14 implemented word mismatch gates passed");
+    r=run(7);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_PASS);
+    assert(prearm.version==2 && prearm.actual[12]==0x07ffffe6u);
+    assert(prearm.actual[14]==0x07c08004u && prearm.mismatch==0);
+    assert(prearm.saved[12]==(0x100|C790_PATH_IRQ_RESERVED));
+    assert(prearm.saved[14]==(0x200|C790_PATH_IRQ_RESERVED));
+    assert(regs[0x180/4]==0x100 && regs[0x190/4]==0x200 && !regs[C790_PATH_CFG/4]);
+    assert(rd(0x180)==UINT32_MAX && rd(0x190)==UINT32_MAX);
+    assert(launches==1 && narrow_bme==1 && irq_writes==5);
+    puts("CM5-U5E.5: observed RP1 reserved bits, disabled readback, 32-bit IRQ access and enabled restoration passed");
     puts("CM5-U5E: bounded DMA descriptor, one-word transfer, guard check, no-arm reject and fatal containment passed");
     return 0;
 }
