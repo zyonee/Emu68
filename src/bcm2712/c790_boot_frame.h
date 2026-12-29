@@ -48,6 +48,32 @@ static inline int c790_frame_prepare(const struct c790_phy_ops *o,void *arg)
     c->bme_armed=1; /* attempted, finish must disable even on mismatch */
     return c790_frame_window(c,1);
 }
+/* U7A's ADDR readback after the second latch was the last 16-byte
+ * block of the *first* frame. Normal-mode ADDR may expose the active
+ * write pointer while the new descriptor waits for frame start.
+ * Allow only exact base, the already-qualified zero case, or the
+ * exact completed-first-frame end pointer observed both before and
+ * after the new latch. This is eligibility to wait, not proof of
+ * acceptance: a fresh ACK plus writes in slot 2 remain mandatory. */
+static inline unsigned c790_frame_second_address(
+    const struct c790_capture *cap,const struct c790_frame_report *r)
+{
+    if(cap->programmed[5]==cap->addr_lo && cap->active_hi==cap->addr_hi)
+        return 1;
+    if(cap->zero_idle && !cap->programmed[5] && !cap->active_hi)
+        return 2;
+    const unsigned lines=r->first_debug&0xffffu;
+    if((r->first_debug>>16)!=1u || !lines || lines>cap->height ||
+       !cap->stride || (cap->stride&15u) ||
+       lines>cap->length/cap->stride) return 0;
+    const uint64_t end=(0x1000000000ULL+cap->base+C790_CAP_OFF+
+                       (uint64_t)lines*cap->stride-16u)>>4;
+    if(r->first_end_lo!=(uint32_t)end ||
+       r->first_end_hi!=(uint32_t)(end>>32) ||
+       cap->programmed[5]!=r->first_end_lo ||
+       cap->active_hi!=r->first_end_hi) return 0;
+    return 3;
+}
 static inline int c790_frame_observe(const struct c790_phy_ops *o,void *arg)
 {
     struct c790_frame_context *c=arg;
@@ -67,6 +93,8 @@ static inline int c790_frame_observe(const struct c790_phy_ops *o,void *arg)
        o->read(C790_CSI+0x20u) || o->read(0xf312002cu)) return 0;
     for(unsigned i=1;i<4;++i)
         if(o->read(C790_CSI+0x28u+0x40u*i)&1u) return 0;
+    r->first_end_lo=o->read(C790_CSI+0x2cu);
+    r->first_end_hi=o->read(C790_CSI+0x3cu);
     /* Clear the sampled channel events before latching the next buffer. */
     o->write(C790_CSI,cap->status&C790_CH_MASK);
     if(o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) return 0;
@@ -82,11 +110,13 @@ static inline int c790_frame_observe(const struct c790_phy_ops *o,void *arg)
     cap->programmed[5]=o->read(C790_CSI+0x2cu);
     cap->active_hi=o->read(C790_CSI+0x3cu);
     cap->active_ctrl=o->read(C790_CSI+0x28u);
+    r->second_length_read=o->read(C790_CSI+0x34u);
+    r->second_stride_read=o->read(C790_CSI+0x30u);
+    r->second_address_kind=c790_frame_second_address(cap,r);
     if(cap->active_ctrl!=C790_CH_ACTIVE ||
-       o->read(C790_CSI+0x34u)!=(cap->length>>4) ||
-       o->read(C790_CSI+0x30u)!=(cap->stride>>4) ||
-       !((cap->programmed[5]==cap->addr_lo && cap->active_hi==cap->addr_hi) ||
-         (cap->zero_idle && !cap->programmed[5] && !cap->active_hi))) return 0;
+       r->second_length_read!=(cap->length>>4) ||
+       r->second_stride_read!=(cap->stride>>4) ||
+       !r->second_address_kind) return 0;
     r->second_armed=1;
     return c790_capture_observe(o,cap);
 }
@@ -152,7 +182,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r};
-    r->version=2; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=3; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;
@@ -215,7 +245,9 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
     if(!c790_frame_timing(p,&r->link_after,&r->vi_after,
                           &r->width_after,&r->height_after)) goto done;
     if(!phy.result && c.capture.ack && !(r->status&C790_ERRORS) &&
-       r->second_armed && r->changed && r->width_after==r->width &&
+       r->second_armed && r->changed &&
+       (r->second_address_kind!=3 || r->first_rows==(r->first_debug&0xffffu)) &&
+       r->width_after==r->width &&
        r->height_after==r->height && r->vi_after==r->vi)
         r->result=C790_FRAME_PASS;
     goto done;

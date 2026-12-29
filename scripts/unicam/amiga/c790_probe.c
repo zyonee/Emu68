@@ -528,6 +528,11 @@ static int dma_audit(void)
             printf("Second frame attempted=%lu armed=%lu rows=%lu/%lu tail_words=%lu\n",
                 (unsigned long)r.second_attempted,(unsigned long)r.second_armed,
                 (unsigned long)r.second_rows,(unsigned long)r.height,(unsigned long)r.second_tail_changed);
+            printf("First end=%08lx:%08lx second read=%08lx:%08lx length=%08lx stride=%08lx kind=%lu\n",
+                (unsigned long)r.first_end_hi,(unsigned long)r.first_end_lo,
+                (unsigned long)r.active_hi,(unsigned long)r.active_lo,
+                (unsigned long)r.second_length_read,(unsigned long)r.second_stride_read,
+                (unsigned long)r.second_address_kind);
         }
     }
     {
@@ -710,14 +715,14 @@ static int export_boot_frame(void)
         (base+C790_FRAME_SLOT2_OFF);
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U7A.raw","wb");
+    FILE *f=fopen("USB:CM5-U7A.1.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U7A.raw.");
+    puts("Verified boot capture saved to USB:CM5-U7A.1.raw.");
     return 0;
 }
 
@@ -986,7 +991,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U6C");
+    puts("C790Probe CM5-U7A.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

@@ -23,6 +23,8 @@ struct c790_frame_report {
     uint32_t first_status,first_debug,first_id,first_ack,first_changed;
     uint32_t first_hash,second_attempted,second_armed;
     uint32_t first_rows,second_rows,second_tail_changed,first_tail_changed;
+    uint32_t first_end_lo,first_end_hi,second_length_read,second_stride_read;
+    uint32_t second_address_kind;
 };
 static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 {
@@ -36,18 +38,18 @@ static inline uint32_t c790_frame_hash_word(uint32_t hash,uint32_t word)
 static inline int c790_frame_decode(const unsigned char *p,unsigned n,
                                     struct c790_frame_report *r)
 {
-    uint32_t v[45];
+    uint32_t v[50];
     if(!p || n!=sizeof v || sizeof *r!=sizeof v) return 0;
-    for(unsigned i=0;i<45;++i) v[i]=c790_dma_be32(p+4*i);
+    for(unsigned i=0;i<50;++i) v[i]=c790_dma_be32(p+4*i);
     /* Keep this shared header independent of hosted libc headers. */
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==2;
+    return r->version==3;
 }
 static inline int c790_frame_export_ok(const struct c790_frame_report *r)
 {
-    return r->version==2 && r->result==C790_FRAME_PASS &&
+    return r->version==3 && r->result==C790_FRAME_PASS &&
        r->base==0x3b000000u && r->length==C790_FRAME_SLOT_LEN &&
        ((r->width==720u && (r->height==576u || r->height==577u)) ||
         (r->width==800u && (r->height==600u || r->height==601u))) &&
@@ -59,6 +61,10 @@ static inline int c790_frame_export_ok(const struct c790_frame_report *r)
        !r->phy_result && r->muted==1 && r->stopped==1 && r->ack==1 &&
        (r->status&0x100u) && !(r->status&0x00700000u) &&
        r->first_ack==1 && r->second_attempted==1 && r->second_armed==1 &&
+       r->second_address_kind>=1 && r->second_address_kind<=3 &&
+       r->second_length_read==(r->length>>4) &&
+       r->second_stride_read==(r->stride>>4) &&
+       (r->second_address_kind!=3 || r->first_rows==(r->first_debug&0xffffu)) &&
        r->changed && r->changed<=r->length/4u && !r->guards &&
        r->first_rows<=r->height && r->second_rows<=r->height &&
        !r->first_tail_changed && !r->second_tail_changed;

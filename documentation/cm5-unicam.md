@@ -1097,3 +1097,38 @@ Expect USB:CM5-U7A.raw (1507328 bytes) only if the second descriptor
 completes and passes the evidence gates. Return the log and raw file.
 Keep the known-good kernel available and remove all six overlays if a
 cold boot stalls. Target and hardware validation remain required.
+
+## CM5-U7A.1: completed-frame DMA pointer readback
+
+U7A hardware acquired 176 rows of 720 RGB888 pixels (380160 bytes),
+with a first FE_ACK, zero changed words in slot 2, and no guard or
+tail writes. The second latch was attempted but its immediate address
+readback was 0x00000001:03b15ccf, not the requested slot 2 base
+0x00000001:03b28000. The former is exactly the final 16-byte block
+of the completed first frame: 0x03b10000 + 176*2160/16 - 1.
+CH_DEBUG was 0x000100b0. This supports, but does not prove, active
+write-pointer semantics while the pending descriptor is latched.
+
+Version 3 of the boot result records the pointer before the second
+latch, length/stride readback after it, and the address match kind
+(0 rejected, 1 exact new base, 2 previously qualified both-zero,
+3 unchanged exact completed-first-frame pointer). Kind 3 is limited
+to the observed debug high half and a nonzero bounded line count
+whose exact computed end address matches both samples. No arbitrary
+in-range address, shortened length, changed stride or control is
+accepted. All original aperture, BME, stale-ACK and cleanup checks
+remain. The extra match class only permits a bounded wait; fresh
+completion, independent slot 2 changes, matching first row count
+for kind 3, clean tails/guards and export hash are still required.
+Do not infer a complete frame from ACK or touched rows alone.
+
+No overlay changes; cold boot with the same six U7A overlays. Rebuild
+the Amiga tool as well (banner CM5-U7A.1) and use:
+
+    USB:C790Probe DMAAUDIT > USB:CM5-U7A.1.txt
+    USB:C790Probe BOOTFRAME
+
+BOOTFRAME exports USB:CM5-U7A.1.raw on a validated completion only.
+The host tests reproduce the exact U7A pointer, reject mismatches,
+and test stale ACK/timeout and ordinary export guards. Target build
+and hardware verification are still required.
