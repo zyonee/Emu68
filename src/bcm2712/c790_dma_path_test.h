@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: MIT
+ * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
+ * Boot-only one-word DW-AXI-DMAC proof inside the U5D window.
+ */
+#ifndef C790_DMA_PATH_TEST_H
+#define C790_DMA_PATH_TEST_H
+#include <stdint.h>
+#include "c790_isolation_test.h"
+
+#define C790_PATH_BASE 0x3b000000u
+#define C790_PATH_PAGE 0x00100000u
+#define C790_PATH_SRC  0x100u
+#define C790_PATH_DST  0x200u
+#define C790_PATH_WORD 0x13579bdfu
+#define C790_PATH_FILL 0xa55ac33cu
+#define C790_PATH_CFG  0x010u
+#define C790_PATH_CHEN 0x018u
+#define C790_PATH_CH   0x100u /* channel 1, bit 0; never PiStorm channel 8 */
+#define C790_PATH_IRQ  0x188u
+#define C790_PATH_CLR  0x198u
+#define C790_PATH_ERR  0x003f7fe0u
+enum { C790_PATH_PASS, C790_PATH_NOT_RUN, C790_PATH_BUSY,
+       C790_PATH_DESCRIPTOR, C790_PATH_ENABLE, C790_PATH_TIMEOUT,
+       C790_PATH_ERROR, C790_PATH_DATA, C790_PATH_CLEANUP };
+struct c790_path_report {
+    uint32_t version,result,src,dst,cfg_before,chen_before,irq_before;
+    uint32_t sar_lo,sar_hi,dar_lo,dar_hi,block,ctl_lo,ctl_hi,cfg_lo,cfg_hi;
+    uint32_t irq,chen,observed,guard_errors,chen_after,command_after;
+};
+struct c790_path_ops {
+    uint32_t (*read)(unsigned);
+    void (*write)(unsigned,uint32_t);
+    uint32_t (*mem_read)(unsigned);
+    void (*mem_write)(unsigned,uint32_t);
+    void (*barrier)(void);
+};
+
+/* Return 1 only when it is safe for the outer rehearsal to restore BAR2.
+ * DMA only starts with the verified narrow aperture and exact descriptor.
+ * A timeout/error or inability to prove stopped is fatal: keep the
+ * narrow window and disable BME, and require a cold power cycle. */
+static inline int c790_path_run(const struct c790_iso_ops *iso,
+                                const struct c790_path_ops *o,
+                                struct c790_path_report *r)
+{
+    const unsigned regs[]={0x100,0x104,0x108,0x10c,0x110,0x114,
+                           0x118,0x11c,0x120,0x124,0x128,0x12c,
+                           0x180,0x184,0x190,0x194};
+    const uint32_t src=C790_PATH_BASE+C790_PATH_PAGE+C790_PATH_SRC;
+    const uint32_t dst=C790_PATH_BASE+C790_PATH_PAGE+C790_PATH_DST;
+    /* Single-block memory-to-memory, no LLP or hardware handshake,
+     * fixed one-beat bursts and 32-bit source/destination widths. */
+    const uint32_t values[]={src,0x10,dst,0x10,0,0,
+                             0x1250,0x8040,0,0x18,0,0,
+                             C790_PATH_ERR|2u,0,0,0};
+    uint32_t saved[sizeof regs/sizeof regs[0]];
+    const unsigned n=sizeof regs/sizeof regs[0];
+    const uint16_t cmd=iso->command();
+    const struct c790_iso_window w=c790_iso_read(iso);
+    unsigned i;
+    int safe=1,armed=0;
+    r->version=1; r->result=C790_PATH_NOT_RUN;
+    r->src=src; r->dst=dst;
+    if((cmd&6u)!=2u || w.lo!=0x3b000008u || w.hi!=0x10u ||
+       w.rlo!=0x3b000001u || w.rhi || (w.misc>>27)!=8u ||
+       !iso->quiet()) return 1;
+    r->cfg_before=o->read(C790_PATH_CFG);
+    r->chen_before=o->read(C790_PATH_CHEN);
+    r->irq_before=o->read(C790_PATH_IRQ);
+    if((r->cfg_before&~3u) || r->chen_before || r->irq_before ||
+       o->read(C790_PATH_IRQ+4u)) {
+        r->result=C790_PATH_BUSY;
+        return 1;
+    }
+    for(i=0;i<n;++i) saved[i]=o->read(regs[i]);
+
+    /* Completely initialized 4 KiB scratch page; only destination
+     * word may change. No data outside the reserved page is touched
+     * by CPU or deliberately addressed by DMA. */
+    for(i=0;i<4096;i+=4)
+        o->mem_write(i,i==C790_PATH_SRC?C790_PATH_WORD:C790_PATH_FILL);
+    o->barrier();
+    for(i=0;i<4096;i+=4)
+        if(o->mem_read(i)!=(i==C790_PATH_SRC?C790_PATH_WORD:C790_PATH_FILL)) {
+            r->result=C790_PATH_DATA;
+            return 1;
+        }
+    r->result=C790_PATH_DESCRIPTOR;
+    o->write(C790_PATH_CFG,1u); /* controller on, global IRQ off */
+    if(o->read(C790_PATH_CFG)!=1u) goto cleanup;
+    /* Mask channel IRQ before changing descriptor. */
+    o->write(0x190,0); o->write(0x194,0);
+    for(i=0;i<n;++i) o->write(regs[i],values[i]);
+    o->barrier();
+    r->sar_lo=o->read(0x100); r->sar_hi=o->read(0x104);
+    r->dar_lo=o->read(0x108); r->dar_hi=o->read(0x10c);
+    r->block=o->read(0x110); r->ctl_lo=o->read(0x118);
+    r->ctl_hi=o->read(0x11c); r->cfg_lo=o->read(0x120);
+    r->cfg_hi=o->read(0x124);
+    for(i=0;i<n;++i)
+        if(o->read(regs[i])!=values[i]) goto cleanup;
+    if(!iso->quiet() || !c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
+
+    r->result=C790_PATH_ENABLE;
+    iso->set_command(cmd|4u);
+    if(iso->command()!=(cmd|4u)) goto cleanup;
+    if(!iso->quiet() || !c790_iso_equal(c790_iso_read(iso),w)) goto cleanup;
+    armed=1;
+    o->write(C790_PATH_CHEN,0x101u); /* exactly one enable */
+    o->barrier();
+    r->result=C790_PATH_TIMEOUT;
+    safe=0; /* must see positive completion AND no enabled channel */
+    for(i=0;i<1000;++i) {
+        r->irq=o->read(C790_PATH_IRQ);
+        r->chen=o->read(C790_PATH_CHEN);
+        if(r->irq&C790_PATH_ERR) { r->result=C790_PATH_ERROR; break; }
+        if((r->irq&2u) && !(r->chen&0xffu)) {
+            r->result=C790_PATH_PASS; safe=1; break;
+        }
+        iso->delay(10);
+    }
+
+cleanup:
+    /* Stop before any possible aperture expansion. Never wait without
+     * a bound, and never retry a failed DMA transfer. */
+    o->write(C790_PATH_CHEN,0x100u);
+    for(i=0;i<100;++i) {
+        if(!(o->read(C790_PATH_CHEN)&0xffu)) break;
+        iso->delay(10);
+    }
+    r->chen_after=o->read(C790_PATH_CHEN);
+    iso->set_command(cmd);
+    r->command_after=iso->command();
+    if(r->command_after!=cmd || (r->chen_after&0xffu)) safe=0;
+    for(i=0;i<100;++i) {
+        if(iso->quiet()) break;
+        iso->delay(10);
+    }
+    if(i==100) safe=0;
+    iso->delay(1000);
+    if(!iso->quiet()) safe=0;
+    if(armed && (o->read(C790_PATH_IRQ)&C790_PATH_ERR)) {
+        r->result=C790_PATH_ERROR;
+        safe=0;
+    }
+    if(!safe) {
+        if(r->result==C790_PATH_PASS) r->result=C790_PATH_CLEANUP;
+        return 0;
+    }
+    o->barrier();
+    r->observed=o->mem_read(C790_PATH_DST);
+    if(r->result==C790_PATH_PASS) {
+        for(i=0;i<4096;i+=4) {
+            uint32_t expect=(i==C790_PATH_SRC||i==C790_PATH_DST)?
+                C790_PATH_WORD:C790_PATH_FILL;
+            if(o->mem_read(i)!=expect) ++r->guard_errors;
+        }
+        if(r->guard_errors) r->result=C790_PATH_DATA;
+    }
+    o->write(C790_PATH_CLR,0xffffffffu);
+    o->write(C790_PATH_CLR+4u,0);
+    /* Restore descriptors only while stopped and BME disabled. */
+    for(i=0;i<n;++i) o->write(regs[i],saved[i]);
+    o->write(C790_PATH_CFG,r->cfg_before);
+    o->barrier();
+    if(o->read(C790_PATH_CFG)!=r->cfg_before || o->read(C790_PATH_IRQ) ||
+       o->read(C790_PATH_IRQ+4u) || !iso->quiet()) {
+        r->result=C790_PATH_CLEANUP;
+        return 0;
+    }
+    for(i=0;i<n;++i) if(o->read(regs[i])!=saved[i]) {
+        r->result=C790_PATH_CLEANUP;
+        return 0;
+    }
+    return 1;
+}
+#endif

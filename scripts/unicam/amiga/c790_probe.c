@@ -497,6 +497,11 @@ static int dma_audit(void)
     puts("Isolation result cells: version/result/base/command-before/disabled/after/DMAC,");
     puts("then before/narrow/restored windows: LO HI REMAP_LO REMAP_HI MISC.");
     dump_prop(key,"c790-isolation-result",0);
+    dump_prop(key,"c790-dma-path-test",0);
+    puts("DMA path cells: version/result/src/dst/CFG/CHEN/IRQ before;");
+    puts("SAR_LO HI DAR_LO HI BLOCK CTL_LO HI CFG_LO HI;");
+    puts("IRQ/CHEN at completion, data, guard errors, CHEN/command after.");
+    dump_prop(key,"c790-dma-path-result",0);
     close_key(key);
     c790_pcie_audit_read(&a,read_le32);
     c790_pcie_audit_read(&b,read_le32);
@@ -787,7 +792,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U5D");
+    puts("C790Probe CM5-U5E");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

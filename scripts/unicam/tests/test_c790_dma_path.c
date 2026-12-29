@@ -1,0 +1,117 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../../src/bcm2712/c790_dma_path_test.h"
+
+static struct c790_iso_window win;
+static const struct c790_iso_window original={21,0x10,1,0,0xa8263480};
+static uint16_t cmd;
+static uint32_t regs[0x200/4],page[1024];
+static unsigned launches,mode;
+static struct c790_path_report report;
+static uint32_t *field(unsigned off)
+{
+    switch(off) {
+    case C790_ISO_LO:return &win.lo;
+    case C790_ISO_HI:return &win.hi;
+    case C790_ISO_RLO:return &win.rlo;
+    case C790_ISO_RHI:return &win.rhi;
+    case C790_ISO_MISC:return &win.misc;
+    default:assert(0);return 0;
+    }
+}
+static uint32_t ir(unsigned off){return *field(off);}
+static void iw(unsigned off,uint32_t v)
+{
+    assert(!(cmd&4u) && !(regs[C790_PATH_CHEN/4]&255));
+    *field(off)=v;
+}
+static uint16_t command(void){return cmd;}
+static void set_command(uint16_t v)
+{
+    if(v&4u) assert(c790_iso_equal(win,original) ||
+                   (win.lo==0x3b000008 && win.rlo==0x3b000001));
+    cmd=v;
+}
+static int quiet(void){return !(regs[C790_PATH_CHEN/4]&255);}
+static void delay(unsigned us){assert(us==10||us==1000);}
+static uint32_t rd(unsigned off)
+{
+    assert(off<sizeof regs && !(off&3));
+    return regs[off/4];
+}
+static void wr(unsigned off,uint32_t v)
+{
+    assert(off<sizeof regs && !(off&3));
+    if(off==C790_PATH_CHEN) {
+        if(v==0x101) {
+            assert(cmd&4u);
+            assert(win.lo==0x3b000008 && win.rlo==0x3b000001);
+            assert(rd(0x100)==0x3b100100 && rd(0x104)==0x10);
+            assert(rd(0x108)==0x3b100200 && rd(0x10c)==0x10);
+            assert(!rd(0x110) && !rd(0x114) && rd(0x118)==0x1250);
+            assert(!rd(0x128) && !rd(0x12c) && !rd(0x190));
+            ++launches;
+            if(mode==2) { regs[off/4]=1; return; }
+            if(mode==3) { regs[C790_PATH_IRQ/4]=0x100; return; }
+            page[C790_PATH_DST/4]=page[C790_PATH_SRC/4];
+            if(mode==4) page[3]^=1;
+            regs[C790_PATH_IRQ/4]=2;
+            regs[off/4]=0;
+            return;
+        }
+        assert(v==0x100);
+        regs[off/4]=0;
+        return;
+    }
+    if(off==C790_PATH_CLR) { regs[C790_PATH_IRQ/4]&=~v; return; }
+    if(off==C790_PATH_CLR+4) return;
+    if(mode==1 && off==0x108 && v==0x3b100200) return;
+    regs[off/4]=v;
+}
+static uint32_t mr(unsigned off){assert(off<4096 && !(off&3));return page[off/4];}
+static void mw(unsigned off,uint32_t v)
+{
+    assert(off<4096 && !(off&3) && !(cmd&4u));
+    page[off/4]=v;
+}
+static void barrier(void){}
+static int inside(const struct c790_iso_ops *iso)
+{
+    const struct c790_path_ops o={rd,wr,mr,mw,barrier};
+    return c790_path_run(iso,&o,&report);
+}
+static struct c790_iso_report run(unsigned m)
+{
+    const struct c790_iso_ops iso={ir,iw,command,set_command,quiet,delay};
+    struct c790_iso_report r={.version=1,.base=C790_PATH_BASE};
+    memset(regs,0,sizeof regs); memset(page,0,sizeof page);
+    memset(&report,0,sizeof report);
+    regs[C790_PATH_CFG/4]=2;
+    regs[0x100/4]=0x1234; /* original idle descriptor is restored */
+    win=original; cmd=0x146; launches=0; mode=m;
+    if(m==5) regs[C790_PATH_IRQ/4]=2;
+    c790_iso_run_with(&iso,&r,inside);
+    return r;
+}
+int main(void)
+{
+    struct c790_iso_report r=run(0);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_PASS);
+    assert(launches==1 && report.observed==C790_PATH_WORD && !report.guard_errors);
+    assert(c790_iso_equal(win,original) && cmd==0x146 && rd(0x100)==0x1234);
+    r=run(1);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DESCRIPTOR && !launches);
+    r=run(2);
+    assert(r.result==C790_ISO_RESTORE_FATAL && report.result==C790_PATH_TIMEOUT);
+    assert(launches==1 && !(cmd&4) && win.lo==0x3b000008);
+    r=run(3);
+    assert(r.result==C790_ISO_RESTORE_FATAL && report.result==C790_PATH_ERROR);
+    assert(launches==1 && !(cmd&4) && win.lo==0x3b000008);
+    r=run(4);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_DATA && report.guard_errors==1);
+    r=run(5);
+    assert(r.result==C790_ISO_PASS && report.result==C790_PATH_BUSY && !launches);
+    puts("CM5-U5E: bounded DMA descriptor, one-word transfer, guard check, no-arm reject and fatal containment passed");
+    return 0;
+}

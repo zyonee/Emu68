@@ -685,3 +685,73 @@ and cold boot. Remove the isolation overlay after the test in any
 case. Host tests use a register model; kernel compilation and physical
 readback must be validated on the target. No isolated streaming is
 authorized by a successful rehearsal alone.
+
+## CM5-U5E: bounded in-window DMA path test
+
+U5D hardware verified result=0, endpoint command 0x0146 -> 0x0142
+-> 0x0146, no enabled DMAC channels, a narrowed BAR2 of
+0x10:3b000008 / remap 0:3b000001 and exact restoration of the original
+64 GiB mapping and MISC value. This proves register programming and
+readback, not DMA acceptance/rejection by the interconnect.
+
+With a third explicit overlay, c790-dma-path-test, the U5D boot-only
+rehearsal now optionally executes one 32-bit memory-to-memory transfer
+on RP1 DW-AXI-DMAC channel 1 while BAR2 is narrowed. It is not a CSI
+test and deliberately does not attempt an out-of-window access.
+The positive transfer requires the exact U5D memory layout and no
+PPC overlay, disabled endpoint bus mastering, no active DMAC channel
+or pending status on the selected channel, and the exact narrower
+aperture. The existing BCM2712 uncached 1 GiB alias addresses a single
+4 KiB scratch page at 0x3b100000 within the dedicated reservation.
+The whole page is initialized and verified before programming DMA.
+Source 0x10:3b100100 holds 0x13579bdf; destination 0x10:3b100200
+starts with 0xa55ac33c. All remaining words hold the same sentinel.
+The descriptor uses one 32-bit beat, no linked list or reload, and
+must read back exactly before the endpoint bus-master bit is enabled.
+No channel interrupt is routed; completion/error is polled (10 ms
+maximum software wait) using the existing DW-AXI-DMAC register layout.
+All 1024 words are checked after successful completion.
+
+The test disables the channel, disables endpoint bus mastering and
+requires a bounded idle check before restoring the original inactive
+descriptor, interrupt masks and controller configuration. The outer
+U5D sequence then restores the original window and PCI command.
+A DMA timeout/error or unconfirmed cleanup halts before aperture
+expansion; a cold power cycle and disabling the test overlay are
+required. A hardware MMIO stall could also stop progress. There is
+no claim of universal DMA containment yet.
+
+From a cold boot with original U5D test layout and no legacy Unicam,
+Paula or PPC enabled, use all three overlays:
+
+    dtoverlay=c790-dma-test
+    dtoverlay=c790-isolation-test
+    dtoverlay=c790-dma-path-test
+
+After Workbench starts, use the rebuilt C790Probe:
+
+    USB:C790Probe DMAAUDIT > USB:CM5-U5E.txt
+
+The c790-dma-path-result property has 22 32-bit cells. Version is 1.
+Result codes: 0 pass, 1 not run/precondition, 2 busy, 3 descriptor
+readback rejected, 4 BME enable rejected, 5 completion timeout,
+6 DMA error, 7 scratch data mismatch, 8 cleanup failure.
+The remaining cells are labelled by DMAAUDIT. On pass expect
+data=13579bdf, guard_errors=0, CHEN after zero, command-after=0142
+(BME still disabled at this point), U5D result=0 and final BAR2 and
+endpoint restored. A fatal failure may prevent any guest log export.
+
+Do not run INIT or CAPTURE. Remove both isolation and DMA path test
+overlays after testing. If boot hangs, power off, comment out the test
+overlays and restore the previous working kernel before booting.
+The existing CAPTURE address gate remains unchanged. This test does
+not prove rejection of writes outside the window, nor validate
+the RP1 CSI descriptor's actual destination.
+
+Host model tests cover a single transfer and readback, scratch
+sentinels, rejected descriptors, busy channel status, timeout and
+error with no aperture expansion, and U5D's existing rollback tests.
+Target compilation and hardware validation remain required.
+Register semantics cross-check: Linux drivers/dma/dw-axi-dmac/dw-axi-dmac.h
+(https://github.com/torvalds/linux/blob/master/drivers/dma/dw-axi-dmac/dw-axi-dmac.h)
+and Emu68's existing BCM2712 RP1 DMAC helpers.

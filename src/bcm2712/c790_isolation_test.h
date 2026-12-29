@@ -68,8 +68,9 @@ static inline int c790_iso_program(const struct c790_iso_ops *o,
            c790_iso_equal(c790_iso_read(o),w);
 }
 
-static inline void c790_iso_run(const struct c790_iso_ops *o,
-                                 struct c790_iso_report *r)
+static inline void c790_iso_run_with(const struct c790_iso_ops *o,
+                                 struct c790_iso_report *r,
+                                 int (*inside)(const struct c790_iso_ops *))
 {
     struct c790_iso_window target;
     unsigned i;
@@ -108,6 +109,10 @@ static inline void c790_iso_run(const struct c790_iso_ops *o,
     r->result=C790_ISO_READBACK;
     if(c790_iso_program(o,target)) r->result=C790_ISO_PASS;
     r->narrow=c790_iso_read(o);
+    if(r->result==C790_ISO_PASS && inside && !inside(o)) {
+        r->result=C790_ISO_RESTORE_FATAL;
+        return; /* never expand the window after an uncertain DMA */
+    }
     /* Restore even after an unsuccessful or partial programming attempt.
      * Never re-enable endpoint bus mastering on an uncertain aperture. */
     if(!c790_iso_program(o,r->before)) {
@@ -122,5 +127,10 @@ restore_command:
     r->command_after=o->command();
     if(r->command_after!=r->command_before)
         r->result=C790_ISO_RESTORE_FATAL;
+}
+static inline void c790_iso_run(const struct c790_iso_ops *o,
+                                 struct c790_iso_report *r)
+{
+    c790_iso_run_with(o,r,0);
 }
 #endif

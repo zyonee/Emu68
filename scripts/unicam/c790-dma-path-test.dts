@@ -1,0 +1,15 @@
+/dts-v1/;
+/plugin/;
+
+/* Explicit opt-in; requires c790-dma-test as a separate overlay.
+ * Boot-time one-word DMA path test. Requires c790-isolation-test. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-dma-path-test = <1>;
+            };
+        };
+    };
+};

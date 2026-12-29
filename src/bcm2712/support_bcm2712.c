@@ -1464,6 +1464,7 @@ void bcm2712_dmac_start_pio_rx_ring(uint32_t ch, uint32_t sm_rx, uint64_t ring_p
 extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 
 #include "c790_isolation_test.h"
+#include "c790_dma_path_test.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1505,10 +1506,62 @@ static bool c790_iso_marker(of_node_t *node,const char *name)
     return p && p->op_value && p->op_length==4 &&
            *(const uint32_t *)p->op_value==1u;
 }
+/* U5E uses the existing 1 GiB uncached bootstrap alias, not guest
+ * memory or the cached direct map. All offsets are confined to one page. */
+static struct c790_path_report c790_path_report;
+static uint32_t c790_path_read(unsigned off)
+{
+    return rd32le(BCM2712_RP1_DMAC_VA+off);
+}
+static void c790_path_write(unsigned off,uint32_t v)
+{
+    wr32le(BCM2712_RP1_DMAC_VA+off,v);
+    dsb();
+}
+static uint32_t c790_path_mem_read(unsigned off)
+{
+    return rd32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_PATH_PAGE+off));
+}
+static void c790_path_mem_write(unsigned off,uint32_t v)
+{
+    wr32le(BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_PATH_PAGE+off),v);
+}
+static void c790_path_barrier(void) { dsb(); }
+static int c790_path_inside(const struct c790_iso_ops *iso)
+{
+    const struct c790_path_ops o={c790_path_read,c790_path_write,
+        c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
+    return c790_path_run(iso,&o,&c790_path_report);
+}
+static bool c790_path_cells(of_node_t *node,const char *name,
+                            const uint32_t *cells,unsigned count)
+{
+    if(!node) return false;
+    of_property_t *p=dt_find_property(node,name);
+    if(!p || !p->op_value || p->op_length!=4u*count) return false;
+    const uint32_t *v=p->op_value;
+    for(unsigned i=0;i<count;++i) if(v[i]!=cells[i]) return false;
+    return true;
+}
+static bool c790_path_layout(of_node_t *node)
+{
+    /* Exact physical layout verified by U5D, after upstream mmu_init
+     * has removed the reservation and guard from guest RAM. */
+    const uint32_t mem[]={0,0x01000000,0,0x39e00000,
+                         0,0x42000000,0,0x32600000};
+    const uint32_t vc[]={0x3c000000,0x01000000};
+    const uint32_t cma[]={0x3ba00000,0x00400000};
+    return c790_path_cells(dt_find_node("/memory"),"reg",mem,8) &&
+           c790_path_cells(node,"vc4-mem",vc,2) &&
+           c790_path_cells(dt_find_node("/emu68/cma@0"),"reg",cma,2) &&
+           !dt_find_property(node,"enable-ppc");
+}
 static void c790_iso_boot(void)
 {
     of_node_t *node=dt_find_node("/emu68");
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
+    const bool path=c790_iso_marker(node,"c790-dma-path-test");
+    c790_path_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     struct c790_iso_report r={0};
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
@@ -1554,12 +1607,17 @@ static void c790_iso_boot(void)
         if(c790_iso_cap) {
             const struct c790_iso_ops o={c790_iso_mmio_read,c790_iso_mmio_write,
                 c790_iso_command,c790_iso_set_command,c790_iso_quiet,c790_iso_delay};
-            c790_iso_run(&o,&r);
+            if(path && c790_path_layout(node))
+                c790_iso_run_with(&o,&r,c790_path_inside);
+            else c790_iso_run(&o,&r);
         }
         c790_iso_mmio_write(PCIE_EXT_CFG_INDEX,selector);
     }
 report:
     kprintf("[C790] PCIe isolation rehearsal result=%u base=%08x\n",r.result,r.base);
+    if(path) kprintf("[C790] DMA path result=%u status=%08x CHEN=%08x data=%08x\n",
+        c790_path_report.result,c790_path_report.irq,
+        c790_path_report.chen_after,c790_path_report.observed);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -1572,6 +1630,13 @@ report:
         p=dt_find_property(node,"c790-isolation-result");
     }
     dt_add_property(node,"c790-isolation-result",&r,sizeof r);
+    p=dt_find_property(node,"c790-dma-path-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-dma-path-result");
+    }
+    if(path) dt_add_property(node,"c790-dma-path-result",
+                             &c790_path_report,sizeof c790_path_report);
 }
 
 
