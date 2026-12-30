@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * Boot-only CPU presentation of a stopped, validated RGB888 capture.
+ * Boot-only CPU presentation of a stopped, validated BGR888 memory capture.
  */
 #ifndef C790_PREVIEW_H
 #define C790_PREVIEW_H
@@ -22,10 +22,11 @@ static inline uint32_t c790_preview_hash(const volatile uint8_t *p,
             hash=(hash^p[y*stride+x])*16777619u;
     return hash;
 }
-static inline uint16_t c790_preview_rgb565(const volatile uint8_t *p)
+static inline uint16_t c790_preview_bgr888_to_rgb565(const volatile uint8_t *p)
 {
-    return (uint16_t)(((uint16_t)(p[0]>>3)<<11) |
-                      ((uint16_t)(p[1]>>2)<<5) | (p[2]>>3));
+    /* C790 RGB888 wire format is stored B,G,R in the tested CSI DMA path. */
+    return (uint16_t)(((uint16_t)(p[2]>>3)<<11) |
+                      ((uint16_t)(p[1]>>2)<<5) | (p[0]>>3));
 }
 /* Validate all bounds before reading source or touching destination.
  * The caller separately verifies the mailbox allocation and physical
@@ -58,7 +59,7 @@ static inline int c790_preview_blit(const volatile uint8_t *src,
             if(y>=r->y && y-r->y<h && x>=r->x && x-r->x<w) {
                 uint32_t sy=(y-r->y)*f->height/h;
                 uint32_t sx=(x-r->x)*f->width/w;
-                v=c790_preview_rgb565(src+sy*f->stride+3u*sx);
+                v=c790_preview_bgr888_to_rgb565(src+sy*f->stride+3u*sx);
             }
             volatile uint8_t *p=dst+y*r->pitch+2u*x;
             p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);

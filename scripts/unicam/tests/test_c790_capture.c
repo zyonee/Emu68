@@ -292,11 +292,18 @@ int main(void)
     fr.second_address_kind=3; fr.first_debug=0x100b0; fr.first_rows=175;
     assert(!c790_frame_export_ok(&fr)); fr.first_rows=176;
     assert(c790_frame_export_ok(&fr));
-    /* Static preview: exact RGB byte order, padded pitch, preserved aspect,
+    /* Static preview: exact BGR memory byte order, padded pitch, preserved aspect,
      * hash-before-write, no overlapping buffers, readback mismatch. */
+    const uint8_t red[]={0,0,255}, green[]={0,255,0}, blue[]={255,0,0};
+    const uint8_t white[]={255,255,255}, mixed[]={0x18,0x80,0xe8};
+    assert(c790_preview_bgr888_to_rgb565(red)==0xf800);
+    assert(c790_preview_bgr888_to_rgb565(green)==0x07e0);
+    assert(c790_preview_bgr888_to_rgb565(blue)==0x001f);
+    assert(c790_preview_bgr888_to_rgb565(white)==0xffff);
+    assert(c790_preview_bgr888_to_rgb565(mixed)==0xec03);
     static uint8_t rgb[C790_FRAME_SLOT_LEN], display[1604u*600u];
     for(unsigned y=0;y<577;++y)
-        for(unsigned x=0;x<720;++x) rgb[y*2160+3*x+(y>=288?2:0)]=255;
+        for(unsigned x=0;x<720;++x) rgb[y*2160+3*x+(y>=288?0:2)]=255;
     fr.hash=c790_preview_hash(rgb,sizeof rgb,1,sizeof rgb);
     struct c790_preview_report pr={.version=1,.width=800,.height=600,
         .pitch=1604,.bytes=sizeof display};
@@ -307,6 +314,7 @@ int main(void)
         pr.result==C790_PREVIEW_LAYOUT); ++pr.bytes;
     assert(!c790_preview_blit(rgb,&fr,rgb,&pr));
     assert(c790_preview_blit(rgb,&fr,display,&pr));
+    assert(c790_preview_hash(rgb,sizeof rgb,1,sizeof rgb)==fr.hash);
     assert(pr.x==26 && pr.y==0 && pr.draw_w==748 && pr.draw_h==600);
     assert(display[0]==0 && display[1]==0);
     assert(display[2*pr.x]==0 && display[2*pr.x+1]==0xf8);
@@ -316,7 +324,7 @@ int main(void)
         for(unsigned x=1600;x<1604;++x) assert(display[y*1604+x]==0xa5);
     display[0]=1;assert(!c790_preview_verify(display,&pr));
     display[0]=0;assert(c790_preview_verify(display,&pr) && !pr.result);
-    puts("CM5-U8A: stopped-frame RGB565 preview, bounds, aspect, pitch, source hash and readback passed");
+    puts("CM5-U8A.1: BGR888 to RGB565 preview, primary colours, bounds, aspect, pitch, source hash and readback passed");
     uint32_t cells[102]; unsigned char bytes[409];
     memcpy(cells,&fr,sizeof fr);
     for(unsigned i=0;i<102;++i)

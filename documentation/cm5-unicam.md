@@ -1256,7 +1256,8 @@ overlay c790-boot-preview in addition to the existing six
 capture overlays. Only after a successful frame report, positive
 and negative aperture controls, verified PCIe restoration and
 the existing splash initialization, present the final stopped
-slot using CPU RGB888-to-little-endian RGB565 conversion. Require
+slot using CPU 24-bit-to-little-endian RGB565 conversion
+(see U8A.1 for the corrected channel order). Require
 the exact successful mailbox framebuffer allocation, depth,
 geometry, pitch, byte bounds and physical non-overlap with the
 reserved capture/CMA region. Recheck the source hash over the
@@ -1293,3 +1294,28 @@ BOOTFRAME retains the previous capture validation and exports
 USB:CM5-U8A.raw. Host tests exercise conversion, rectangle bounds,
 pitch padding, overlapping memory rejection, source mismatch
 and framebuffer readback. Target/hardware validation is pending.
+
+
+## CM5-U8A.1: correct C790 preview colour order
+
+U8A hardware displayed the captured Kickstart screen successfully,
+but red and blue were exchanged. The exported 720x577 raw frame,
+decoded as BGR888, matches the reference Kickstart palette. The
+tested C790/CSI configuration uses RGB888 on the wire and the
+captured bytes in memory are ordered blue, green, red.
+
+Convert byte 2 to RGB565 red, byte 1 to green and byte 0 to blue.
+Leave bridge/CSI configuration, DMA, capture report ABI, source
+hashing and raw export byte order unchanged. The destination
+remains little-endian RGB565, with unchanged scaling and bounds.
+Host tests cover all primary colours, white, an asymmetric mixed
+colour, the full blit and unchanged source bytes.
+
+Use the same seven overlays and cold boot after rebuilding the
+kernel and probe. Verify the preview palette, then export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8A.1.txt
+    C:C790Probe BOOTFRAME
+
+BOOTFRAME exports USB:CM5-U8A.1.raw in original BGR888 memory
+order. Hardware revalidation of the corrected preview is pending.
