@@ -1489,6 +1489,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_boot_latch.h"
 #include "c790_boot_frame.h"
 #include "c790_preview.h"
+#include "c790_sequence.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
 /* Invoked only after PCIe2 initialization and before the RP1 PIO firmware
@@ -1537,6 +1538,31 @@ static struct c790_path_prearm_report c790_prearm;
 static bool c790_negative_requested, c790_frame_requested;
 static struct c790_frame_report c790_frame_report;
 static bool c790_preview_ready;
+static uint8_t *c790_sequence_data;
+static uint32_t c790_sequence_hashes[C790_SEQ_COUNT];
+static struct c790_sequence_report c790_sequence;
+static int c790_sequence_snapshot(unsigned slot,const struct c790_frame_report *f)
+{
+    unsigned n=c790_sequence.captured;
+    if(!c790_sequence_data || n>=C790_SEQ_COUNT ||
+       (slot!=C790_CAP_OFF && slot!=C790_FRAME_SLOT2_OFF)) return 0;
+    c790_sequence.result=C790_SEQ_CAPTURE;
+    uint64_t start=bcm2712_cntpct();
+    const volatile uint8_t *src=(const volatile uint8_t *)(uintptr_t)
+        BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+slot);
+    if(!c790_sequence_copy(src,f,c790_sequence_data+n*C790_SEQ_CAP,
+                           &c790_sequence_hashes[n])) return 0;
+    c790_sequence.width=f->width/2u;
+    c790_sequence.height=(f->height+1u)/2u;
+    if(!n) c790_sequence.first_hash=c790_sequence_hashes[n];
+    if(!n || c790_sequence_hashes[n]!=c790_sequence_hashes[n-1])
+        ++c790_sequence.distinct;
+    c790_sequence.last_hash=c790_sequence_hashes[n];
+    ++c790_sequence.captured;
+    uint32_t us=c790_run_us(bcm2712_cntpct()-start,bcm2712_cntfrq());
+    if(us>c790_sequence.max_copy_us) c790_sequence.max_copy_us=us;
+    return 1;
+}
 static uint64_t c790_frame_ticks(void) { return bcm2712_cntpct(); }
 static uint32_t c790_frame_frequency(void) { return bcm2712_cntfrq(); }
 static uint32_t c790_frame_read(unsigned off)
@@ -1690,7 +1716,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
                                    c790_latch_set,c790_latch_delay};
     if(c790_frame_requested) {
         const struct c790_frame_mem m={c790_frame_read,c790_frame_write,c790_path_barrier,
-            c790_frame_ticks,c790_frame_frequency};
+            c790_frame_ticks,c790_frame_frequency,
+            c790_sequence_data?c790_sequence_snapshot:0};
         return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
                !c790_latch_i2c_fatal;
     }
@@ -1792,9 +1819,16 @@ static void c790_iso_boot(void)
         if(c790_iso_cap) {
             const struct c790_iso_ops o={c790_iso_mmio_read,c790_iso_mmio_write,
                 c790_iso_command,c790_iso_set_command,c790_iso_quiet,c790_iso_delay};
-            if(path && c790_path_layout(node))
+            if(path && c790_path_layout(node)) {
+                if(c790_frame_requested && c790_iso_marker(node,"c790-boot-preview") &&
+                   c790_iso_marker(node,"c790-boot-sequence")) {
+                    c790_sequence=(struct c790_sequence_report){
+                        .version=1,.result=C790_SEQ_ALLOC};
+                    c790_sequence_data=tlsf_malloc(tlsf,C790_SEQ_COUNT*C790_SEQ_CAP);
+                    if(c790_sequence_data) c790_sequence.result=C790_SEQ_NOT_READY;
+                }
                 c790_iso_run_with(&o,&r,c790_path_inside);
-            else c790_iso_run(&o,&r);
+            } else c790_iso_run(&o,&r);
         }
         c790_iso_mmio_write(PCIE_EXT_CFG_INDEX,selector);
     }
@@ -1910,6 +1944,24 @@ static void c790_preview_boot(void)
             const volatile uint8_t *src=(const volatile uint8_t *)(uintptr_t)
                 BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_FRAME_SLOT2_OFF);
             volatile uint8_t *dst=(volatile uint8_t *)framebuffer;
+            if(c790_sequence_data && c790_sequence.captured==C790_SEQ_COUNT) {
+                c790_sequence.result=C790_SEQ_DISPLAY;
+                for(unsigned n=0;n<C790_SEQ_COUNT;++n) {
+                    struct c790_preview_report q=r;
+                    const uint32_t stride=3u*c790_sequence.width;
+                    uint64_t start=bcm2712_cntpct();
+                    if(!c790_preview_blit_pixels(c790_sequence_data+n*C790_SEQ_CAP,
+                        c790_sequence.width,c790_sequence.height,stride,
+                        stride*c790_sequence.height,c790_sequence_hashes[n],dst,&q)) break;
+                    dsb();
+                    if(!c790_preview_verify(dst,&q)) break;
+                    ++c790_sequence.shown;
+                    uint32_t us=c790_run_us(bcm2712_cntpct()-start,bcm2712_cntfrq());
+                    if(us>c790_sequence.max_blit_us) c790_sequence.max_blit_us=us;
+                    bcm2712_udelay(100000u);
+                }
+                if(c790_sequence.shown==C790_SEQ_COUNT) c790_sequence.result=C790_SEQ_PASS;
+            }
             if(c790_preview_blit(src,&c790_frame_report,dst,&r)) {
                 dsb();
                 if(c790_preview_verify(dst,&r)) bcm2712_udelay(3000000u);
@@ -1924,6 +1976,20 @@ static void c790_preview_boot(void)
     dt_add_property(node,"c790-boot-preview-result",&r,sizeof r);
     kprintf("[C790] Preview result=%u source=%08x dest=%08x\n",
             r.result,r.src_hash,r.dst_hash);
+    if(c790_sequence_data) {
+        tlsf_free(tlsf,c790_sequence_data);
+        c790_sequence_data=0;
+    }
+    if(c790_iso_marker(node,"c790-boot-sequence")) {
+        if(!c790_sequence.version)
+            c790_sequence=(struct c790_sequence_report){.version=1,.result=C790_SEQ_NOT_READY};
+        p=dt_find_property(node,"c790-boot-sequence-result");
+        while(p) {
+            dt_rem_property(node,p);
+            p=dt_find_property(node,"c790-boot-sequence-result");
+        }
+        dt_add_property(node,"c790-boot-sequence-result",&c790_sequence,sizeof c790_sequence);
+    }
 }
 
 void platform_init(void) {

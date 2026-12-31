@@ -1319,3 +1319,54 @@ kernel and probe. Verify the preview palette, then export:
 
 BOOTFRAME exports USB:CM5-U8A.1.raw in original BGR888 memory
 order. Hardware revalidation of the corrected preview is pending.
+
+## CM5-U8B: bounded multi-frame CPU handoff and replay
+
+U8A.1 hardware confirmed correct colours and an uncorrupted custom
+Kickstart 3.9 splash after a normal cold boot. The exported frame
+and the independently calculated RGB565 framebuffer hashes matched
+the hardware audit exactly. A software failure captured on an earlier
+boot was observed after a rapid power-cycle; the next boot was normal.
+
+U8B adds an opt-in intermediate ownership test before attempting
+continuous native presentation. Keep the existing 60-frame run,
+but after every fifth complete frame and verified terminal pointer,
+disable BME, require the same narrow aperture and quiet state, and
+copy the completed slot to CPU-owned heap memory. Snapshot only
+after BME is disabled and before the next descriptor is latched.
+Validate the unused slot tail, then decimate both dimensions by two
+(retaining the last odd row) with the original BGR byte order.
+The twelve snapshots occupy at most 4,334,400 bytes of temporary heap.
+Failure to allocate skips the sequence while retaining static capture.
+A copy or ownership failure stops the sequence via existing cleanup.
+No extra capture slot, framebuffer or DMA aperture is allocated.
+
+After the original stop/mute, guard scan and PCIe restoration, replay
+the sequence on the existing verified splash framebuffer with a 100 ms
+hold per snapshot, then present the original full-resolution final
+frame. Verify every snapshot hash before drawing and every destination
+hash after drawing. Free the temporary heap before guest execution.
+The original frame report and raw export ABI remain unchanged.
+
+This is sampled replay, not concurrent live display, and neither
+capture cadence nor playback duration is guaranteed to match the
+source timing. The original boot-time source may remain static.
+The sequence report records count, differing consecutive snapshots
+(including the first), maximum copy and blit time, and endpoint hashes.
+Results: 0 pass, 1 not ready, 2 allocation failure, 3 capture incomplete
+or failed, 4 presentation incomplete or failed.
+
+Keep the seven existing overlays and additionally compile/enable
+c790-boot-sequence. Cold boot and export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8B.txt
+    C:C790Probe BOOTFRAME
+
+Expect sequence result=0, captured=12, shown=12, original static preview
+result=0, all 60 captures completed, no guard/tail changes, negative
+aperture test still blocked, and normal boot. Cadence can differ from
+U7D because the CPU handoff temporarily blocks BME. The last raw frame
+is still exported at full resolution as USB:CM5-U8B.raw.
+Host tests cover BME-off ordering, snapshot failure, BGR decimation,
+tail rejection, replay hashes and all earlier gates. Target build and
+hardware checks remain pending.

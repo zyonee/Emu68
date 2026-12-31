@@ -15,6 +15,7 @@ struct c790_frame_mem {
     void (*barrier)(void);
     uint64_t (*ticks)(void);
     uint32_t (*frequency)(void);
+    int (*snapshot)(unsigned slot,const struct c790_frame_report *r);
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -397,12 +398,13 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     uint32_t before=cap->debug;
     r->run_first_debug=before;r->run_last_debug=before;
     uint64_t start=c->mem->ticks(),prev=start;
+    unsigned master=0;
     for(unsigned n=0;n<C790_RUN_FRAMES;++n) {
         const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const unsigned old=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
         uint64_t prior=c790_run_end(cap,old);
         r->run_fault=2; /* ownership or prior terminal pointer */
-        if(!(n?c790_run_idle(c):c790_frame_window(c,0)) || !(cap->status&C790_FE_ACK) ||
+        if(!(master?c790_run_idle(c):c790_frame_window(c,0)) || !(cap->status&C790_FE_ACK) ||
            o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
            o->read(C790_CSI+0x20u) || o->read(0xf312002cu) ||
            !c790_run_pointer(o,prior)) return 0;
@@ -411,8 +413,9 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         r->run_fault=3; /* stale ACK/error */
         o->write(C790_CSI,cap->status&C790_CH_MASK);
         if(o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS)) return 0;
-        if(!n) {
+        if(!master) {
             c->iso->set_command(c->cmd|4u);
+            master=1;
             if(!c790_frame_window(c,1) || !c790_run_pointer(o,prior) ||
                (o->read(C790_CSI)&(C790_FE_ACK|C790_ERRORS))) return 0;
         }
@@ -455,9 +458,21 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         else r->run_first_ack_us=gap;
         prev=now;
         r->run_completed=n+1;
+        /* U8B: every fifth completed frame, stop bus mastering before
+         * CPU snapshot access. No new descriptor until the copy returns. */
+        if(c->mem->snapshot && (n+1u)%5u==0) {
+            r->run_fault=9;
+            if(!c790_burst_quiesce(c)) return 0;
+            master=0;
+            if(!c790_frame_window(c,0) || !c790_run_pointer(o,c790_run_end(cap,slot)))
+                return 0;
+            c->mem->barrier();
+            if(!c->mem->snapshot(slot,r) || !c790_frame_window(c,0) ||
+               !c790_run_pointer(o,c790_run_end(cap,slot))) return 0;
+        }
     }
     r->run_fault=8;
-    if(!c790_burst_quiesce(c)) return 0;
+    if(master && !c790_burst_quiesce(c)) return 0;
     r->run_fault=0;
     return 1;
 }

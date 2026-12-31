@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in bounded CPU snapshot and post-restoration presentation test. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-sequence = <1>;
+            };
+        };
+    };
+};

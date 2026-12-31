@@ -31,25 +31,26 @@ static inline uint16_t c790_preview_bgr888_to_rgb565(const volatile uint8_t *p)
 /* Validate all bounds before reading source or touching destination.
  * The caller separately verifies the mailbox allocation and physical
  * non-overlap, and must have stopped capture and restored PCIe. */
-static inline int c790_preview_blit(const volatile uint8_t *src,
-    const struct c790_frame_report *f,volatile uint8_t *dst,
+static inline int c790_preview_blit_pixels(const volatile uint8_t *src,
+    uint32_t sw,uint32_t sh,uint32_t stride,uint32_t length,uint32_t expected,
+    volatile uint8_t *dst,
     struct c790_preview_report *r)
 {
     r->result=C790_PREVIEW_LAYOUT;
-    if(!src || !dst || !c790_frame_export_ok(f) ||
+    if(!src || !dst || !sw || sw>800u || !sh || sh>601u || stride<3u*sw ||
        r->width<320u || r->width>1920u || r->height<240u || r->height>1080u ||
        r->pitch<2u*r->width || r->pitch>8192u || (r->pitch&1u) ||
        (uint64_t)r->pitch*r->height>r->bytes ||
-       (uint64_t)f->stride*f->height>f->length) return 0;
+       (uint64_t)stride*sh>length) return 0;
     uintptr_t s=(uintptr_t)src,d=(uintptr_t)dst;
-    if(s>UINTPTR_MAX-f->length || d>UINTPTR_MAX-r->bytes ||
-       (s<d+r->bytes && d<s+f->length)) return 0;
+    if(s>UINTPTR_MAX-length || d>UINTPTR_MAX-r->bytes ||
+       (s<d+r->bytes && d<s+length)) return 0;
     r->result=C790_PREVIEW_SOURCE;
-    r->src_hash=c790_preview_hash(src,f->length,1,f->length);
-    if(r->src_hash!=f->hash) return 0;
+    r->src_hash=c790_preview_hash(src,length,1,length);
+    if(r->src_hash!=expected) return 0;
     uint32_t w=r->width,h=r->height;
-    if(w*f->height>h*f->width) w=h*f->width/f->height;
-    else h=w*f->height/f->width;
+    if(w*sh>h*sw) w=h*sw/sh;
+    else h=w*sh/sw;
     r->draw_w=w;r->draw_h=h;
     r->x=(r->width-w)/2u;r->y=(r->height-h)/2u;
     uint32_t hash=2166136261u;
@@ -57,9 +58,9 @@ static inline int c790_preview_blit(const volatile uint8_t *src,
         for(uint32_t x=0;x<r->width;++x) {
             uint16_t v=0;
             if(y>=r->y && y-r->y<h && x>=r->x && x-r->x<w) {
-                uint32_t sy=(y-r->y)*f->height/h;
-                uint32_t sx=(x-r->x)*f->width/w;
-                v=c790_preview_bgr888_to_rgb565(src+sy*f->stride+3u*sx);
+                uint32_t sy=(y-r->y)*sh/h;
+                uint32_t sx=(x-r->x)*sw/w;
+                v=c790_preview_bgr888_to_rgb565(src+sy*stride+3u*sx);
             }
             volatile uint8_t *p=dst+y*r->pitch+2u*x;
             p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);
@@ -70,6 +71,15 @@ static inline int c790_preview_blit(const volatile uint8_t *src,
     r->dst_hash=hash;
     r->result=C790_PREVIEW_READBACK;
     return 1;
+}
+static inline int c790_preview_blit(const volatile uint8_t *src,
+    const struct c790_frame_report *f,volatile uint8_t *dst,
+    struct c790_preview_report *r)
+{
+    r->result=C790_PREVIEW_LAYOUT;
+    if(!f || !c790_frame_export_ok(f)) return 0;
+    return c790_preview_blit_pixels(src,f->width,f->height,f->stride,
+                                    f->length,f->hash,dst,r);
 }
 static inline int c790_preview_verify(const volatile uint8_t *dst,
                                        struct c790_preview_report *r)

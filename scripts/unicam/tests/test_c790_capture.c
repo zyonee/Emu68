@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../../../src/bcm2712/c790_boot_frame.h"
 #include "../../../src/bcm2712/c790_preview.h"
+#include "../../../src/bcm2712/c790_sequence.h"
 
 static uint32_t regs[64];
 static unsigned writes,latches,idle_latches,stops,delay_count,mode,pciebad,stream;
@@ -45,6 +46,21 @@ static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
 static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));buffer[off/4]=v;}
 static void barrier(void){}
+static unsigned snapshots, reject_snapshot;
+static uint8_t sample[C790_SEQ_CAP];
+static int snapshot(unsigned slot,const struct c790_frame_report *r)
+{
+    assert(!(cmd&4u) && completed==4u+5u*(snapshots+1u));
+    assert(slot==((snapshots&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
+    uint32_t hash;
+    struct c790_frame_report f=*r;
+    f.width=800; f.length=C790_FRAME_SLOT_LEN;
+    assert(c790_sequence_copy((const uint8_t *)buffer+slot,&f,sample,&hash));
+    assert(hash==c790_preview_hash(sample,400u*301u*3u,1,400u*301u*3u));
+    assert(sample[0]==completed);
+    ++snapshots;
+    return !reject_snapshot;
+}
 
 static uint32_t rd(uint32_t a)
 {
@@ -335,7 +351,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -406,6 +422,40 @@ int main(void)
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
+    for(unsigned m=0;m<2;++m) {
+        struct c790_frame_report rep={.height=601,.stride=2400};
+        struct c790_frame_mem smem=mem;
+        smem.snapshot=snapshot;
+        struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&smem};
+        f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
+        cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
+        burst_model=1; snapshots=0; reject_snapshot=m;
+        for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
+        assert(c790_frame_prepare(&o,&f));
+        stream=1;
+        assert(c790_run_capture(&o,&f)==!m);
+        assert(cmd==0x142);
+        if(!m) {
+            assert(snapshots==C790_SEQ_COUNT && rep.run_completed==60 && !rep.run_fault);
+        } else {
+            assert(snapshots==1 && rep.run_completed==5 && rep.run_fault==9);
+        }
+        stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
+    }
+    /* Reject a corrupt tail, validate half-resolution BGR and render it. */
+    memset(rgb,0,sizeof rgb);
+    for(unsigned i=577u*2160u;i<sizeof rgb;++i)
+        rgb[i]=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)));
+    rgb[2]=255;
+    uint32_t hash;
+    assert(c790_sequence_copy(rgb,&fr,sample,&hash));
+    assert(sample[0]==0 && sample[1]==0 && sample[2]==255);
+    assert(c790_preview_blit_pixels(sample,360,289,1080,1080u*289u,hash,display,&pr));
+    assert(display[2*pr.x]==0 && display[2*pr.x+1]==0xf8);
+    assert(c790_preview_verify(display,&pr));
+    rgb[577u*2160u]^=1;
+    assert(!c790_sequence_copy(rgb,&fr,sample,&hash));
+    puts("CM5-U8B: completed-slot BME-off snapshots, failure, BGR decimation, tail reject and replay passed");
     struct c790_frame_report cadence={0};
     c790_run_record_gap(&cadence,19621);
     c790_run_record_gap(&cadence,39117);
