@@ -786,14 +786,14 @@ static int export_boot_frame(void)
         (base+C790_FRAME_SLOT2_OFF);
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
     if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U8D.raw","wb");
+    FILE *f=fopen("USB:CM5-U8E.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U8D.raw.");
+    puts("Verified boot capture saved to USB:CM5-U8E.raw.");
     puts("Capture memory order: BGR888; raw bytes unchanged.");
     return 0;
 }
@@ -1063,7 +1063,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
         return 20;
     }
-    puts("C790Probe CM5-U8D");
+    puts("C790Probe CM5-U8E");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

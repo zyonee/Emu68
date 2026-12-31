@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * Boot-only presentation of complete frames with BME disabled.
+ * Boot-only presentation of CPU-owned copies of complete frames.
  */
 #ifndef C790_LIVE_PREVIEW_H
 #define C790_LIVE_PREVIEW_H
@@ -14,7 +14,8 @@ struct c790_live_report {
     uint32_t verify_us,screen_width,screen_height;
 };
 /* This helper never accesses the DMA slot: source is the CPU-owned
- * decimated snapshot. Caller must hold the capture ownership gate. */
+ * decimated snapshot, copied with BME disabled. During presentation
+ * the next DMA may be in flight inside the exact narrowed aperture. */
 static inline int c790_live_draw(const uint8_t *sample,
     unsigned width,unsigned height,uint32_t hash,
     volatile uint8_t *dst,struct c790_preview_report *p)

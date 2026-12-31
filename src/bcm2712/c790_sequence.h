@@ -23,17 +23,47 @@ static inline int c790_sequence_copy(const volatile uint8_t *src,
        f->stride!=((f->width*3u+15u)&~15u) ||
        (uint64_t)f->stride*f->height>f->length) return 0;
     unsigned w=f->width/2u,h=(f->height+1u)/2u;
-    /* The unused slot tail must retain the original fill pattern. */
-    for(unsigned i=f->stride*f->height;i<f->length;++i)
+    /* The unused slot tail must retain the original fill pattern.
+     * Aligned Normal-memory reads, in the same endian-independent order
+     * as the byte path. Never read beyond the slot or across a row. */
+    unsigned i=f->stride*f->height;
+    if(!((uintptr_t)(src+i)&7u)) {
+        const uint64_t fill=((uint64_t)C790_CAP_FILL<<32)|C790_CAP_FILL;
+        for(;f->length-i>=8u;i+=8)
+            if(c790_preview_le64(*(const volatile c790_preview_u64 *)(src+i))!=fill)
+                return 0;
+    }
+    for(;i<f->length;++i)
         if(src[i]!=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)))) return 0;
     uint32_t v=2166136261u;
-    for(unsigned y=0;y<h;++y)
-        for(unsigned x=0;x<w;++x)
-            for(unsigned b=0;b<3;++b) {
-                uint8_t pixel=src[2u*y*f->stride+6u*x+b];
+    for(unsigned y=0;y<h;++y) {
+        const volatile uint8_t *row=src+2u*y*f->stride;
+        unsigned x=0;
+        if(!((uintptr_t)row&7u)) {
+            for(;w-x>=4u;x+=4) {
+                const volatile c790_preview_u64 *p=
+                    (const volatile c790_preview_u64 *)(row+6u*x);
+                uint64_t a=c790_preview_le64(p[0]);
+                uint64_t b=c790_preview_le64(p[1]);
+                uint64_t c=c790_preview_le64(p[2]);
+                uint32_t pixels[4]={(uint32_t)a,
+                    (uint32_t)((a>>48)|(b<<16)),(uint32_t)(b>>32),
+                    (uint32_t)(c>>16)};
+                for(unsigned n=0;n<4;++n)
+                    for(unsigned k=0;k<3;++k) {
+                        uint8_t pixel=(uint8_t)(pixels[n]>>(8u*k));
+                        *dst++=pixel;
+                        v=(v^pixel)*16777619u;
+                    }
+            }
+        }
+        for(;x<w;++x)
+            for(unsigned k=0;k<3;++k) {
+                uint8_t pixel=row[6u*x+k];
                 *dst++=pixel;
                 v=(v^pixel)*16777619u;
             }
+    }
     *hash=v;
     return 1;
 }

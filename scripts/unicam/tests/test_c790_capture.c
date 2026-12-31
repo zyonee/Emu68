@@ -47,7 +47,8 @@ static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
 static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));buffer[off/4]=v;}
 static void barrier(void){}
-static unsigned snapshots, reject_snapshot, snapshot_period;
+static unsigned snapshots, reject_snapshot, snapshot_period, deferred, presents, reject_present;
+static uint32_t saved_hash;
 static uint8_t live_display[640u*240u];
 static struct c790_preview_report live_pr;
 static uint8_t sample[C790_SEQ_CAP];
@@ -61,13 +62,25 @@ static int snapshot(unsigned slot,const struct c790_frame_report *r)
     assert(c790_sequence_copy((const uint8_t *)buffer+slot,&f,sample,&hash));
     assert(hash==c790_preview_hash(sample,400u*301u*3u,1,400u*301u*3u));
     assert(sample[0]==completed);
-    if(snapshot_period==1u) {
+    saved_hash=hash;
+    if(snapshot_period==1u && !deferred) {
         live_pr=(struct c790_preview_report){.width=320,.height=240,
             .pitch=640,.bytes=sizeof live_display};
         assert(c790_live_draw(sample,400,301,hash,live_display,&live_pr));
     }
     ++snapshots;
     return !reject_snapshot;
+}
+static int present(void)
+{
+    assert(deferred && snapshots==presents+1u);
+    assert(completed==4u+snapshots);
+    assert((snapshots==60u) ? !(cmd&4u) : ((cmd&4u) && latches==completed+1u));
+    live_pr=(struct c790_preview_report){.width=320,.height=240,
+        .pitch=640,.bytes=sizeof live_display};
+    assert(c790_live_draw(sample,400,301,saved_hash,live_display,&live_pr));
+    ++presents;
+    return presents!=reject_present;
 }
 
 static uint32_t rd(uint32_t a)
@@ -413,7 +426,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -484,33 +497,69 @@ int main(void)
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
-    for(unsigned m=0;m<4;++m) {
+    for(unsigned m=0;m<7;++m) {
         struct c790_frame_report rep={.height=601,.stride=2400};
         struct c790_frame_mem smem=mem;
         smem.snapshot=snapshot;
         smem.snapshot_period=snapshot_period=m<2?5u:1u;
+        deferred=m>=4;
+        smem.present=deferred?present:0;
+        presents=0;reject_present=m==5?1u:m==6?60u:0u;
         struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&smem};
         f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
         cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
-        burst_model=1; snapshots=0; reject_snapshot=m&1u;
+        burst_model=1; snapshots=0; reject_snapshot=m<4?(m&1u):0u;
         for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
         assert(c790_frame_prepare(&o,&f));
         stream=1;
-        assert(c790_run_capture(&o,&f)==!reject_snapshot);
+        assert(c790_run_capture(&o,&f)==(!reject_snapshot && !reject_present));
         assert(cmd==0x142);
-        if(!reject_snapshot) {
+        if(reject_present) {
+            assert(rep.run_fault==10 && presents==reject_present);
+            assert(rep.run_completed==(m==5?2u:60u));
+        } else if(!reject_snapshot) {
             assert(snapshots==60u/snapshot_period && rep.run_completed==60 && !rep.run_fault);
+            if(deferred) assert(presents==60);
         } else {
             assert(snapshots==1 && rep.run_completed==snapshot_period && rep.run_fault==9);
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
-        if(snapshot_period==1 && !reject_snapshot) {
+        if(snapshot_period==1 && !reject_snapshot && !reject_present) {
             assert(c790_preview_verify(live_display,&live_pr));
             live_display[0]^=1;
             assert(!c790_preview_verify(live_display,&live_pr));
         }
     }
+    puts("CM5-U8E: deferred CPU presentation after next latch, in-flight/final failure and cleanup passed");
     puts("CM5-U8D: all 60 BME-off live draws, callback rejection and final readback mismatch passed");
+    {
+        static _Alignas(8) uint8_t input[C790_FRAME_SLOT_LEN+1u];
+        static uint8_t reference[C790_SEQ_CAP];
+        for(unsigned w=720;w<=800;w+=80)
+            for(unsigned odd=0;odd<2;++odd)
+                for(unsigned unaligned=0;unaligned<2;++unaligned) {
+                    unsigned h=(w==720?576u:600u)+odd;
+                    struct c790_frame_report f={.width=w,.height=h,
+                        .stride=w*3u,.length=C790_FRAME_SLOT_LEN};
+                    uint8_t *src=input+unaligned;
+                    unsigned n=0;
+                    for(unsigned i=0;i<f.stride*h;++i)
+                        src[i]=(uint8_t)(i*97u+(i>>7));
+                    for(unsigned i=f.stride*h;i<f.length;++i)
+                        src[i]=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)));
+                    for(unsigned y=0;y<h;y+=2)
+                        for(unsigned x=0;x<w;x+=2)
+                            for(unsigned k=0;k<3;++k)
+                                reference[n++]=src[y*f.stride+x*3u+k];
+                    uint32_t hash;
+                    assert(c790_sequence_copy(src,&f,sample,&hash));
+                    assert(!memcmp(reference,sample,n));
+                    assert(hash==c790_preview_hash(reference,n,1,n));
+                    src[f.length-1u]^=1u;
+                    assert(!c790_sequence_copy(src,&f,sample,&hash));
+                }
+        puts("CM5-U8E: wide snapshot copy matches scalar reference, both widths/heights/alignments, final tail corruption rejected");
+    }
     /* Reject a corrupt tail, validate half-resolution BGR and render it. */
     memset(rgb,0,sizeof rgb);
     for(unsigned i=577u*2160u;i<sizeof rgb;++i)

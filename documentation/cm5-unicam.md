@@ -1470,3 +1470,53 @@ restore the sequence overlay to return to the previous trial.
 Host tests exercise both sampling periods, BME-off ordering,
 callback failure and final readback mismatch. Target build and
 hardware validation remain required.
+
+## CM5-U8E: shorten the live capture handoff
+
+U8D hardware: 60/60 captures and draws, 17 image transitions
+(including the first), intact guard regions, successful aperture
+restoration and final framebuffer verification. The observed gaps
+were 39152–39162 us (approximately two source frame periods),
+and maximum rearm time was 13828 us. Copy and draw took at most
+6457 and 6330 us respectively, with a combined maximum of 12784 us.
+The independent exported raw hash and half-resolution hash matched.
+
+Use the same eight overlays as U8D. Optimize the completed-slot
+copy with endian-correct aligned 64-bit reads: three words per four
+decimated pixels, plus wide fill-pattern tail validation. Unaligned
+input uses the previous byte path. Preserve the exact decimation,
+source hash and tail checks.
+
+Keep BME disabled until the completed slot has been copied and the
+next descriptor can be latched. Defer CPU-only RGB565 rendering
+until after the next validated descriptor is latched, while the
+next isolated capture can progress. Only the private CPU snapshot
+and verified non-overlapping splash framebuffer are accessed during
+rendering, never the DMA slot. Recheck exact command and aperture
+before and after CPU presentation; still wait for fresh FE_ACK,
+bus idle, exact line count and terminal pointer before accessing
+the next slot. A presentation failure waits for the in-flight
+completion where possible and uses the existing stop/containment
+path. The final snapshot is drawn with BME disabled. Final guard
+scan, BAR restoration and independent framebuffer verification
+remain mandatory. No change to DMA aperture, destination or guest
+runtime. The report's max_total_us spans copy start through draw
+completion, now including descriptor rearm. ACK times are CPU
+observations; a draw spanning a completion can delay observation.
+
+Host regression tests compare aligned and unaligned copies against
+a scalar reference across both supported widths and odd/even
+heights, reject tail damage, and check deferred draw ordering,
+in-flight and last-frame callback failure, and BME-off slot access.
+
+Cold boot with the same configuration. Export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8E.txt
+    C:C790Probe BOOTFRAME
+
+Expect 60/60 captures and draws, zero guards, successful isolation
+restoration and final verification, and normal boot. Compare
+max_copy_us, max_rearm_us and the gap histogram to U8D; improved
+cadence is a hardware-dependent goal, not a pass requirement.
+The full raw frame is saved as USB:CM5-U8E.raw. Target build and
+hardware validation remain required.

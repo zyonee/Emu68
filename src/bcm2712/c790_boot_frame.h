@@ -17,6 +17,7 @@ struct c790_frame_mem {
     uint32_t (*frequency)(void);
     int (*snapshot)(unsigned slot,const struct c790_frame_report *r);
     unsigned snapshot_period;
+    int (*present)(void); /* CPU-owned snapshot only; never accesses DMA slots */
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -27,13 +28,17 @@ struct c790_frame_context {
     struct c790_frame_report *report;
     const struct c790_frame_mem *mem;
 };
-static inline int c790_frame_window(struct c790_frame_context *c,unsigned master)
+static inline int c790_frame_mapping(struct c790_frame_context *c,unsigned master)
 {
     struct c790_iso_window w=c->window;
     return (c->cmd&6u)==2u && w.lo==0x3b000007u && w.hi==0x10u &&
         w.rlo==0x3b000001u && !w.rhi && (w.misc>>27)==7u &&
         c->iso->command()==(c->cmd|(master?4u:0u)) &&
-        c790_iso_equal(c790_iso_read(c->iso),w) && c->iso->quiet();
+        c790_iso_equal(c790_iso_read(c->iso),w);
+}
+static inline int c790_frame_window(struct c790_frame_context *c,unsigned master)
+{
+    return c790_frame_mapping(c,master) && c->iso->quiet();
 }
 static inline int c790_frame_prepare(const struct c790_phy_ops *o,void *arg)
 {
@@ -380,6 +385,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     struct c790_capture *cap=&c->capture;
     if(c->mem->snapshot && c->mem->snapshot_period!=1u &&
        c->mem->snapshot_period!=5u) return 0;
+    if(c->mem->present && (!c->mem->snapshot || c->mem->snapshot_period!=1u)) return 0;
     if(!c790_burst_observe(o,arg)) return 0;
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
@@ -401,7 +407,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     uint32_t before=cap->debug;
     r->run_first_debug=before;r->run_last_debug=before;
     uint64_t start=c->mem->ticks(),prev=start;
-    unsigned master=0;
+    unsigned master=0,pending=0;
     for(unsigned n=0;n<C790_RUN_FRAMES;++n) {
         const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const unsigned old=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
@@ -443,6 +449,16 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
            o->read(C790_CSI+0x30u)!=(cap->stride>>4) ||
            !((lo==cap->addr_lo && hi==cap->addr_hi) ||
              (lo==(uint32_t)prior && hi==(uint32_t)(prior>>32)))) return 0;
+        /* U8E: the snapshot is now CPU-owned and outside the isolated
+         * aperture. Render only after the next descriptor is latched.
+         * Mapping (not bus-idle) must remain exact during this work. */
+        int shown=1;
+        if(pending) {
+            if(!c790_frame_mapping(c,1)) return 0;
+            shown=c->mem->present();
+            pending=0;
+            if(!c790_frame_mapping(c,1)) return 0;
+        }
         r->run_fault=5; /* fresh completion timeout/error */
         uint64_t now=0;
         if(!c790_run_wait(o,c,freq,&now)) return 0;
@@ -461,8 +477,14 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         else r->run_first_ack_us=gap;
         prev=now;
         r->run_completed=n+1;
-        /* U8B: every fifth frame; U8D: every frame. Stop BME before
-         * CPU access, and do not latch the next buffer until it returns. */
+        /* Finish the in-flight capture before handling a draw failure. */
+        if(!shown) {
+            r->run_fault=10;
+            (void)c790_burst_quiesce(c);
+            return 0;
+        }
+        /* Stop BME before accessing a DMA slot. The optional presentation
+         * callback is deferred until the next validated descriptor. */
         if(c->mem->snapshot && (n+1u)%c->mem->snapshot_period==0) {
             r->run_fault=9;
             if(!c790_burst_quiesce(c)) return 0;
@@ -472,7 +494,14 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
             c->mem->barrier();
             if(!c->mem->snapshot(slot,r) || !c790_frame_window(c,0) ||
                !c790_run_pointer(o,c790_run_end(cap,slot))) return 0;
+            pending=c->mem->present!=0;
         }
+    }
+    if(pending) {
+        r->run_fault=10;
+        if(!c790_frame_window(c,0) || !c->mem->present() ||
+           !c790_frame_window(c,0) ||
+           !c790_run_pointer(o,c790_run_end(cap,C790_FRAME_SLOT2_OFF))) return 0;
     }
     r->run_fault=8;
     if(master && !c790_burst_quiesce(c)) return 0;

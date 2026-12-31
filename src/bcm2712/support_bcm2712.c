@@ -1547,6 +1547,8 @@ static bool c790_early_logo;
 static uint8_t *c790_live_data;
 static struct c790_live_report c790_live;
 static struct c790_preview_report c790_live_last;
+static uint64_t c790_live_copy_start;
+static uint32_t c790_live_pending_hash;
 static bool c790_fb_verified(void)
 {
     uint64_t end=(uint64_t)c790_fb_pa+c790_fb_bytes;
@@ -1573,6 +1575,19 @@ static int c790_live_snapshot(unsigned slot,const struct c790_frame_report *f)
     uint64_t copied=bcm2712_cntpct();
     c790_live.width=f->width/2u;
     c790_live.height=(f->height+1u)/2u;
+    c790_live_pending_hash=hash;
+    c790_live_copy_start=start;
+    uint32_t copy=c790_run_us(copied-start,bcm2712_cntfrq());
+    if(!copy) return 0;
+    if(copy>c790_live.max_copy_us) c790_live.max_copy_us=copy;
+    return 1;
+}
+static int c790_live_present(void)
+{
+    if(!c790_live_data || !c790_fb_verified() ||
+       c790_live.attempted!=c790_live.shown+1u) return 0;
+    uint64_t start=bcm2712_cntpct();
+    uint32_t hash=c790_live_pending_hash;
     struct c790_preview_report p={.version=1,.width=fb_width,
         .height=fb_height,.pitch=pitch,.bytes=c790_fb_bytes};
     c790_live.result=C790_LIVE_DRAW;
@@ -1585,11 +1600,9 @@ static int c790_live_snapshot(unsigned slot,const struct c790_frame_report *f)
     ++c790_live.shown;
     c790_live_last=p;
     uint32_t freq=bcm2712_cntfrq();
-    uint32_t copy=c790_run_us(copied-start,freq);
-    uint32_t draw=c790_run_us(drawn-copied,freq);
-    uint32_t total=c790_run_us(drawn-start,freq);
-    if(!copy || !draw || !total) return 0;
-    if(copy>c790_live.max_copy_us) c790_live.max_copy_us=copy;
+    uint32_t draw=c790_run_us(drawn-start,freq);
+    uint32_t total=c790_run_us(drawn-c790_live_copy_start,freq);
+    if(!draw || !total) return 0;
     if(draw>c790_live.max_draw_us) c790_live.max_draw_us=draw;
     if(total>c790_live.max_total_us) c790_live.max_total_us=total;
     return 1;
@@ -1775,7 +1788,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_frame_ticks,c790_frame_frequency,
             c790_live_data?c790_live_snapshot:
                 (c790_sequence_data?c790_sequence_snapshot:0),
-            c790_live_data?1u:5u};
+            c790_live_data?1u:5u,
+            c790_live_data?c790_live_present:0};
         return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
                !c790_latch_i2c_fatal;
     }
