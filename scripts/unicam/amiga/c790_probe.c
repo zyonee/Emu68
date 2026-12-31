@@ -23,7 +23,7 @@
 #include "c790_frame_report.h"
 #include "c790_runtime_audit.h"
 #include "c790_runtime_capture.h"
-#include "c790_restart_audit.h"
+#include "c790_restart_stage.h"
 
 static APTR dtbase;
 
@@ -927,9 +927,18 @@ static unsigned rt_guards(unsigned used)
     }
     return bad;
 }
-/* U11A: no CSI, bridge, PCIe or payload writes. I2C reads use the
+static int stage_memory_ok(void)
+{
+    uint32_t h0=rt_hash(C790_CAP_OFF),h1=rt_hash(C790_FRAME_SLOT2_OFF);
+    unsigned guards=rt_guards(0);
+    printf("STAGE_MEMORY slot0=%08lx slot1=%08lx guards=%u\n",
+        (unsigned long)h0,(unsigned long)h1,guards);
+    return h0==rt_boot.run_slot0_hash && h1==rt_boot.hash && !guards;
+}
+/* U11A: read-only audit; U11B optionally rehearses disabled descriptors.
+ * I2C reads use the
  * bounded temporary controller configuration and restore it afterwards. */
-static int restart_audit(void)
+static int restart_audit(int stage)
 {
     const struct c790_phy_ops p={read_le32,0,bridge_value,0,bridge_delay};
     const uint32_t marker[]={1};
@@ -1006,7 +1015,26 @@ static int restart_audit(void)
         (unsigned long)h0,(unsigned long)rt_boot.run_slot0_hash,
         (unsigned long)h1,(unsigned long)rt_boot.hash,guards);
     printf("RESTARTAUDIT result=%u; no DMA authorization.\n",ok?0u:1u);
-    return ok?0:20;
+    if(!ok || !stage) return ok?0:20;
+    const struct c790_phy_ops sp={read_le32,write_le32,bridge_value,0,bridge_delay};
+    const struct c790_rt_ops ops={&sp,rt_mapping_ok,0};
+    const struct c790_rt_report geom={.width=cap.width,.height=cap.height,
+        .vi=s[1].bridge[5]};
+    struct c790_stage_report sr=c790_stage_run(&ops,&rt_boot,&e,&l[2],&geom,stage_memory_ok);
+    for(unsigned j=0;j<2;++j) {
+        printf("STAGE %u kind=%u samples=%u\n",j,sr.kind[j],sr.samples[j]);
+        for(unsigned i=0;i<sr.samples[j];++i) {
+            const struct c790_rt_latch *v=&sr.latch[j][i];
+            printf("  LATCH %u CTRL=%08lx ADDR=%08lx:%08lx LEN=%08lx STRIDE=%08lx SIZE=%08lx STATUS=%08lx DEBUG=%08lx\n",
+                i,(unsigned long)v->ctrl,(unsigned long)v->hi,(unsigned long)v->lo,
+                (unsigned long)v->length,(unsigned long)v->stride,(unsigned long)v->size,
+                (unsigned long)v->status,(unsigned long)v->debug);
+        }
+    }
+    printf("RESTARTSTAGE result=%u writes=%u memory=%u; DMA never enabled.\n",
+        sr.result,sr.writes,sr.memory);
+    puts("Cold power-cycle before another descriptor experiment.");
+    return sr.result?20:0;
 }
 static int rt_prepare_memory(void)
 {
@@ -1302,7 +1330,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode==9) return restart_audit();
+    if (mode==9 || mode==10) return restart_audit(mode==10);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1390,15 +1418,16 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartstage = argc == 2 && c790_cli_match(argv[1], "RESTARTSTAGE");
     int restartaudit = argc == 2 && c790_cli_match(argv[1], "RESTARTAUDIT");
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE]");
         return 20;
     }
-    puts("C790Probe CM5-U11A");
+    puts("C790Probe CM5-U11B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1431,7 +1460,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit) {
+    if(runtimecapture || restartaudit || restartstage) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1440,7 +1469,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartaudit?9:8);
+        int rc=register_preflight(restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

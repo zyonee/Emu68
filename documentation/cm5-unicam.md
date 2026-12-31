@@ -2017,3 +2017,38 @@ No raw file is produced. No DMA authorization, even on a passing
 audit. This stage establishes whether the receiver and reserved
 memory retain the verified boot provenance under the shared
 mapping, before designing the runtime ownership and recovery path.
+
+### CM5-U11B: Disabled runtime descriptor rehearsal
+
+U11A hardware retained the exact U10D terminal, status, discard
+and memory evidence even when Indivision changed from 800x601 to
+720x577. RESTARTSTAGE repeats the entire U11A audit under the
+same diagnostic lock, then stages the current geometry into the
+first reserved slot with CTRL zero. It writes SIZE, LENGTH,
+STRIDE, ADDR1, then ADDR0, checking the unchanged historical
+status/debug/discards, muted bridge, live geometry, channel
+ownership and mapping before each write. No CTRL write, DMA
+enable, bridge transmitter enable, status clear, PCIe configuration,
+HVS or capture-memory write is made.
+
+Two stable readbacks must report the new descriptor fields and
+either the exact desired base (kind 1) or the exact previously
+validated terminal (kind 2). Kind 2 is evidence only, not DMA
+authorization. Stage 1 restores the boot geometry and programs
+the second slot's known BASE, never the previous terminal.
+Require two stable readbacks and unchanged hashes and guards.
+An unexpected address, changing geometry or ownership aborts
+without further register writes; do not retry before cold boot.
+Even on success use a cold boot for a subsequent experiment.
+
+Keep the U10D kernel, overlays and config.txt. Build C790Probe
+only. Once Workbench is loaded, run:
+
+    C:C790Probe RESTARTSTAGE > RetroNFS:Pistorm/CM5-U11B.txt
+
+Expected result=0 writes=10 memory=1. Each phase must have two
+samples and kind=1 or 2. Capture no raw file. Repeat on a separate
+cold boot with PAL Hires Interlace selected if available.
+Do not invoke RUNTIMECAPTURE. This stage distinguishes a
+geometry programming issue from an ambiguous address latch
+without enabling DMA under the shared aperture.

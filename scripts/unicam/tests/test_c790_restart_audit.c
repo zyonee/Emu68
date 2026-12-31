@@ -1,6 +1,99 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../amiga/c790_restart_audit.h"
+#include "../amiga/c790_restart_stage.h"
+static struct c790_rt_latch hw;
+static unsigned writes,mode,checks,memcalls;
+static uint32_t rd(uint32_t a)
+{
+    switch(a) {
+    case 0xf3114048:return 0x10000;
+    case 0xf311404c:return 0x10001;
+    case 0xf312002c:return 0;
+    case C790_CSI:return hw.status;
+    case C790_CSI+0x28:return hw.ctrl;
+    case C790_CSI+0x2c:return hw.lo;
+    case C790_CSI+0x3c:return hw.hi;
+    case C790_CSI+0x34:return hw.length;
+    case C790_CSI+0x30:return hw.stride;
+    case C790_CSI+0x40:return hw.size;
+    case C790_CSI+0x38:return hw.debug;
+    case C790_CSI+8:case C790_CSI+12:case C790_CSI+16:case C790_CSI+20:
+        return hw.discard[(a-C790_CSI-8)/4];
+    case C790_CSI+0x20:case C790_CSI+0x68:
+    case C790_CSI+0xa8:case C790_CSI+0xe8:return 0;
+    default:assert(0);return 0;
+    }
+}
+static void wr(uint32_t a,uint32_t v)
+{
+    const unsigned off[]={0x40,0x34,0x30,0x3c,0x2c};
+    assert(!hw.ctrl && writes<10 && a==C790_CSI+off[writes%5]);
+    ++writes;
+    switch(a-C790_CSI) {
+    case 0x40:hw.size=v;break;
+    case 0x34:hw.length=v;break;
+    case 0x30:hw.stride=v;break;
+    case 0x3c:assert(v==1);if(mode!=1) hw.hi=v;break;
+    case 0x2c:
+        assert(v==(writes==5?0x03b10000u:0x03b28000u));
+        if(mode!=1) hw.lo=v;
+        if(mode==2) ++hw.lo;
+        break;
+    default:assert(0);
+    }
+    if(mode==3 && writes==1) hw.ctrl=1;
+}
+static int bread(uint16_t a,unsigned bytes,uint32_t *v)
+{
+    (void)bytes;
+    switch(a) {
+    case 0x857f:*v=0xd0;break;
+    case 4:*v=0xe24;break;
+    case 0x238:case 0x410:case 0x8522:*v=0;break;
+    case 0x8520:*v=0x8f;break;
+    case 0x8582:*v=(mode==8 || (mode==9 && writes))?800:720;break;
+    case 0x8588:*v=mode==8?601:577;break;
+    default:assert(0);
+    }
+    return 1;
+}
+static void delay(unsigned d)
+{
+    assert(d==2);
+    if(mode==5) ++hw.debug;
+    if(mode==6) ++hw.discard[1];
+}
+static int mapping(void){++checks;return mode!=4 || writes==0;}
+static int memory_ok(void){++memcalls;return mode!=7;}
+static void test_stage(const struct c790_frame_report *f,
+                       const struct c790_restart_evidence *e,
+                       const struct c790_rt_latch *l)
+{
+    const struct c790_phy_ops p={rd,wr,bread,0,delay};
+    const struct c790_rt_ops o={&p,mapping,0};
+    for(mode=0;mode<=9;++mode) {
+        struct c790_rt_report g={.width=720,.height=577,.vi=0};
+        if(mode==8) {g.width=800;g.height=601;}
+        hw=*l;writes=checks=memcalls=0;
+        struct c790_stage_report r=c790_stage_run(&o,f,e,l,&g,memory_ok);
+        assert(writes==r.writes && checks);
+        if(mode==0 || mode==1 || mode==8) {
+            assert(!r.result && r.memory && memcalls==1 && writes==10);
+            assert(r.kind[0]==(mode==1?C790_STAGE_RETAINED:C790_STAGE_EXACT));
+            assert(r.kind[1]==r.kind[0]);
+            assert(hw.size==l->size && hw.stride==l->stride && hw.length==l->length);
+            assert(r.latch[0][0].size==((g.height<<16)|g.width));
+        } else {
+            assert(r.result && !r.memory && memcalls==(mode==7));
+            assert(writes==((mode==3 || mode==4 || mode==9)?1:mode==7?10:5));
+        }
+    }
+    mode=0;hw=*l;hw.ctrl=1;writes=memcalls=0;
+    const struct c790_rt_report g={.width=720,.height=577,.vi=0};
+    assert(c790_stage_run(&o,f,e,&hw,&g,memory_ok).result==C790_STAGE_GATE);
+    assert(!writes && !memcalls);
+    puts("CM5-U11B: disabled-only 720x577/800x601 staging, retained/exact pointer, restore, ownership, mapping, debug, discard and memory gates passed");
+}
 int main(void) {
     uint32_t f[]={0x00000007u,0x00000000u,0x3b000000u,0x00000320u,0x00000259u,0x00000960u,0x00170000u,0x0000008fu,0x00000000u,0x0000008fu,0x00000000u,0x00000320u,0x00000259u,0x00000000u,0x00000000u,0x00000000u,0x00000001u,0x00000142u,0x00000001u,0x00000001u,0x01800111u,0x00f43b9eu,0xa8ff0000u,0x00000001u,0x00000001u,0x00058098u,0x00000000u,0xe158c3e5u,0x03b1aa81u,0x00000001u,0x2000b201u,0x00010000u,0x00010001u,0x01800111u,0x00010123u,0xb2330000u,0x00000001u,0x0002aa08u,0x5479a5a5u,0x00000001u,0x00000001u,0x00000123u,0x00000259u,0x00000000u,0x00000000u,0x03b1aa81u,0x00000001u,0x00017000u,0x00000096u,0x00000003u,0x00000004u,0x00000004u,0x00000004u,0x00000000u,0x01800111u,0x00010123u,0xb2330000u,0x00000123u,0x0002aa08u,0x5479a5a5u,0x00000000u,0x01800111u,0x0002037cu,0x62440000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x01800111u,0x000305d5u,0xf9960000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x01800111u,0x0004082eu,0x84460000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x00000001u,0x000000f0u,0x000000f0u,0x00000000u,0x0004082eu,0x00f43b9eu,0x03b3e025u,0x00000001u,0x005bebf6u,0x00004ec6u,0x0000755au,0x00000259u,0x00058098u,0xe158c3e5u,0x00007156u,0x00000015u,0x00000078u,0x00000077u,0x00000000u,0x005b7a28u};
     uint32_t q[]={0x00000001u,0x00000000u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000343u,0x01800111u,0x00f43b9eu,0x00f53cabu,0x03b19d9du,0x00000001u,0x0000010du,0x0000010du,0x00027678u,0x3f615365u,0x00000000u,0xe158c3e5u,0x00000000u,0x00000001u,0x00000142u,0x00f63f04u,0x00000002u};
@@ -16,6 +109,7 @@ int main(void) {
         .length=frame.length>>4,.stride=frame.stride>>4,
         .size=(frame.height<<16)|frame.width,.status=0x01800111};
     assert(c790_audit_latch(&frame,&e,&l));
+    test_stage(&frame,&e,&l);
     ++l.debug;assert(!c790_audit_latch(&frame,&e,&l));--l.debug;
     ++l.lo;assert(!c790_audit_latch(&frame,&e,&l));--l.lo;
     l.ctrl=1;assert(!c790_audit_latch(&frame,&e,&l));l.ctrl=0;
