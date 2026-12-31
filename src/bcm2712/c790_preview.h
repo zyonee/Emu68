@@ -67,7 +67,9 @@ static inline uint16_t c790_preview_bgr888_to_rgb565(const volatile uint8_t *p)
 }
 /* Validate all bounds before reading source or touching destination.
  * The caller separately verifies the mailbox allocation and physical
- * non-overlap, and must have stopped capture and restored PCIe. */
+ * non-overlap. For a live boot snapshot the caller must block BME
+ * and establish CPU ownership of a completed slot before copying it;
+ * otherwise capture must be stopped and PCIe restored. */
 static inline int c790_preview_blit_pixels(const volatile uint8_t *src,
     uint32_t sw,uint32_t sh,uint32_t stride,uint32_t length,uint32_t expected,
     volatile uint8_t *dst,

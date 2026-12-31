@@ -1413,3 +1413,60 @@ Use the same eight overlays and cold boot. Export:
 Expect all U8B capture and presentation gates to pass. Compare
 combined max_blit_us and split timings to the U8B result; do not
 assume a full-rate live path merely because a single render is fast.
+
+## CM5-U8D: bounded live boot presentation
+
+U8C hardware validation: 60/60 frames, 12/12 snapshots, no guard
+errors and exact final preview. At 1920x1080 the maximum cached
+snapshot draw was 6336 us, independent readback 30837 us and
+snapshot copy 6488 us. Source cadence was about 19.58 ms, with
+eleven doubled gaps during snapshot handoffs. Move the draw into
+the capture handoff and defer physical readback until the end.
+
+Replace c790-boot-sequence with c790-boot-live; retain the other seven
+overlays. This is still a pre-guest experiment. It does not enable
+continuous CSI capture during AmigaOS or change any PCIe address
+or DMA window. The existing firmware splash is allocated earlier
+only for the explicit live trial with the original layout gates,
+and its allocation, pitch, dimensions and non-overlap are checked
+before drawing. Both overlays together disable live and sequence
+presentation. With live disabled the previous splash timing is
+unchanged.
+
+For each of 60 completed frames, verify the terminal pointer and
+quiet aperture, disable BME, copy a half-resolution BGR888 image
+into one CPU-owned heap buffer (at most 361200 bytes), render it
+using the existing byte-exact renderer, barrier, verify the aperture
+and terminal pointer again, then rearm. Source hashes are checked
+on every draw. Do not read the entire framebuffer on every frame.
+After capture stop, final guard scan and successful PCIe restoration,
+independently verify the last framebuffer hash and release the
+snapshot buffer before guest execution. Normal final full-resolution
+static preview and raw export remain unchanged.
+
+This is not a tear-free or frame-synchronized display pipeline;
+draws can miss source frame boundaries, and source content may
+not change during the finite capture. The report counts completed
+CPU draws, not physical HDMI vblanks. The c790-boot-live-result
+property reports version, result, attempted and shown, decimated
+dimensions, changes including first, maximum copy/draw/combined
+times, final source and destination hashes, verification time
+and splash dimensions. Result 0 means all 60 draws and final
+readback passed; 1 not ready, 2 layout, 3 allocation, 4 capture,
+5 draw or incomplete capture after a draw, 6 final verification.
+
+Cold boot with PPC and Paula HDMI disabled and export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8D.txt
+    C:C790Probe BOOTFRAME
+
+Expect live result=0, attempted=60, shown=60, final preview pass,
+rapid 60/60 with no fault, no guard errors, negative aperture
+blocked, PCIe restoration, and boot into Workbench. Observe any
+motion before the final still, colour correctness and boot delay.
+The raw export remains full resolution as USB:CM5-U8D.raw.
+If the boot path fails, cold power off and remove c790-boot-live;
+restore the sequence overlay to return to the previous trial.
+Host tests exercise both sampling periods, BME-off ordering,
+callback failure and final readback mismatch. Target build and
+hardware validation remain required.

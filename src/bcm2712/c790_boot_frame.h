@@ -16,6 +16,7 @@ struct c790_frame_mem {
     uint64_t (*ticks)(void);
     uint32_t (*frequency)(void);
     int (*snapshot)(unsigned slot,const struct c790_frame_report *r);
+    unsigned snapshot_period;
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -377,6 +378,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     struct c790_frame_context *c=arg;
     struct c790_frame_report *r=c->report;
     struct c790_capture *cap=&c->capture;
+    if(c->mem->snapshot && c->mem->snapshot_period!=1u &&
+       c->mem->snapshot_period!=5u) return 0;
     if(!c790_burst_observe(o,arg)) return 0;
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
@@ -458,9 +461,9 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         else r->run_first_ack_us=gap;
         prev=now;
         r->run_completed=n+1;
-        /* U8B: every fifth completed frame, stop bus mastering before
-         * CPU snapshot access. No new descriptor until the copy returns. */
-        if(c->mem->snapshot && (n+1u)%5u==0) {
+        /* U8B: every fifth frame; U8D: every frame. Stop BME before
+         * CPU access, and do not latch the next buffer until it returns. */
+        if(c->mem->snapshot && (n+1u)%c->mem->snapshot_period==0) {
             r->run_fault=9;
             if(!c790_burst_quiesce(c)) return 0;
             master=0;

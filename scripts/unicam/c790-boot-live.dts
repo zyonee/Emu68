@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Boot-only, bounded presentation during the isolated capture run. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-live = <1>;
+            };
+        };
+    };
+};
