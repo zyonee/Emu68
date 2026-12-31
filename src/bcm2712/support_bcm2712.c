@@ -1544,7 +1544,7 @@ static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
  * early. Never allocate or modeset while the PCIe aperture is narrowed. */
 static bool c790_early_logo;
-static bool c790_pipeline,c790_endurance;
+static bool c790_pipeline,c790_endurance,c790_fullres;
 static uint32_t c790_pipeline_hash[2];
 static uint8_t *c790_live_data;
 static struct c790_live_report c790_live;
@@ -1573,10 +1573,10 @@ static int c790_live_snapshot(unsigned slot,const struct c790_frame_report *f)
     const volatile uint8_t *src=(const volatile uint8_t *)(uintptr_t)
         BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+slot);
     uint32_t hash;
-    if(!c790_sequence_copy(src,f,c790_live_data,&hash)) return 0;
+    if(!c790_snapshot_copy(src,f,c790_live_data,&hash,c790_fullres)) return 0;
     uint64_t copied=bcm2712_cntpct();
-    c790_live.width=f->width/2u;
-    c790_live.height=(f->height+1u)/2u;
+    c790_live.width=c790_fullres?f->width:f->width/2u;
+    c790_live.height=c790_fullres?f->height:(f->height+1u)/2u;
     c790_live_pending_hash=hash;
     if(c790_pipeline) c790_pipeline_hash[slot==C790_FRAME_SLOT2_OFF]=hash;
     c790_live_copy_start=start;
@@ -1834,6 +1834,7 @@ static void c790_iso_boot(void)
     const bool live=c790_iso_marker(node,"c790-boot-live");
     c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
     c790_endurance=c790_pipeline && c790_iso_marker(node,"c790-boot-endurance");
+    c790_fullres=c790_pipeline && c790_iso_marker(node,"c790-boot-fullres");
     c790_live=(struct c790_live_report){.version=1,.result=C790_LIVE_NOT_READY};
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
@@ -1897,7 +1898,7 @@ static void c790_iso_boot(void)
         if(c790_early_logo) {
             c790_live.screen_width=fb_width;c790_live.screen_height=fb_height;
             c790_live.result=C790_LIVE_ALLOC;
-            c790_live_data=tlsf_malloc(tlsf,C790_SEQ_CAP);
+            c790_live_data=tlsf_malloc(tlsf,c790_fullres?C790_FULL_CAP:C790_SEQ_CAP);
             if(c790_live_data) c790_live.result=C790_LIVE_NOT_READY;
         }
     }
@@ -1973,12 +1974,12 @@ report:
              * copied while the pipeline ran. Capture is stopped, BAR
              * restored, and no new descriptor can touch this memory. */
             if(c790_pipeline &&
-               !c790_sequence_verify_pair(
+               !c790_snapshot_verify_pair(
                    (const volatile uint8_t *)(uintptr_t)
                        BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_CAP_OFF),
                    (const volatile uint8_t *)(uintptr_t)
                        BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_FRAME_SLOT2_OFF),
-                   &c790_frame_report,c790_live_data,c790_pipeline_hash))
+                   &c790_frame_report,c790_live_data,c790_pipeline_hash,c790_fullres))
                 c790_live.result=C790_LIVE_CAPTURE;
             uint64_t start=bcm2712_cntpct();
             if(c790_live.result==C790_LIVE_FINAL_VERIFY &&

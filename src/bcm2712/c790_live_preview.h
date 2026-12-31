@@ -14,14 +14,16 @@ struct c790_live_report {
     uint32_t verify_us,screen_width,screen_height;
 };
 /* This helper never accesses the DMA slot: source is the CPU-owned
- * decimated snapshot, copied with BME disabled. During presentation
+ * snapshot (full or decimated), copied with BME disabled. During presentation
  * the next DMA may be in flight inside the exact narrowed aperture. */
 static inline int c790_live_draw(const uint8_t *sample,
     unsigned width,unsigned height,uint32_t hash,
     volatile uint8_t *dst,struct c790_preview_report *p)
 {
     if(!((width==360u && (height==288u||height==289u)) ||
-         (width==400u && (height==300u||height==301u)))) return 0;
+         (width==400u && (height==300u||height==301u)) ||
+         (width==720u && (height==576u||height==577u)) ||
+         (width==800u && (height==600u||height==601u)))) return 0;
     return c790_preview_blit_pixels(sample,width,height,width*3u,
                                     width*height*3u,hash,dst,p);
 }

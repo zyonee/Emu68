@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Boot-only, full-resolution isolated pipeline qualification. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-fullres = <1>;
+            };
+        };
+    };
+};

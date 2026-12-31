@@ -1638,3 +1638,43 @@ containment halt. Target compilation and hardware validation
 remain pending. Actual guest-runtime capture also needs shared
 RP1 resource/address ownership and independent native/RTG display
 ownership; those are not established by this isolated test.
+
+### CM5-U9B: Full-resolution isolated presentation and guest handoff audit
+
+U9A hardware completed 240/240 frames and draws at 51.08 frames/s
+with zero guard errors, 19574–19583 us gaps, 9755 us peak combined
+copy/draw time, two line counter wraps and successful restoration.
+U9B retains that capture geometry and the isolated boot ownership
+model and adds an optional c790-boot-fullres overlay. It requires
+the live pipeline and preserves all existing containment gates.
+The full BGR888 CPU-owned snapshot is at most 1,442,400 bytes;
+copy all pixels, check the unchanged slot tail and verify both
+final snapshots against the stopped DMA slots. The decimated
+path and no-overlay behavior remain unchanged. Actual full-size
+cadence and performance must be hardware-qualified; a missed frame
+is still rejected rather than silently dropped.
+
+The case-insensitive RUNTIMEAUDIT command first validates the
+boot report and guest memory reservation, then reads the PCIe2
+inbound windows twice. It requires the known broad shared RAM
+window and MSI window, no other enabled windows and a stable link.
+Only then does it read the two stopped slots and compare each
+whole-slot hash against the boot report, with another mapping
+check afterwards. Repeat after normal guest activity. No DMA,
+CSI, PCIe configuration or display writes occur. This does not
+prove exclusive CSI ownership or authorize runtime DMA: those
+require a distinct runtime driver and native/RTG display handoff.
+
+Keep the U9A overlays and add c790-boot-fullres.dtbo. Leave PPC
+and Paula HDMI off for this isolated experiment. Cold boot, then:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U9B.txt
+    C:C790Probe RUNTIMEAUDIT >> USB:CM5-U9B.txt
+    C:C790Probe BOOTFRAME
+
+Expect 240/240 at full 720x577 (or the qualified input geometry),
+no guards/faults and successful verification. After normal
+guest work, repeat RUNTIMEAUDIT to a second log. A mismatch
+must not be treated as permission to start runtime capture.
+If full resolution misses cadence, remove just the fullres
+overlay and return to the qualified decimated pipeline.

@@ -20,6 +20,7 @@
 #include "c790_cli.h"
 #include "c790_pcie_audit.h"
 #include "c790_frame_report.h"
+#include "c790_runtime_audit.h"
 
 static APTR dtbase;
 
@@ -529,6 +530,7 @@ static int dma_audit(void)
     dump_prop(key,"c790-boot-live",0);
     dump_prop(key,"c790-boot-pipeline",0);
     dump_prop(key,"c790-boot-endurance",0);
+    dump_prop(key,"c790-boot-fullres",0);
     {
         ULONG n;
         const unsigned char *p=property(key,"c790-boot-live-result",&n);
@@ -766,38 +768,74 @@ static int dma_audit(void)
     return c790_pcie_audit_same(&a,&b)&&(a.status&0x30u)==0x30u?0:20;
 }
 
-/* Only export an already completed boot capture; no device writes. */
-static int export_boot_frame(void)
+/* Only read the reserved slots after the complete boot containment,
+ * stop and restoration proof. No guest-runtime device writes. */
+static int validated_boot_frame(uint32_t *base,struct c790_frame_report *r)
 {
-    uint32_t base,hash=2166136261u;
-    struct c790_frame_report r;
     ULONG n;
     const unsigned char *p;
     const uint32_t marker[]={1};
-    if(dma_info(&base) || base!=0x3b000000u) return 20;
+    if(dma_info(base) || *base!=0x3b000000u) return 0;
     APTR key=open_key("/emu68");
     int ok=match_cells(key,"c790-boot-frame",marker,1);
     p=property(key,"c790-boot-frame-result",&n);
-    ok=ok && c790_frame_decode(p,n,&r) && c790_frame_export_ok(&r);
+    ok=ok && c790_frame_decode(p,n,r) && c790_frame_export_ok(r);
     p=property(key,"c790-aperture-negative-result",&n);
     ok=ok && p && n==88 && c790_dma_be32(p)==1 && c790_dma_be32(p+4)==9;
     p=property(key,"c790-isolation-result",&n);
     ok=ok && p && n==88 && c790_dma_be32(p)==1 && !c790_dma_be32(p+4) &&
         c790_dma_be32(p+12)==c790_dma_be32(p+20) && !memcmp(p+28,p+68,20);
     close_key(key);
-    if(!ok) { puts("No validated boot frame; no RAM read or raw file."); return 20; }
+    return ok;
+}
+static int runtime_audit(void)
+{
+    uint32_t base;
+    struct c790_frame_report r;
+    struct c790_pcie_audit a,b,c;
+    if(!validated_boot_frame(&base,&r)) {
+        puts("RUNTIMEAUDIT: no validated stopped boot capture; no slot access.");
+        return 20;
+    }
+    c790_pcie_audit_read(&a,read_le32);
+    c790_pcie_audit_read(&b,read_le32);
+    if(!c790_runtime_mapping_ok(&a,&b)) {
+        puts("RUNTIMEAUDIT: shared RP1 mapping mismatch; no slot access.");
+        return 20;
+    }
+    uint32_t h0=c790_runtime_slot_hash(
+        (const volatile uint8_t *)(uintptr_t)(base+C790_CAP_OFF),C790_FRAME_SLOT_LEN);
+    uint32_t h1=c790_runtime_slot_hash(
+        (const volatile uint8_t *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),C790_FRAME_SLOT_LEN);
+    c790_pcie_audit_read(&c,read_le32);
+    int ok=c790_runtime_mapping_ok(&a,&c) && h0==r.run_slot0_hash && h1==r.hash;
+    printf("RUNTIMEAUDIT mapping=%u slot0=%08lx expected=%08lx slot1=%08lx expected=%08lx result=%u\n",
+        (unsigned)c790_runtime_mapping_ok(&a,&c),
+        (unsigned long)h0,(unsigned long)r.run_slot0_hash,
+        (unsigned long)h1,(unsigned long)r.hash,ok?0u:1u);
+    puts("Read-only stopped-slot audit; shared runtime DMA and display ownership not authorized.");
+    return ok?0:20;
+}
+static int export_boot_frame(void)
+{
+    uint32_t base;
+    struct c790_frame_report r;
+    if(!validated_boot_frame(&base,&r)) {
+        puts("No validated boot frame; no RAM read or raw file."); return 20;
+    }
     const volatile unsigned char *buf=(const volatile unsigned char *)(uintptr_t)
         (base+C790_FRAME_SLOT2_OFF);
-    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;++i) hash=(hash^buf[i])*16777619u;
-    if(hash!=r.hash) { puts("Boot frame hash changed; no raw output."); return 20; }
-    FILE *f=fopen("USB:CM5-U9A.raw","wb");
+    if(c790_runtime_slot_hash(buf,C790_FRAME_SLOT_LEN)!=r.hash) {
+        puts("Boot frame hash changed; no raw output."); return 20;
+    }
+    FILE *f=fopen("USB:CM5-U9B.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U9A.raw.");
+    puts("Verified boot capture saved to USB:CM5-U9B.raw.");
     puts("Capture memory order: BGR888; raw bytes unchanged.");
     return 0;
 }
@@ -1061,13 +1099,14 @@ int main(int argc, char **argv)
     int rxphy = argc == 2 && c790_cli_match(argv[1], "RXPHY");
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
+    int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT]");
         return 20;
     }
-    puts("C790Probe CM5-U9A");
+    puts("C790Probe CM5-U9B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1101,6 +1140,7 @@ int main(int argc, char **argv)
     if (dmainfo) return dma_info(NULL);
     if (dmaaudit) return dma_audit();
     if (bootframe) return export_boot_frame();
+    if (runtimeaudit) return runtime_audit();
     if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture)
         return register_preflight(capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 

@@ -596,6 +596,7 @@ int main(void)
     {
         static _Alignas(8) uint8_t input[C790_FRAME_SLOT_LEN+1u];
         static uint8_t reference[C790_SEQ_CAP];
+        static _Alignas(8) uint8_t full[C790_FULL_CAP+2u];
         for(unsigned w=720;w<=800;w+=80)
             for(unsigned odd=0;odd<2;++odd)
                 for(unsigned unaligned=0;unaligned<2;++unaligned) {
@@ -616,9 +617,28 @@ int main(void)
                     assert(c790_sequence_copy(src,&f,sample,&hash));
                     assert(!memcmp(reference,sample,n));
                     assert(hash==c790_preview_hash(reference,n,1,n));
+                    const unsigned bytes=f.stride*h;
+                    for(unsigned off=0;off<2;++off) {
+                        memset(full,0xee,sizeof full);
+                        assert(c790_snapshot_copy(src,&f,full+off,&hash,1));
+                        assert(!memcmp(src,full+off,bytes));
+                        assert(hash==c790_preview_hash(src,bytes,1,bytes));
+                        assert(full[off+bytes]==0xee);
+                        if(off) assert(full[0]==0xee);
+                        uint32_t expected[2]={hash,hash};
+                        assert(c790_snapshot_verify_pair(src,src,&f,full+off,expected,1));
+                        expected[1]^=1;
+                        assert(!c790_snapshot_verify_pair(src,src,&f,full+off,expected,1));
+                        struct c790_preview_report q={.version=1,.width=800,
+                            .height=600,.pitch=1604,.bytes=sizeof display};
+                        assert(c790_live_draw(full+off,w,h,hash,display,&q));
+                        assert(c790_preview_verify(display,&q));
+                    }
                     src[f.length-1u]^=1u;
                     assert(!c790_sequence_copy(src,&f,sample,&hash));
+                    assert(!c790_snapshot_copy(src,&f,full,&hash,1));
                 }
+        puts("CM5-U9B: full-resolution BGR copy, alignment, byte bounds, pair hashes, draw and tail rejection passed");
         puts("CM5-U8E: wide snapshot copy matches scalar reference, both widths/heights/alignments, final tail corruption rejected");
     }
     /* Reject a corrupt tail, validate half-resolution BGR and render it. */

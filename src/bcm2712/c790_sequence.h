@@ -8,14 +8,15 @@
 #include "../../scripts/unicam/amiga/c790_capture.h"
 #define C790_SEQ_COUNT (C790_RUN_FRAMES/5u)
 #define C790_SEQ_CAP (400u*301u*3u)
+#define C790_FULL_CAP (800u*601u*3u)
 enum { C790_SEQ_PASS, C790_SEQ_NOT_READY, C790_SEQ_ALLOC,
        C790_SEQ_CAPTURE, C790_SEQ_DISPLAY };
 struct c790_sequence_report {
     uint32_t version,result,captured,shown,width,height,distinct;
     uint32_t max_copy_us,max_blit_us,first_hash,last_hash;
 };
-static inline int c790_sequence_copy(const volatile uint8_t *src,
-    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash)
+static inline int c790_snapshot_copy(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash,unsigned full)
 {
     if(!src || !dst || !hash || !f || f->length!=C790_FRAME_SLOT_LEN ||
        !((f->width==720u && (f->height==576u||f->height==577u)) ||
@@ -36,6 +37,30 @@ static inline int c790_sequence_copy(const volatile uint8_t *src,
     for(;i<f->length;++i)
         if(src[i]!=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)))) return 0;
     uint32_t v=2166136261u;
+    if(full) {
+        /* Both qualified widths have no row padding. Copy full BGR888
+         * into CPU-owned storage; do not copy the guard tail. */
+        const unsigned bytes=f->stride*f->height;
+        unsigned j=0;
+        if(!(((uintptr_t)src|(uintptr_t)dst)&7u)) {
+            for(;bytes-j>=8u;j+=8u) {
+                uint64_t raw=*(const volatile c790_preview_u64 *)(src+j);
+                *(c790_preview_u64 *)(dst+j)=raw;
+                uint64_t word=c790_preview_le64(raw);
+                for(unsigned k=0;k<8;++k) {
+                    v=(v^(uint8_t)word)*16777619u;
+                    word>>=8;
+                }
+            }
+        }
+        for(;j<bytes;++j) {
+            uint8_t pixel=src[j];
+            dst[j]=pixel;
+            v=(v^pixel)*16777619u;
+        }
+        *hash=v;
+        return 1;
+    }
     for(unsigned y=0;y<h;++y) {
         const volatile uint8_t *row=src+2u*y*f->stride;
         unsigned x=0;
@@ -67,15 +92,26 @@ static inline int c790_sequence_copy(const volatile uint8_t *src,
     *hash=v;
     return 1;
 }
+static inline int c790_sequence_copy(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash)
+{
+    return c790_snapshot_copy(src,f,dst,hash,0);
+}
 /* Validate the two final snapshots against stopped, immutable slots.
  * Caller must establish capture stop and the original restoration gates. */
+static inline int c790_snapshot_verify_pair(const volatile uint8_t *slot0,
+    const volatile uint8_t *slot1,const struct c790_frame_report *f,
+    uint8_t *scratch,const uint32_t expected[2],unsigned full)
+{
+    uint32_t hash;
+    return expected && c790_snapshot_copy(slot0,f,scratch,&hash,full) &&
+        hash==expected[0] && c790_snapshot_copy(slot1,f,scratch,&hash,full) &&
+        hash==expected[1];
+}
 static inline int c790_sequence_verify_pair(const volatile uint8_t *slot0,
     const volatile uint8_t *slot1,const struct c790_frame_report *f,
     uint8_t *scratch,const uint32_t expected[2])
 {
-    uint32_t hash;
-    return expected && c790_sequence_copy(slot0,f,scratch,&hash) &&
-        hash==expected[0] && c790_sequence_copy(slot1,f,scratch,&hash) &&
-        hash==expected[1];
+    return c790_snapshot_verify_pair(slot0,slot1,f,scratch,expected,0);
 }
 #endif

@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../amiga/c790_pcie_audit.h"
+#include "../amiga/c790_runtime_audit.h"
 
 static unsigned reads;
 static uint32_t rd(uint32_t a)
@@ -38,6 +38,21 @@ int main(void)
     assert(c790_pcie_bar_size(21)==0x1000000000ULL);
     for(unsigned i=22;i<28;++i) assert(!c790_pcie_bar_size(i));
     for(unsigned i=28;i<32;++i) assert(c790_pcie_bar_size(i)==(4096ULL<<(i-28)));
+    a=(struct c790_pcie_audit){.misc=0xa8263480,.status=0x30,
+        .revision=0x500,.bar={{0xfffff01c,0xff,0x00130001,0x10},
+                            {0x15,0x10,1,0}}};
+    b=a; assert(c790_runtime_mapping_ok(&a,&b));
+    b.bar[1].lo^=1; assert(!c790_runtime_mapping_ok(&a,&b));
+    a=b; assert(!c790_runtime_mapping_ok(&a,&b));
+    a.bar[1].lo=0x15;
+    b=a; b.bar[9].remap_hi=1; assert(!c790_runtime_mapping_ok(&a,&b));
+    a=b; assert(!c790_runtime_mapping_ok(&a,&b));
+    a.bar[9].remap_hi=0; a.status=0x10; b=a;
+    assert(!c790_runtime_mapping_ok(&a,&b));
+    const uint8_t bytes[]={0x61,0x62,0x63};
+    assert(c790_runtime_slot_hash(bytes,3)==0x1a47e90bu);
+    assert(c790_runtime_slot_hash(bytes,0)==2166136261u);
+    puts("CM5-U9B: shared mapping identity, unstable/invalid mapping rejection and stopped-slot hash passed");
     puts("CM5-U5C: 44 read-only register offsets, window sizes and snapshot consistency passed");
     return 0;
 }
