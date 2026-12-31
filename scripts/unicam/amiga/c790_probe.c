@@ -10,6 +10,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <stdio.h>
+#include <errno.h>
 #include <stdint.h>
 #include <string.h>
 #include "c790_i2c_probe.h"
@@ -981,15 +982,29 @@ static int restart_live(const struct c790_restart_evidence *e,
        !c790_rt_same_latch(&final,&r.final) || !c790_rt_quiet(&p)) {
         puts("No export; cold power-cycle before any further tests.");return 20;
     }
-    char path[80];
-    snprintf(path,sizeof path,"RetroNFS:Pistorm/CM5-U11C-%lux%lu.raw",
-        (unsigned long)g->width,(unsigned long)g->height);
+    /* Save locally: the U11C hardware capture passed all DMA checks,
+     * but opening the NFS output failed. Do not mix capture success
+     * with network export; let AmigaDOS Copy transfer a closed file. */
+    const char *path="RAM:CM5-U11C.1.raw";
     FILE *f=fopen(path,"wb");
-    if(!f) {puts("Cannot open raw output; cold power-cycle.");return 20;}
+    if(!f) {
+        printf("RAW_OPEN failed path=%s errno=%d; cold power-cycle.\n",path,errno);
+        return 20;
+    }
     unsigned n=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                 1,C790_FRAME_SLOT_LEN,f);
-    if(fclose(f)!=0 || n!=C790_FRAME_SLOT_LEN) return 20;
-    printf("Verified frame saved to %s; cold power-cycle.\n",path);
+    int write_error=ferror(f),write_errno=write_error?errno:0;
+    int close_result=fclose(f),close_errno=close_result?errno:0;
+    if(write_error || close_result || n!=C790_FRAME_SLOT_LEN) {
+        printf("RAW_WRITE failed bytes=%lu expected=%lu write_error=%d errno=%d close=%d close_errno=%d\n",
+            (unsigned long)n,(unsigned long)C790_FRAME_SLOT_LEN,
+            write_error,write_errno,close_result,close_errno);
+        remove(path);
+        puts("Incomplete local output; cold power-cycle.");
+        return 20;
+    }
+    printf("RAW_SAVED path=%s bytes=%lu; copy before cold power-cycle.\n",
+        path,(unsigned long)n);
     return 0;
 }
 /* U11A: read-only audit; U11B optionally rehearses disabled descriptors.
@@ -1487,7 +1502,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U11C");
+    puts("C790Probe CM5-U11C.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

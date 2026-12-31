@@ -2097,3 +2097,29 @@ Use the log's actual line count and stride when decoding. A
 failure never exports RAM, and any uncertain stop prevents even
 a buffer scan. Cold power-cycle after every attempt. Do not retry
 in the same session, even if output redirection/export fails.
+
+### CM5-U11C.1: Separate validated capture from NFS export
+
+U11C hardware at 800x601 proved a fresh 536-line guest-runtime
+capture with exactly 321600 changed words, terminal address
+00000001:03b23a0f, zero tail and guard changes and original
+slot1 hash e158c3e5. It stopped and muted successfully. Only
+opening the raw output file failed. The subsequent PAL log
+reported the very same boot-provenance debug counter and the
+runtime terminal; the stopped-state rejection was correct.
+A genuine cold power-cycle is mandatory between attempts.
+
+Leave the kernel, overlays, config, DMA path, safety gates and
+raw data format unchanged. Save the verified full slot to
+RAM:CM5-U11C.1.raw instead, distinguish open/write/close errors,
+and report the actual byte count. Remove incomplete files.
+Copy the closed file to NFS using AmigaDOS before turning off
+the machine. Only transfer when the command reports RAW_SAVED
+and bytes=1507328. For example, on a fresh cold boot:
+
+    C:C790Probe RESTARTCAPTURE > RetroNFS:Pistorm/CM5-U11C.1.txt
+    Copy RAM:CM5-U11C.1.raw RetroNFS:Pistorm/CM5-U11C.1-800x601.raw
+
+For the PAL trial, power off and back on, select PAL Hires
+Interlace, then use a distinct log and destination filename.
+Do not rerun capture if Copy fails; retry Copy itself.
