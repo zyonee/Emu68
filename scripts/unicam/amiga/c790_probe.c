@@ -11,6 +11,7 @@
 #include <proto/dos.h>
 #include <stdio.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include "c790_i2c_probe.h"
@@ -25,6 +26,7 @@
 #include "c790_runtime_audit.h"
 #include "c790_runtime_capture.h"
 #include "c790_restart_live.h"
+#include "c790_view_snapshot.h"
 
 static APTR dtbase;
 
@@ -965,7 +967,7 @@ static int restart_save_raw(const char *path,unsigned off)
 static int rt_prepare_pair_memory(void);
 static int rt_prepare_memory(void);
 static int restart_live(const struct c790_restart_evidence *e,
-    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair)
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,unsigned view)
 {
     const struct c790_phy_ops p={read_le32,write_le32,bridge_value,
         bridge_set_value,bridge_delay};
@@ -1045,6 +1047,28 @@ static int restart_live(const struct c790_restart_evidence *e,
        !second_ok || !rt_mapping_ok() ||
        !c790_rt_same_latch(&final,&r.final) || !c790_rt_quiet(&p)) {
         puts("No export; cold power-cycle before any further tests.");return 20;
+    }
+    if(view) {
+        const size_t size=c790_view_size(g->width,g->height);
+        uint8_t *rgb=size?malloc(size):NULL;
+        if(!rgb) {
+            puts("VIEW: snapshot allocation failed; cold power-cycle.");return 20;
+        }
+        const int copied=c790_view_copy(rgb,size,
+            (const volatile uint8_t *)(uintptr_t)(rt_base+C790_FRAME_SLOT2_OFF),
+            C790_FRAME_SLOT_LEN,g->width,g->height,other);
+        c790_rt_snapshot(&p,&final);
+        const int valid=copied && rt_mapping_ok() && c790_rt_quiet(&p) &&
+            c790_rt_same_latch(&final,&r.final) && !rt_guards(1) &&
+            rt_hash(C790_FRAME_SLOT2_OFF)==other;
+        int rc=20;
+        if(valid) {
+            printf("VIEW_SNAPSHOT bytes=%lu slot1_hash=%08lx verified=1\n",
+                   (unsigned long)size,(unsigned long)other);
+            rc=c790_view_present(rgb,g->width,g->height);
+        } else puts("VIEW: snapshot verification failed; no display.");
+        free(rgb);
+        return rc;
     }
     if(!pair) return restart_save_raw("RAM:CM5-U11C.1.raw",C790_CAP_OFF);
     const char *path0=pair==3?"RAM:CM5-U12C-slot0.raw":pair==2?"RAM:CM5-U12B-slot0.raw":"RAM:CM5-U12A-slot0.raw";
@@ -1142,7 +1166,7 @@ static int restart_audit(int stage)
     const struct c790_rt_ops ops={&sp,rt_mapping_ok,0};
     const struct c790_rt_report geom={.width=cap.width,.height=cap.height,
         .vi=s[1].bridge[5]};
-    if(stage>=2) return restart_live(&e,&l[2],&geom,(unsigned)(stage-2));
+    if(stage>=2) return restart_live(&e,&l[2],&geom,stage==6?2u:(unsigned)(stage-2),stage==6);
     struct c790_stage_report sr=c790_stage_run(&ops,&rt_boot,&e,&l[2],&geom,stage_memory_ok);
     for(unsigned j=0;j<2;++j) {
         printf("STAGE %u kind=%u samples=%u\n",j,sr.kind[j],sr.samples[j]);
@@ -1462,7 +1486,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode>=9 && mode<=14) return restart_audit(mode-9);
+    if (mode>=9 && mode<=15) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1550,6 +1574,7 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartview = argc == 2 && c790_cli_match(argv[1], "RESTARTVIEW");
     int restartlong = argc == 2 && c790_cli_match(argv[1], "RESTARTLONG");
     int restartrun = argc == 2 && c790_cli_match(argv[1], "RESTARTRUN");
     int restartpair = argc == 2 && c790_cli_match(argv[1], "RESTARTPAIR");
@@ -1559,11 +1584,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW]");
         return 20;
     }
-    puts("C790Probe CM5-U12C");
+    puts("C790Probe CM5-U13A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1596,7 +1621,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong) {
+    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1605,7 +1630,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

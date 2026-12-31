@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../amiga/c790_view_snapshot.h"
+
+static uint32_t hash(const uint8_t *p,size_t n)
+{
+    uint32_t h=2166136261u;
+    for(size_t i=0;i<n;++i) h=(h^p[i])*16777619u;
+    return h;
+}
+
+int main(void)
+{
+    const unsigned modes[][2]={{720,576},{720,577},{800,600},{800,601}};
+    uint8_t *src=malloc(C790_FRAME_SLOT_LEN);
+    assert(src);
+    for(unsigned m=0;m<4;++m) {
+        unsigned w=modes[m][0],h=modes[m][1];
+        size_t size=c790_view_size(w,h);
+        assert(size==(size_t)w*h*3);
+        uint8_t *dst=malloc(size+2);
+        assert(dst);
+        memset(src,0x5a,C790_FRAME_SLOT_LEN);
+        memset(dst,0xcc,size+2);
+        for(unsigned y=0;y<h;++y)
+            for(unsigned x=0;x<w;++x) {
+                size_t at=((size_t)y*w+x)*3;
+                src[at]=(uint8_t)x;
+                src[at+1]=(uint8_t)y;
+                src[at+2]=(uint8_t)(x+y+73u);
+            }
+        uint32_t expected=hash(src,C790_FRAME_SLOT_LEN);
+        assert(!c790_view_copy(dst+1,size-1,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN-1,w,h,expected));
+        assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w+1,h,expected));
+        assert(!c790_view_copy(NULL,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        for(size_t i=0;i<size+2;++i) assert(dst[i]==0xcc);
+        assert(c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        assert(dst[0]==0xcc && dst[size+1]==0xcc);
+        for(size_t i=0;i<size;i+=3) {
+            assert(dst[i+1]==src[i+2]);
+            assert(dst[i+2]==src[i+1]);
+            assert(dst[i+3]==src[i]);
+        }
+        assert(hash(src,C790_FRAME_SLOT_LEN)==expected);
+        src[C790_FRAME_SLOT_LEN-1]^=1; /* tail included in verification */
+        assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        src[C790_FRAME_SLOT_LEN-1]^=1;
+        src[size/2]^=1;
+        assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        free(dst);
+    }
+    assert(!c790_view_size(0,0));
+    assert(!c790_view_size(65535,65535));
+    free(src);
+    puts("CM5-U13A: four geometries, BGR to RGB, source isolation, bounds and full-slot hash rejection passed");
+    return 0;
+}

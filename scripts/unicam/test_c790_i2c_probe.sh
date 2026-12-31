@@ -28,3 +28,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_runt
 "$tmp/runtime"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_restart_audit.c -o "$tmp/restart_audit"
 "$tmp/restart_audit"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_view_snapshot.c -o "$tmp/view"
+"$tmp/view"

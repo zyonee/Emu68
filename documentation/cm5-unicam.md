@@ -2246,3 +2246,48 @@ full with zero guard/tail changes. Copy only after both RAW_SAVED
 messages. Repeat with PAL Hires on a separate cold boot and
 distinct destination filenames. If any counter or latch gate
 fails, preserve the log and do not retry in the same boot.
+
+### CM5-U13A: Stopped-frame RTG presentation
+
+U12C hardware passed both 800x601 and 720x577: 120 validated
+frames, 119 retained-pointer queues, one line-counter wrap,
+60 completions per slot, full final slots and zero tail/guard
+changes. These are bounded DMA tests, not continuous scanout.
+
+RESTARTVIEW uses the existing eight-frame RESTARTRUN capture
+and all of its boot, mapping, stopped-state, slot and guard
+checks. After DMA stops and the bridge is muted, copy the last
+complete frame (slot1) into a separately allocated packed
+RGB888 CPU buffer. Convert BGR888 explicitly and hash the full
+source slot as it is copied, including the sentinel tail.
+Repeat mapping, latch, quiet, guard and slot hash checks
+before presentation. No partially validated snapshot can be
+displayed. The window never refers to reserved DMA memory.
+
+Open a fixed 1:1 preview on the Workbench public screen via
+Intuition and the public CyberGraphX V41 pixel-array API.
+Require a sufficiently large 15/16/24/32-bit RTG screen.
+No direct framebuffer, HVS, HDMI, or kernel changes; no
+retargeting of the OS bitmap, no custom screenmode, no
+scaling. Refresh uses the private snapshot after DMA has
+stopped. Close the window or Ctrl-C to release resources.
+The WritePixelArray return count is diagnostic only; visually
+verify the image. No NFS/raw export is required for this command.
+
+Use the same kernel and configuration as U12C. Keep PPC and
+Paula off and cold power-cycle before each capture. Select a
+native PAL Hires screen with visible coloured content, then
+launch from a shell while that screen is visible. The preview
+explicitly brings the RTG Workbench to the front. Example:
+
+    C:C790Probe RESTARTVIEW > RAM:CM5-U13A-PAL.txt
+    Copy RAM:CM5-U13A-PAL.txt RetroNFS:CM5-U13A-PAL.txt
+
+Close the preview before copying the log. Inspect correct
+colours, geometry, repaint on uncover, and restored Workbench
+operation. An otherwise black native source should produce
+a black preview, not fail. Each run consumes the existing boot
+qualification and requires a fresh cold boot for another run.
+No continuous video, DMA-to-display overlap, or automatic
+RTG/native switching is claimed yet. Shared aperture risks
+remain unchanged.
