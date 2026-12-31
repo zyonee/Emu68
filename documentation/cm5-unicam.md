@@ -1983,3 +1983,37 @@ Keep the U10C configuration and add c790-boot-restart-pair.
 Cold boot, then C:C790Probe DMAAUDIT > RetroNFS:Pistorm/CM5-U10D.txt.
 Do not invoke RUNTIMECAPTURE. If boot halts, cold power-cycle
 with the preceding known-working configuration before further tests.
+
+### CM5-U11A: Same-boot restart provenance and runtime preflight
+
+U10D on CM5 with 800x601 input proved a partial first frame of
+269 lines, followed by 601/601 lines at the exact second-slot
+terminal pointer. Both restored hashes, all guards and shared
+PCIe aperture restoration passed; 240/240 preview frames completed.
+The retained address readback is not proof of the next descriptor.
+Linux's RP1 CSI2 driver explicitly describes ADDR0 as the trigger
+for the double-buffered descriptor fields. Do not waive the shared
+aperture safety gate merely because an isolated restart passed.
+
+RESTARTAUDIT requires the U10D markers and full same-boot evidence
+from the isolation, boot frame, restart, capture and pair reports.
+It rejects inconsistent debug/terminal addresses, unsupported
+geometry, stale or failed evidence, live channel ownership,
+mapping drift, changing latch state, corrupted slot hashes or
+guards. The new operation uses no CSI, PCIe configuration,
+bridge configuration, capture RAM or display writes. Bridge
+observations use the existing bounded and restoring I2C transport
+(which temporarily configures the controller). The CSI and
+bridge diagnostic lock is shared with RUNTIMECAPTURE. Legacy
+mutating diagnostics are excluded while the U10D marker is active.
+
+Keep U10D kernel, overlays and config.txt. Build only C790Probe.
+Run after Workbench is loaded, and again after normal guest activity:
+
+    C:C790Probe RESTARTAUDIT > RetroNFS:Pistorm/CM5-U11A.txt
+    C:C790Probe RESTARTAUDIT >> RetroNFS:Pistorm/CM5-U11A.txt
+
+No raw file is produced. No DMA authorization, even on a passing
+audit. This stage establishes whether the receiver and reserved
+memory retain the verified boot provenance under the shared
+mapping, before designing the runtime ownership and recovery path.

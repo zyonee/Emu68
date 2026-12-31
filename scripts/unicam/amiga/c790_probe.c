@@ -23,6 +23,7 @@
 #include "c790_frame_report.h"
 #include "c790_runtime_audit.h"
 #include "c790_runtime_capture.h"
+#include "c790_restart_audit.h"
 
 static APTR dtbase;
 
@@ -926,6 +927,87 @@ static unsigned rt_guards(unsigned used)
     }
     return bad;
 }
+/* U11A: no CSI, bridge, PCIe or payload writes. I2C reads use the
+ * bounded temporary controller configuration and restore it afterwards. */
+static int restart_audit(void)
+{
+    const struct c790_phy_ops p={read_le32,0,bridge_value,0,bridge_delay};
+    const uint32_t marker[]={1};
+    uint32_t q[25],pair[19],r[61];
+    struct c790_restart_evidence e={0};
+    ULONG n;
+    APTR key=open_key("/emu68");
+    int ok=match_cells(key,"c790-boot-restart-pair",marker,1) &&
+        !property(key,"enable-ppc",&n) && !property(key,"c790-runtime-capture",&n);
+    const unsigned char *v=property(key,"c790-boot-restart-capture-result",&n);
+    ok=ok && c790_audit_cells(v,n,q,25);
+    v=property(key,"c790-boot-restart-pair-result",&n);
+    ok=ok && c790_audit_cells(v,n,pair,19);
+    v=property(key,"c790-boot-restart-result",&n);
+    ok=ok && c790_audit_cells(v,n,r,61);
+    close_key(key);
+    if(!ok || !validated_boot_frame(&rt_base,&rt_boot) ||
+       !c790_audit_proof(&rt_boot,q,pair,r,&e)) {
+        puts("RESTARTAUDIT: no complete U10D boot proof; no CSI or RAM access.");
+        return 20;
+    }
+    printf("BOOT_PROOF first=%lu second=%lu debug=%08lx end=%08lx:%08lx\n",
+        (unsigned long)e.first_lines,(unsigned long)e.second_lines,
+        (unsigned long)e.debug,(unsigned long)e.hi,(unsigned long)e.lo);
+    c790_pcie_audit_read(&rt_mapping,read_le32);
+    if(!rt_mapping_ok()) {puts("RESTARTAUDIT: mapping mismatch.");return 20;}
+    struct c790_rx_snapshot clocks=c790_read_clocks(p.read);
+    if(!c790_sys_active(clocks.sys)||!c790_clock_active(clocks.mipi) ||
+       p.read(0xf3120004u)!=1 ||
+       p.read(0xf3114000u)!=0x3132302au ||
+       p.read(0xf3114004u)!=0 || !(p.read(0xf3114008u)&1u) ||
+       p.read(0xf3114040u)!=1 || p.read(0xf3114044u)!=1) {
+        puts("RESTARTAUDIT: receiver clock/ownership gate.");return 20;
+    }
+    struct c790_rt_latch l[3]={{0}};
+    struct c790_rt_initial s[2]={{0}};
+    struct c790_capture cap={.base=rt_base,.length=C790_FRAME_SLOT_LEN};
+    for(unsigned i=0;i<2;++i) {
+        c790_rt_snapshot(&p,&l[i]);
+        c790_rt_sample_initial(&p,&s[i]);
+        printf("SAMPLE %u failures=%08lx ctrl=%08lx addr=%08lx:%08lx debug=%08lx status=%08lx len=%08lx stride=%08lx size=%08lx\n",
+            i,(unsigned long)s[i].failures,(unsigned long)l[i].ctrl,
+            (unsigned long)l[i].hi,(unsigned long)l[i].lo,(unsigned long)l[i].debug,
+            (unsigned long)l[i].status,(unsigned long)l[i].length,
+            (unsigned long)l[i].stride,(unsigned long)l[i].size);
+        printf("  DISCARD=%08lx/%08lx/%08lx/%08lx BRIDGE mask=%03lx link=%02lx/%02lx m=%02lx tx=%08lx conf=%04lx VI=%02lx %lux%lu\n",
+            (unsigned long)l[i].discard[0],(unsigned long)l[i].discard[1],
+            (unsigned long)l[i].discard[2],(unsigned long)l[i].discard[3],
+            (unsigned long)s[i].valid_bridge,(unsigned long)s[i].bridge[4],
+            (unsigned long)s[i].bridge[8],(unsigned long)s[i].bridge[0],
+            (unsigned long)s[i].bridge[2],(unsigned long)s[i].bridge[1],
+            (unsigned long)s[i].bridge[5],(unsigned long)s[i].bridge[6],
+            (unsigned long)s[i].bridge[7]);
+        if(s[i].failures || s[i].ctrl!=l[i].ctrl ||
+           !c790_audit_latch(&rt_boot,&e,&l[i]) || !rt_mapping_ok()) {
+            puts("RESTARTAUDIT: stopped-state gate; no RAM access.");return 20;
+        }
+        if(!i) p.delay(2);
+    }
+    int stable=c790_rt_same_latch(&l[0],&l[1]);
+    int geometry=c790_capture_geometry(&cap,s[1].bridge[6],s[1].bridge[7],s[1].bridge[5]);
+    for(unsigned i=5;i<=7;++i) if(s[0].bridge[i]!=s[1].bridge[i]) geometry=0;
+    printf("STABILITY latch=%u geometry=%u same_as_boot=%u\n",stable,geometry,
+        geometry && cap.width==rt_boot.width && cap.height==rt_boot.height &&
+        s[1].bridge[5]==rt_boot.vi);
+    if(!stable || !geometry) return 20;
+    uint32_t h0=rt_hash(C790_CAP_OFF),h1=rt_hash(C790_FRAME_SLOT2_OFF);
+    unsigned guards=rt_guards(0);
+    c790_rt_snapshot(&p,&l[2]);
+    ok=rt_mapping_ok() && c790_rt_same_latch(&l[1],&l[2]) &&
+        c790_rt_channels(&p) && h0==rt_boot.run_slot0_hash &&
+        h1==rt_boot.hash && !guards;
+    printf("MEMORY slot0=%08lx expected=%08lx slot1=%08lx expected=%08lx guards=%u\n",
+        (unsigned long)h0,(unsigned long)rt_boot.run_slot0_hash,
+        (unsigned long)h1,(unsigned long)rt_boot.hash,guards);
+    printf("RESTARTAUDIT result=%u; no DMA authorization.\n",ok?0u:1u);
+    return ok?0:20;
+}
 static int rt_prepare_memory(void)
 {
     if(rt_hash(C790_CAP_OFF)!=rt_boot.run_slot0_hash ||
@@ -1220,6 +1302,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
+    if (mode==9) return restart_audit();
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1307,14 +1390,15 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartaudit = argc == 2 && c790_cli_match(argv[1], "RESTARTAUDIT");
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT]");
         return 20;
     }
-    puts("C790Probe CM5-U10D");
+    puts("C790Probe CM5-U11A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1347,7 +1431,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture) {
+    if(runtimecapture || restartaudit) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1356,16 +1440,17 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(8);
+        int rc=register_preflight(restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }
     if(read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested) {
         const uint32_t marker[]={1};
         APTR key=open_key("/emu68");
-        int runtime=match_cells(key,"c790-runtime-capture",marker,1);
+        int runtime=match_cells(key,"c790-runtime-capture",marker,1) ||
+            match_cells(key,"c790-boot-restart-pair",marker,1);
         close_key(key);
-        if(runtime) {puts("Legacy CSI diagnostics disabled for U10A boot.");return 20;}
+        if(runtime) {puts("Legacy CSI diagnostics disabled for qualified runtime/restart boot.");return 20;}
     }
     if (dmainfo) return dma_info(NULL);
     if (dmaaudit) return dma_audit();

@@ -26,3 +26,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_dma_
 "$tmp/path"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_runtime_capture.c -o "$tmp/runtime"
 "$tmp/runtime"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_restart_audit.c -o "$tmp/restart_audit"
+"$tmp/restart_audit"
