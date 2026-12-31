@@ -166,8 +166,62 @@ static struct c790_capture setup(void)
     assert(c.addr_hi==1 && c.addr_lo==0x03b10000u);
     return c;
 }
+/* Independent byte-at-a-time reference, odd borders/pitches and
+ * alignment combinations. Compare every visible byte and untouched padding. */
+static void test_fast_preview(void)
+{
+    static uint8_t src[800u*601u*3u+601u*16u+8u];
+    static uint8_t dst[3856u*1080u+8u];
+    const unsigned cases[][6]={
+        {720,577,1920,1080,3840,0},
+        {360,289,1920,1080,3846,1},
+        {800,601,321,240,646,2},
+        {720,576,800,600,1604,3},
+        {360,288,641,480,1288,4},
+        {800,600,640,481,1282,7}
+    };
+    for(unsigned n=0;n<sizeof cases/sizeof cases[0];++n) {
+        unsigned sw=cases[n][0],sh=cases[n][1],w=cases[n][2],h=cases[n][3];
+        unsigned pitch=cases[n][4],off=cases[n][5],stride=(sw*3u+15u)&~15u;
+        uint8_t *s=src+off,*d=dst+off;
+        uint32_t source=2166136261u;
+        for(unsigned i=0;i<stride*sh;++i) {
+            s[i]=(uint8_t)((i*73u)^(i>>5)^(i>>13));
+            source=(source^s[i])*16777619u;
+        }
+        assert(c790_preview_hash(s,stride*sh,1,stride*sh)==source);
+        memset(dst,0xa5,sizeof dst);
+        struct c790_preview_report p={.width=w,.height=h,.pitch=pitch,.bytes=pitch*h};
+        assert(c790_preview_blit_pixels(s,sw,sh,stride,stride*sh,source,d,&p));
+        unsigned dw=w,dh=h;
+        if(w*sh>h*sw) dw=h*sw/sh; else dh=w*sh/sw;
+        assert(p.draw_w==dw && p.draw_h==dh && p.x==(w-dw)/2u && p.y==(h-dh)/2u);
+        uint32_t hash=2166136261u;
+        for(unsigned y=0;y<h;++y) {
+            for(unsigned x=0;x<w;++x) {
+                uint16_t v=0;
+                if(x>=p.x && x-p.x<dw && y>=p.y && y-p.y<dh) {
+                    const uint8_t *pixel=s+(y-p.y)*sh/dh*stride+3u*((x-p.x)*sw/dw);
+                    v=(uint16_t)(((pixel[2]&0xf8u)<<8)|((pixel[1]&0xfcu)<<3)|(pixel[0]>>3));
+                }
+                assert(d[y*pitch+2*x]==(uint8_t)v && d[y*pitch+2*x+1]==(uint8_t)(v>>8));
+                hash=(hash^(uint8_t)v)*16777619u;
+                hash=(hash^(uint8_t)(v>>8))*16777619u;
+            }
+            for(unsigned x=2u*w;x<pitch;++x) assert(d[y*pitch+x]==0xa5);
+        }
+        assert(p.dst_hash==hash && c790_preview_verify(d,&p));
+        for(unsigned i=0;i<off;++i) assert(dst[i]==0xa5);
+        assert(d[pitch*h]==0xa5);
+        d[pitch*(h-1)+2*w-1]^=1;
+        p.result=C790_PREVIEW_READBACK;
+        assert(!c790_preview_verify(d,&p));
+    }
+    puts("CM5-U8C: byte-exact wide preview and hash, odd borders, pitches, aligned and unaligned paths passed");
+}
 int main(void)
 {
+    test_fast_preview();
     const struct c790_phy_ops o={rd,wr,bridge_read,bridge_write,pause};
     struct c790_capture c=setup();
     assert(c790_capture_pcie(&c,rd));

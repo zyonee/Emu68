@@ -1931,6 +1931,8 @@ static void c790_preview_boot(void)
     of_node_t *node=dt_find_node("/emu68");
     if(!node || !c790_iso_marker(node,"c790-boot-preview")) return;
     struct c790_preview_report r={.version=1,.result=C790_PREVIEW_NOT_READY};
+    /* version, verified sequence max draw/verify, verified final draw/verify */
+    uint32_t perf[5]={1,0,0,0,0};
     if(c790_preview_ready && !globals.ppc_enable) {
         r.result=C790_PREVIEW_LAYOUT;
         r.width=fb_width;r.height=fb_height;r.pitch=pitch;r.bytes=c790_fb_bytes;
@@ -1954,17 +1956,29 @@ static void c790_preview_boot(void)
                         c790_sequence.width,c790_sequence.height,stride,
                         stride*c790_sequence.height,c790_sequence_hashes[n],dst,&q)) break;
                     dsb();
+                    uint64_t drawn=bcm2712_cntpct();
                     if(!c790_preview_verify(dst,&q)) break;
+                    uint64_t verified=bcm2712_cntpct();
                     ++c790_sequence.shown;
-                    uint32_t us=c790_run_us(bcm2712_cntpct()-start,bcm2712_cntfrq());
+                    uint32_t draw_us=c790_run_us(drawn-start,bcm2712_cntfrq());
+                    uint32_t verify_us=c790_run_us(verified-drawn,bcm2712_cntfrq());
+                    if(draw_us>perf[1]) perf[1]=draw_us;
+                    if(verify_us>perf[2]) perf[2]=verify_us;
+                    uint32_t us=c790_run_us(verified-start,bcm2712_cntfrq());
                     if(us>c790_sequence.max_blit_us) c790_sequence.max_blit_us=us;
                     bcm2712_udelay(100000u);
                 }
                 if(c790_sequence.shown==C790_SEQ_COUNT) c790_sequence.result=C790_SEQ_PASS;
             }
+            uint64_t start=bcm2712_cntpct();
             if(c790_preview_blit(src,&c790_frame_report,dst,&r)) {
                 dsb();
-                if(c790_preview_verify(dst,&r)) bcm2712_udelay(3000000u);
+                uint64_t drawn=bcm2712_cntpct();
+                if(c790_preview_verify(dst,&r)) {
+                    perf[3]=c790_run_us(drawn-start,bcm2712_cntfrq());
+                    perf[4]=c790_run_us(bcm2712_cntpct()-drawn,bcm2712_cntfrq());
+                    bcm2712_udelay(3000000u);
+                }
             }
         }
     }
@@ -1974,6 +1988,12 @@ static void c790_preview_boot(void)
         p=dt_find_property(node,"c790-boot-preview-result");
     }
     dt_add_property(node,"c790-boot-preview-result",&r,sizeof r);
+    p=dt_find_property(node,"c790-boot-preview-perf");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-preview-perf");
+    }
+    dt_add_property(node,"c790-boot-preview-perf",perf,sizeof perf);
     kprintf("[C790] Preview result=%u source=%08x dest=%08x\n",
             r.result,r.src_hash,r.dst_hash);
     if(c790_sequence_data) {

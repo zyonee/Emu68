@@ -1370,3 +1370,46 @@ is still exported at full resolution as USB:CM5-U8B.raw.
 Host tests cover BME-off ordering, snapshot failure, BGR decimation,
 tail rejection, replay hashes and all earlier gates. Target build and
 hardware checks remain pending.
+
+## CM5-U8C: byte-exact faster boot preview
+
+U8B hardware passed the complete 60-frame capture, all twelve
+snapshots and presentations, final full-resolution preview and
+PCIe restoration. The maximum measured snapshot copy was 6362 us
+and the combined display/verification maximum was 53633 us at
+1920x1080. The source period was about 19578 us. Eleven intervals
+were about two source periods, corresponding to the eleven snapshot
+handoffs preceding the last frame. This is not a continuous
+50 Hz presentation path.
+
+Optimize only the CPU presentation stage: convert each source row
+once, reuse repeated rows, compute the same floor nearest-neighbour
+mapping with an integer accumulator, and widen aligned Normal-memory
+framebuffer stores and hash reads to 64 bits. Use endian-correct
+packing and byte/16-bit fallbacks where needed; never touch row
+padding or cross a row boundary. Preserve the existing source and
+destination FNV-1a checks, layout and ownership gates, and all capture
+and PCIe configuration. No new overlay or memory allocation is
+required; the row workspace uses 5440 bytes of CPU stack.
+The original final frame and sequence reports remain unchanged.
+
+A new five-cell c790-boot-preview-perf property separates maximum
+verified sequence draw and verification times, plus final draw
+and verification times (all microseconds, excluding holds).
+Draw includes the source hash and destination generation/hash;
+verify includes the independent framebuffer readback hash.
+Zero timing means no successful measurement. The sequence maximum
+draw and verify need not have occurred on the same frame.
+Host tests compare every output byte against an independent scalar
+reference for up/downscaling, odd widths, pitch and alignment,
+including padding and mismatch rejection. Hardware timing and BE
+target compilation remain pending.
+
+Use the same eight overlays and cold boot. Export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8C.txt
+    C:C790Probe BOOTFRAME
+
+Expect all U8B capture and presentation gates to pass. Compare
+combined max_blit_us and split timings to the U8B result; do not
+assume a full-rate live path merely because a single render is fast.
