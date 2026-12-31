@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * Isolated muted restart observation. Never enables PCIe bus mastering,
- * unmutes the bridge, or writes capture memory.
+ * Isolated muted restart observation. The default experiment neither
+ * enables BME, unmutes the bridge, nor writes capture memory. U10C adds
+ * a separately gated boot-only capture after the same verified arm.
  */
 #ifndef C790_BOOT_RESTART_H
 #define C790_BOOT_RESTART_H
@@ -31,9 +32,11 @@ static inline int c790_restart_stable(const struct c790_rt_latch *a,
         if(a->discard[i]!=b->discard[i]) return 0;
     return 1;
 }
-static inline int c790_boot_restart(const struct c790_iso_ops *iso,
+#include "c790_restart_capture.h"
+static inline int c790_boot_restart_ex(const struct c790_iso_ops *iso,
     const struct c790_phy_ops *p,const struct c790_frame_mem *m,
-    const struct c790_frame_report *f,struct c790_restart_report *r)
+    const struct c790_frame_report *f,struct c790_restart_report *r,
+    struct c790_restart_capture_report *q,uint32_t *backup)
 {
     struct c790_frame_context ctx={.iso=iso,.window=c790_iso_read(iso),
         .cmd=0x142u,.mem=m};
@@ -93,6 +96,10 @@ static inline int c790_boot_restart(const struct c790_iso_ops *iso,
        c790_restart_stable(&repeat,&r->active) && c790_rt_quiet(p) &&
        c790_rt_geometry_matches(p,&timing) && c790_frame_window(&ctx,0))
         r->result=C790_RESTART_PASS; /* observation, NOT a DMA qualification */
+    if(r->result==C790_RESTART_PASS && q && backup) {
+        if(c790_restart_capture(p,&ctx,&cap,f,r,q,backup)) return 1;
+        goto fatal;
+    }
 finish:
     /* BME remains off, even during failed cleanup. */
     r->stopped=c790_capture_finish(p,&cap);
@@ -115,5 +122,11 @@ fatal:
     r->command=iso->command();
     r->result=C790_RESTART_FATAL;
     return 0;
+}
+static inline int c790_boot_restart(const struct c790_iso_ops *iso,
+    const struct c790_phy_ops *p,const struct c790_frame_mem *m,
+    const struct c790_frame_report *f,struct c790_restart_report *r)
+{
+    return c790_boot_restart_ex(iso,p,m,f,r,0,0);
 }
 #endif

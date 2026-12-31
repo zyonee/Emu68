@@ -558,6 +558,22 @@ static int dma_audit(void)
                 (unsigned long)c790_dma_be32(p+28),(unsigned long)c790_dma_be32(p+32),
                 (unsigned long)c790_dma_be32(p+36),(unsigned long)c790_dma_be32(p+40));
     }
+    dump_prop(key,"c790-boot-restart-capture",0);
+    dump_prop(key,"c790-boot-restart-capture-result",0);
+    {
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-restart-capture-result",&n);
+        if(p && n==100 && c790_dma_be32(p)==1) {
+            static const char *names[]={"version","result","backup","prepared",
+                "bme_attempted","ack","muted","stopped","polls","status",
+                "debug_before","debug_after","end_lo","end_hi","lines","rows",
+                "changed","hash","tail","slot1_hash","guards","restored",
+                "command","final_debug","master_kind"};
+            for(unsigned i=0;i<25;++i)
+                printf("RESTART CAPTURE %s=%08lx\n",names[i],
+                    (unsigned long)c790_dma_be32(p+4*i));
+        }
+    }
     dump_prop(key,"c790-boot-restart",0);
     dump_prop(key,"c790-boot-restart-result",0);
     {
@@ -1284,7 +1300,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10B");
+    puts("C790Probe CM5-U10C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

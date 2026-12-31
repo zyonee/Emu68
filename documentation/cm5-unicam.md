@@ -1900,3 +1900,53 @@ The report includes the initial, idle, active and final register
 snapshots. The old boot image remains unchanged; do not invoke
 RUNTIMECAPTURE on this boot. Cold power-cycle after the test.
 C790Probe raw exports now use RetroNFS:Pistorm/ rather than USB:.
+
+### CM5-U10C: Capture one frame after isolated warm restart
+
+U10B on CM5 reported idle_kind=2, active_kind=2, stopped=1,
+CMD=0x142 and guards=0. The expected new slot0 base was
+00000001:03b10000, but the prior slot1 terminal pointer
+00000001:03b3b046 and DEBUG 0x00f4252d stayed unchanged
+even with the channel armed. Both final boot hashes were intact.
+This is consistent with an active pointer being read back rather
+than the queued descriptor, but does not yet show where new DMA
+would go.
+
+With the separate c790-boot-restart-capture overlay, perform the
+same muted restart and require its complete safe preflight.
+Under the same tested narrow 4 MiB aperture with BME off, save
+slot0 to a kernel-heap buffer, fill only slot0 with the sentinel,
+and verify it. Recheck the latched fields, stable historical
+status and counters, geometry, receiver and aperture. Enable BME
+only for one new frame after unmute; validate the descriptor
+again before unmuting. There is no AUTO_ARM or second descriptor.
+A fresh FE_ACK, one frame counter increment, plausible line count
+and exact terminal pointer in slot0 must agree with fresh writes
+in every reported row and no writes after that range. The first
+frame may be partial. Disable BME, mute/stop, and require idle
+before any memory read. Verify the untouched slot1 and every
+guard; on verified containment restore the old slot0 from its
+backup so U9B's original frame and preview hashes still apply.
+No new raw file is exported. An uncertain transfer or memory
+breach prevents restoration of the shared aperture and halts
+boot, rather than allowing guest execution.
+
+Codes in c790-boot-restart-capture-result (version 1):
+0 pass, 1 not run, 2 allocation failure, 3 gate, 4 memory
+preparation, 5 BME gate, 6 stream, 7 ACK, 8 evidence, 9 fatal.
+The 25-cell report includes pre/post DEBUG and end address,
+captured line/row counts, hash, guards, saved/restored flags
+and command register. A stuck or rejected frame with no writes
+and no fresh completion may return a safe nonzero result;
+uncertain DMA is fatal. The shared guest-runtime exact-address
+gate remains unchanged and is excluded by this boot overlay.
+
+Keep U10B overlays, add c790-boot-restart-capture.dtbo and leave
+PPC, Paula HDMI, legacy unicam and c790-runtime-capture disabled.
+Cold boot, then:
+
+    C:C790Probe DMAAUDIT > RetroNFS:Pistorm/CM5-U10C.txt
+
+Do not invoke RUNTIMECAPTURE on this boot. If the machine does not
+continue to Workbench, power-cycle and remove the new overlay
+using the previously working config before trying further tests.

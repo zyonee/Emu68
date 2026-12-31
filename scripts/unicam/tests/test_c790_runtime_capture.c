@@ -23,6 +23,10 @@ static const uint32_t fixture[102]={
     0x00007d56u,0x00000015u,0x000000efu,0x00000000u,0x00000000u,0x00476630u,
 };
 static uint32_t regs[64], conf, mute, tx, debug;
+static uint16_t cmd;
+static uint32_t ram[C790_DMA_SIZE/4u], backup[C790_FRAME_SLOT_LEN/4u];
+static unsigned master_enables,ram_writes,transfers;
+static uint64_t ticks;
 static unsigned writes,arms,mem,mode,stream,stops,bridge_reads,link_reads,force_latches,discard_reads,discard_writes;
 static uint32_t rd(uint32_t a)
 {
@@ -70,8 +74,8 @@ static void wr(uint32_t a,uint32_t v)
     }
     if(mode==1 && a==C790_CSI+0x2c) v=0;
     if(mode>=30 && a==C790_CSI+0x2c) {
-        if(mode==30 || (mode==31 && !arms)) v=0x03b3b046u;
-        if(mode==33) v=0x03b3b045u;
+        if(mode==30 || (mode==31 && !arms) || (mode>=36 && mode!=37)) v=0x03b3b046u;
+        if(mode==33 || (mode==45 && arms)) v=0x03b3b045u;
     }
     if(mode==2 && a==C790_CSI+0x28 && v==C790_CH_ACTIVE) v=0;
     regs[(a-C790_CSI)/4]=v;
@@ -102,7 +106,7 @@ static int bwrite(uint16_t reg,unsigned n,uint32_t v)
     (void)n;
     switch(reg) {
     case 0x857f:mute=v;break;
-    case 4:conf=v;if(v==0xe27){assert(arms&&mem);stream=1;}else stream=0;break;
+    case 4:conf=v;if(v==0xe27){assert(arms && (mode>=36 ? cmd==0x146 : mem));stream=1;}else stream=0;break;
     case 0x238:tx=v;break;
     default:assert(0);
     }
@@ -119,7 +123,7 @@ static void delay(unsigned n)
         ++discard_reads;
         if(discard_reads==2) regs[0x0c/4]^=0x01000000u;
     }
-    if(stream && mode!=3 && !(regs[0]&C790_FE_ACK)) {
+    if(stream && mode<36 && mode!=3 && !(regs[0]&C790_FE_ACK)) {
         regs[0]=C790_FE_ACK;
         unsigned h=mode==10?601:577, stride=mode==10?2400:2160;
         debug+=0x10000u+h;
@@ -142,12 +146,45 @@ static uint32_t iso_read(unsigned off)
     default:assert(0);return 0;
     }
 }
-static uint16_t cmd;
 static uint16_t iso_cmd(void){return cmd;}
-static void iso_set(uint16_t v){assert(v==0x142);cmd=v;}
+static void iso_set(uint16_t v)
+{
+    assert(v==0x142 || (mode>=36 && v==0x146));
+    if(v==0x146) {++master_enables;assert(arms && ram_writes);
+        if(mode==43) return;
+    }
+    cmd=v;
+}
+static void iso_delay(unsigned us)
+{
+    if(mode<36 || us!=5 || !stream || cmd!=0x146 || transfers || mode==38)
+        return;
+    ++transfers;
+    unsigned lines=mode==36?400u:577u;
+    unsigned off=mode==41?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
+    for(unsigned i=0;i<lines*2160u;i+=4) ram[(off+i)/4]=2u;
+    if(mode==40) ram[0]=0;
+    if(mode==44) return;
+    debug+=0x10000u+lines;
+    regs[0]=C790_FE_ACK;
+    uint64_t end=(0x103b100000ULL+(uint64_t)lines*2160u-16u)>>4;
+    regs[0x2c/4]=(uint32_t)end+(mode==39);
+    regs[0x3c/4]=(uint32_t)(end>>32);
+}
+static uint64_t timer(void){return ++ticks*5u;}
+static uint32_t freq(void){return 1000000u;}
+static void write_mem(unsigned off,uint32_t v)
+{
+    assert(cmd==0x142 && off>=C790_CAP_OFF &&
+           off<C790_CAP_OFF+C790_FRAME_SLOT_LEN);
+    ++ram_writes;
+    if(mode==42 && ram_writes==1) return;
+    ram[off/4]=v;
+}
 static int iso_quiet(void){return 1;}
 static uint32_t read_mem(unsigned off)
 {
+    if(mode>=36) {assert(cmd==0x142);return ram[off/4];}
     if(mode==35 && arms && !off) return 0;
     if(off==C790_CAP_OFF || off==C790_FRAME_SLOT2_OFF) return 1;
     return C790_CAP_FILL;
@@ -188,6 +225,61 @@ static void restart_tests(const struct c790_phy_ops *p,struct c790_frame_report 
         }
     }
     puts("CM5-U10B: isolated muted restart, stale/exact latches, bad address, BME refusal and guard containment passed");
+}
+static void restart_capture_tests(const struct c790_phy_ops *p,struct c790_frame_report f)
+{
+    const struct c790_iso_ops iso={.read=iso_read,.command=iso_cmd,
+        .set_command=iso_set,.quiet=iso_quiet,.delay=iso_delay};
+    const struct c790_frame_mem m={.read=read_mem,.write=write_mem,
+        .barrier=barrier,.ticks=timer,.frequency=freq};
+    assert(sizeof(struct c790_restart_capture_report)==100);
+    for(mode=36;mode<=45;++mode) {
+        cmd=0x142;
+        for(unsigned i=0;i<C790_DMA_SIZE/4u;++i) ram[i]=C790_CAP_FILL;
+        for(unsigned i=0;i<f.height*f.stride;i+=4) {
+            ram[(C790_CAP_OFF+i)/4]=1;
+            ram[(C790_FRAME_SLOT2_OFF+i)/4]=1;
+        }
+        struct c790_frame_report scan={.height=f.height,.stride=f.stride};
+        c790_frame_scan(&m,&scan);
+        f.run_slot0_hash=scan.first_hash;f.hash=scan.hash;
+        f.run_slot0_changed=scan.first_changed;f.changed=scan.changed;
+        assert(c790_frame_export_ok(&f));
+        for(unsigned i=0;i<64;++i) regs[i]=0;
+        conf=0xe24;mute=0xd0;tx=0;debug=f.run_last_debug;
+        regs[0x2c/4]=f.run_last_lo;regs[0x3c/4]=f.run_last_hi;
+        regs[0]=0x01800111u;regs[0x0c/4]=0x2401818f;
+        regs[0x10/4]=0x36000108;
+        writes=arms=mem=stream=stops=bridge_reads=link_reads=0;
+        master_enables=ram_writes=transfers=0;ticks=0;
+        struct c790_restart_report r={.version=1};
+        struct c790_restart_capture_report q={.version=1,.result=C790_RC_NOT_RUN};
+        int ok=c790_boot_restart_ex(&iso,p,&m,&f,&r,&q,backup);
+        assert(cmd==0x142 && !stream && !tx && mute==0xd0);
+        if(mode==36 || mode==37) {
+            assert(ok && q.result==C790_RC_PASS && q.restored && q.ack &&
+                q.lines==(mode==36?400u:577u) && q.rows==q.lines &&
+                q.master_kind==(mode==36?2:1) && master_enables==1);
+        } else if(mode==38 || mode==42 || mode==43) {
+            assert(ok && q.result==(mode==38?C790_RC_ACK:
+                mode==42?C790_RC_MEMORY:C790_RC_MASTER) && q.restored);
+            assert(master_enables==(mode==42?0:1));
+        } else if(mode==45) {
+            assert(ok && r.result==C790_RESTART_ACTIVE &&
+                q.result==C790_RC_NOT_RUN && !master_enables && !ram_writes);
+        } else {
+            assert(!ok && q.result==C790_RC_FATAL && !q.restored &&
+                master_enables==1);
+            if(mode==40) assert(q.guards==1);
+        }
+        if(ok) {
+            scan=(struct c790_frame_report){.height=f.height,.stride=f.stride};
+            c790_frame_scan(&m,&scan);
+            assert(scan.first_hash==f.run_slot0_hash && scan.hash==f.hash &&
+                   !scan.guards && !scan.first_tail_changed && !scan.second_tail_changed);
+        }
+    }
+    puts("CM5-U10C: isolated stale/exact restart capture, partial/full frame, idle timeout, failed fill/BME, pointer/guard/slot rejection and restoration passed");
 }
 int main(void)
 {
@@ -281,6 +373,7 @@ int main(void)
         assert(!stream);
     }
     restart_tests(&p,f);
+    restart_capture_tests(&p,f);
     puts("CM5-U10A: warm capture, exact idle/active latch, timeout, malformed pointer, mapping and memory refusal passed");
     puts("CM5-U10A.1: complete initial-state evidence, I2C failure and changing geometry passed");
     puts("CM5-U10A.2: observed 800x601 runtime geometry, unsupported and interlaced rejection, pre-arm, pre-stream and post-stop drift passed");
