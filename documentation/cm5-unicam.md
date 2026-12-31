@@ -1753,3 +1753,32 @@ cold boot and repeat the one-shot test:
 
 If it succeeds, the output frame is USB:CM5-U10A.1.raw.
 Otherwise collect the diagnostic text and cold power-cycle.
+
+### CM5-U10A.2: Qualify current runtime input geometry
+
+U10A.1 hardware passed every non-geometry initial-state check:
+receiver stopped, bridge muted, link locked and no pending interrupts.
+The boot frame was 720x577 but after guest startup the bridge reported
+800x601 (VI=0). This is already a supported progressive geometry and
+fits the same bounded slot (2400-byte stride, 1,442,400 frame bytes).
+
+Use the boot report only for ownership, reservations and prior memory
+evidence. Qualify the current input with the existing geometry/slot
+bounds helper, then require two matching quiet samples with link lock
+before any CSI writes. Derive CSI size, stride, expected terminal
+pointer and guest memory scan from the new geometry. Recheck link and
+geometry immediately before arm, before unmute, and after confirmed
+stop; reject any detected drift. No new modes or address-latch
+exceptions, shared aperture changes, global BME writes or additional
+DMA slots are introduced. A source change while streaming cannot be
+excluded by sampling alone; keep the native input mode fixed during
+this one-shot experiment.
+
+Reuse the U10A kernel and overlays, rebuild only C790Probe, cold boot:
+
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.2.txt
+
+If all gates pass, USB:CM5-U10A.2.raw contains the bounded slot.
+The text reports runtime dimensions/stride and actual captured lines.
+Geometry check 1 is pre-arm, 2 pre-unmute, 3 after stop.
+Cold power-cycle after any attempt.

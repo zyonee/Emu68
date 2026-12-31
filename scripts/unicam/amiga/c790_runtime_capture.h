@@ -9,7 +9,7 @@
 
 enum { C790_RT_PASS, C790_RT_GATE, C790_RT_IDLE, C790_RT_LATCH,
        C790_RT_ARM, C790_RT_STREAM, C790_RT_ACK, C790_RT_EVIDENCE,
-       C790_RT_STOP, C790_RT_MEMORY };
+       C790_RT_STOP, C790_RT_MEMORY, C790_RT_GEOMETRY };
 /* Capture the individual initial-state gates without hiding a
  * later mismatch behind the first failed boolean expression.
  * Bridge reads use the existing bounded and restoring I2C transport.
@@ -22,7 +22,8 @@ enum {
     C790_RT_BAD_LINK=1u<<8, C790_RT_BAD_VI=1u<<9,
     C790_RT_BAD_WIDTH=1u<<10, C790_RT_BAD_HEIGHT=1u<<11,
     C790_RT_BAD_LINK_AFTER=1u<<12, C790_RT_BAD_I2C=1u<<13,
-    C790_RT_BAD_MAPPING=1u<<14, C790_RT_BAD_CTRL_CHANGE=1u<<15
+    C790_RT_BAD_MAPPING=1u<<14, C790_RT_BAD_CTRL_CHANGE=1u<<15,
+    C790_RT_BAD_GEOMETRY=1u<<16
 };
 struct c790_rt_initial {
     uint32_t failures,valid_bridge,ctrl,irq,mux_irq,other[3],rx,stop;
@@ -30,7 +31,8 @@ struct c790_rt_initial {
 };
 struct c790_rt_report {
     unsigned result, touched, armed, stopped, muted, polls, lines;
-    unsigned initial_samples;
+    unsigned initial_samples, geometry_check;
+    uint32_t width,height,stride,vi;
     struct c790_rt_initial initial[2];
     uint32_t initial_ctrl,initial_lo,initial_hi;
     uint32_t idle_ctrl,idle_lo,idle_hi,active_ctrl,active_lo,active_hi;
@@ -42,12 +44,12 @@ struct c790_rt_ops {
     int (*prepare_memory)(void); /* only while stopped */
 };
 static inline void c790_rt_sample_initial(const struct c790_phy_ops *p,
-    const struct c790_frame_report *f,struct c790_rt_initial *s)
+    struct c790_rt_initial *s)
 {
     static const uint16_t reg[]={0x857f,0x0004,0x0238,0x0410,
         0x8520,0x8522,0x8582,0x8588,0x8520};
     static const uint8_t bytes[]={1,2,4,4,1,1,2,2,1};
-    const uint32_t expect[]={0xd0,0x0e24,0,0,0x87,f->vi,f->width,f->height,0x87};
+    static const uint32_t expect[]={0xd0,0x0e24,0,0,0x87,0,0,0,0x87};
     static const uint32_t masks[]={UINT32_MAX,UINT32_MAX,UINT32_MAX,
         0x200,0x87,UINT32_MAX,UINT32_MAX,UINT32_MAX,0x87};
     s->ctrl=p->read(C790_CSI+0x28u);
@@ -69,9 +71,21 @@ static inline void c790_rt_sample_initial(const struct c790_phy_ops *p,
             break;
         }
         s->valid_bridge|=1u<<i;
-        if((s->bridge[i]&masks[i])!=expect[i])
+        if((i<5 || i==8) && (s->bridge[i]&masks[i])!=expect[i])
             s->failures|=1u<<(i+4u);
     }
+}
+/* Geometry belongs to the current source, not the boot frame.
+ * Require link lock on both sides of each timing read. */
+static inline int c790_rt_geometry_matches(const struct c790_phy_ops *p,
+                                             const struct c790_rt_report *r)
+{
+    uint32_t v;
+    return p->bread(0x8520,1,&v) && (v&0x87u)==0x87u &&
+        c790_phy_bridge_eq(p,0x8522,1,r->vi) &&
+        c790_phy_bridge_eq(p,0x8582,2,r->width) &&
+        c790_phy_bridge_eq(p,0x8588,2,r->height) &&
+        p->bread(0x8520,1,&v) && (v&0x87u)==0x87u;
 }
 static inline int c790_rt_channels(const struct c790_phy_ops *p)
 {
@@ -112,14 +126,25 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     r.initial_ctrl=p->read(b+0x28u);
     r.initial_lo=p->read(b+0x2cu);r.initial_hi=p->read(b+0x3cu);
     r.initial_samples=1;
-    c790_rt_sample_initial(p,f,&r.initial[0]);
+    c790_rt_sample_initial(p,&r.initial[0]);
     if(r.initial[0].ctrl!=r.initial_ctrl)
         r.initial[0].failures|=C790_RT_BAD_CTRL_CHANGE;
     if(!o->mapping()) r.initial[0].failures|=C790_RT_BAD_MAPPING;
     if(r.initial[0].failures) return r;
+    if(!c790_capture_geometry(&c,r.initial[0].bridge[6],
+          r.initial[0].bridge[7],r.initial[0].bridge[5])) {
+        r.initial[0].failures|=C790_RT_BAD_GEOMETRY;
+        return r;
+    }
+    r.width=c.width;r.height=c.height;r.stride=c.stride;
+    r.vi=r.initial[0].bridge[5];
     p->delay(2);
     r.initial_samples=2;
-    c790_rt_sample_initial(p,f,&r.initial[1]);
+    c790_rt_sample_initial(p,&r.initial[1]);
+    for(unsigned i=5;i<=7;++i)
+        if((r.initial[1].valid_bridge&(1u<<i)) &&
+           r.initial[1].bridge[i]!=r.initial[0].bridge[i])
+            r.initial[1].failures|=1u<<(i+4u);
     if(r.initial[1].ctrl!=r.initial_ctrl)
         r.initial[1].failures|=C790_RT_BAD_CTRL_CHANGE;
     if(!o->mapping()) r.initial[1].failures|=C790_RT_BAD_MAPPING;
@@ -151,7 +176,10 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
        p->read(b+0x28u)!=0 || p->read(b+0x2cu)!=c.addr_lo ||
        p->read(b+0x3cu)!=c.addr_hi ||
        p->read(b+0x34u)!=(c.length>>4) ||
-       p->read(b+0x30u)!=(c.stride>>4)) goto finish;
+       p->read(b+0x30u)!=(c.stride>>4) ||
+       p->read(b+0x40u)!=((c.height<<16)|c.width)) goto finish;
+    r.result=C790_RT_GEOMETRY;r.geometry_check=1;
+    if(!c790_rt_geometry_matches(p,&r) || !o->mapping()) goto finish;
     r.result=C790_RT_ARM;r.armed=1;
     p->write(b+0x28u,C790_CH_ACTIVE);
     p->write(b+0x2cu,c.addr_lo);
@@ -161,7 +189,10 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
        r.active_lo!=c.addr_lo || r.active_hi!=c.addr_hi ||
        p->read(b+0x34u)!=(c.length>>4) ||
        p->read(b+0x30u)!=(c.stride>>4) ||
+       p->read(b+0x40u)!=((c.height<<16)|c.width) ||
        !c790_rt_quiet(p) || !o->mapping()) goto finish;
+    r.result=C790_RT_GEOMETRY;r.geometry_check=2;
+    if(!c790_rt_geometry_matches(p,&r) || !o->mapping()) goto finish;
     r.debug_before=p->read(b+0x38u);
     r.result=C790_RT_STREAM;
     if(!c790_phy_bridge_set(p,0x0238,4,1) ||
@@ -197,6 +228,11 @@ finish:
     r.stop_ctrl=c.ctrl_after;
     if(!r.muted || !r.stopped || !c790_rt_quiet(p) ||
        !o->mapping()) r.result=C790_RT_STOP;
+    if(r.result==C790_RT_PASS) {
+        r.geometry_check=3;
+        if(!c790_rt_geometry_matches(p,&r) || !o->mapping())
+            r.result=C790_RT_GEOMETRY;
+    }
     return r;
 }
 #endif

@@ -914,7 +914,7 @@ static int runtime_capture(void)
         static const char *names[]={"MUTE","CONFCTL","TX","CSI_STATUS","LINK","VI","WIDTH","HEIGHT","LINK_AFTER"};
         static const char *failures[]={"CTRL","CHANNELS","RX","STOP","MUTE",
             "CONFCTL","TX","CSI_STATUS","LINK","VI","WIDTH","HEIGHT","LINK_AFTER",
-            "I2C","MAPPING","CTRL_CHANGE"};
+            "I2C","MAPPING","CTRL_CHANGE","GEOMETRY"};
         printf("INITIAL_SAMPLE %u failures=%08lx valid_bridge=%03lx\n",
             i+1,(unsigned long)v->failures,(unsigned long)v->valid_bridge);
         printf(" CTRL=%08lx IRQ=%08lx MUX_IRQ=%08lx OTHER=%08lx/%08lx/%08lx RX=%08lx STOP=%08lx\n",
@@ -925,11 +925,14 @@ static int runtime_capture(void)
             if(v->valid_bridge&(1u<<j))
                 printf(" %s=%08lx\n",names[j],(unsigned long)v->bridge[j]);
             else printf(" %s=unread\n",names[j]);
-        printf(" EXPECTED VI=%08lx WIDTH=%lu HEIGHT=%lu\n",
+        printf(" BOOT VI=%08lx WIDTH=%lu HEIGHT=%lu\n",
             (unsigned long)rt_boot.vi,(unsigned long)rt_boot.width,(unsigned long)rt_boot.height);
-        for(unsigned j=0;j<16;++j)
+        for(unsigned j=0;j<17;++j)
             if(v->failures&(1u<<j)) printf(" FAIL %s\n",failures[j]);
     }
+    printf("RUNTIME VI=%08lx WIDTH=%lu HEIGHT=%lu STRIDE=%lu geometry_check=%u\n",
+        (unsigned long)r.vi,(unsigned long)r.width,(unsigned long)r.height,
+        (unsigned long)r.stride,r.geometry_check);
     printf("IDLE ctrl=%08lx addr=%08lx:%08lx ACTIVE ctrl=%08lx addr=%08lx:%08lx\n",
         (unsigned long)r.idle_ctrl,(unsigned long)r.idle_hi,(unsigned long)r.idle_lo,
         (unsigned long)r.active_ctrl,(unsigned long)r.active_hi,(unsigned long)r.active_lo);
@@ -938,16 +941,16 @@ static int runtime_capture(void)
         (unsigned long)r.end_hi,(unsigned long)r.end_lo,(unsigned long)r.stop_ctrl);
     if(r.result || !r.muted || !r.stopped || !rt_mapping_ok()) {
         static const char *names[]={"pass","gate","initial state","disabled latch","active latch",
-            "stream enable","ACK timeout/error","frame evidence","stop/quiet","memory gate"};
+            "stream enable","ACK timeout/error","frame evidence","stop/quiet","memory gate","runtime geometry changed"};
         if(r.result<sizeof names/sizeof names[0]) printf("Stage: %s\n",names[r.result]);
         puts("No export. Cold power-cycle before any further CSI tests.");return 20;
     }
     unsigned changed=0,rows=0,tail=0,row=0;
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4) {
         unsigned diff=read_le32(rt_base+C790_CAP_OFF+i)!=C790_CAP_FILL;
-        if(i<r.lines*rt_boot.stride) {
+        if(i<r.lines*r.stride) {
             changed+=diff;row|=diff;
-            if((i+4)%rt_boot.stride==0) {rows+=row;row=0;}
+            if((i+4)%r.stride==0) {rows+=row;row=0;}
         } else tail+=diff;
     }
     uint32_t hash=rt_hash(C790_CAP_OFF),other=rt_hash(C790_FRAME_SLOT2_OFF);
@@ -959,7 +962,7 @@ static int runtime_capture(void)
        !rt_mapping_ok()) {
         puts("Memory evidence failed; cold power-cycle, no export.");return 20;
     }
-    FILE *f=fopen("USB:CM5-U10A.1.raw","wb");
+    FILE *f=fopen("USB:CM5-U10A.2.raw","wb");
     if(!f) return 20;
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
@@ -1236,7 +1239,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10A.1");
+    puts("C790Probe CM5-U10A.2");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
