@@ -983,7 +983,7 @@ static int runtime_capture(void)
        !rt_mapping_ok()) {
         puts("Memory evidence failed; cold power-cycle, no export.");return 20;
     }
-    FILE *f=fopen("USB:CM5-U10A.4.raw","wb");
+    FILE *f=fopen("USB:CM5-U10A.5.raw","wb");
     if(!f) return 20;
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
@@ -1260,7 +1260,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10A.4");
+    puts("C790Probe CM5-U10A.5");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

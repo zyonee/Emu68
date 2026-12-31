@@ -1847,3 +1847,25 @@ wait for Workbench, then:
 The DISCARD samples log the original, stable repeat and two
 post-clear observations. The raw file is produced only on verified
 capture. Cold power-cycle after any attempt.
+
+### CM5-U10A.5: Separate discard counts from retained metadata
+
+U10A.4 verified identical historical snapshots and cleared status to
+zero. Inactive and unmatched readback changed from 0x24016d46 and
+0x36000107 to 0x24000000 and 0x36000000. Both counts are zero:
+only the last packet type/virtual channel metadata remains in the
+upper eight bits (RP1 CFE CSI2 driver, DISCARDS_AMOUNT bits 23:0,
+DT bits 29:24 and VC bits 31:30). Do not require that metadata
+to be zero. Mask only the amount in count tests, including the
+pre-arm and pre-stream checks. Preserve full snapshots for
+diagnostics and require matching consecutive post-clear snapshots.
+Any nonzero count or new status still rejects capture. The
+disabled FORCE trial and strict address checks are unchanged.
+
+Reuse the U10A kernel and overlays. Rebuild only C790Probe. Cold boot,
+wait for Workbench, then:
+
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.5.txt
+
+A raw file is produced only on a verified capture. Cold power-cycle
+after any attempt.

@@ -128,13 +128,21 @@ static inline void c790_rt_read_latch(const struct c790_phy_ops *p,
 {
     c790_rt_snapshot(p,&r->latch[r->latch_samples++]);
 }
+/* Low 24 bits are counts; high byte retains last DT/VC metadata.
+ * U10A.4 hardware cleared the count without clearing the metadata. */
+#define C790_RT_DISCARD_AMOUNT 0x00ffffffu
+static inline uint32_t c790_rt_discard_amount(const struct c790_rt_latch *l)
+{
+    return (l->discard[0]|l->discard[1]|l->discard[2]|l->discard[3]) &
+        C790_RT_DISCARD_AMOUNT;
+}
 static inline int c790_rt_latch_quiet(const struct c790_rt_ops *o,
     const struct c790_rt_report *r,const struct c790_rt_latch *l)
 {
     return (l->ctrl==0 || l->ctrl==8u) &&
         !(l->status&(C790_FE_ACK|C790_ERRORS)) &&
         l->debug==r->initial_debug &&
-        !(l->discard[0]|l->discard[1]|l->discard[2]|l->discard[3]) &&
+        !c790_rt_discard_amount(l) &&
         c790_rt_quiet(o->phy) && o->mapping();
 }
 static inline int c790_rt_latch_fields(const struct c790_rt_latch *l,
@@ -164,7 +172,7 @@ static inline int c790_rt_no_discards(const struct c790_phy_ops *p)
     if(p->read(C790_CSI)&(C790_RT_HIST_DISCARD|C790_ERRORS|C790_FE_ACK))
         return 0;
     for(unsigned i=0;i<4;++i)
-        if(p->read(C790_CSI+8u+4u*i)) return 0;
+        if(p->read(C790_CSI+8u+4u*i)&C790_RT_DISCARD_AMOUNT) return 0;
     return 1;
 }
 static inline int c790_rt_same_latch(const struct c790_rt_latch *a,
@@ -185,9 +193,9 @@ static inline int c790_rt_clear_discard(const struct c790_rt_ops *o,
     const struct c790_rt_latch *a=&r->discard[0];
     r->discard[0]=r->latch[0];r->discard_samples=1;
     if(a->ctrl || !a->status || (a->status&~C790_RT_HIST_DISCARD) ||
-       a->discard[0] || a->discard[3] ||
-       (!!a->discard[1] != !!(a->status&0x01000000u)) ||
-       (!!a->discard[2] != !!(a->status&0x00800000u)) ||
+       ((a->discard[0]|a->discard[3])&C790_RT_DISCARD_AMOUNT) ||
+       (!!(a->discard[1]&C790_RT_DISCARD_AMOUNT) != !!(a->status&0x01000000u)) ||
+       (!!(a->discard[2]&C790_RT_DISCARD_AMOUNT) != !!(a->status&0x00800000u)) ||
        r->initial_lo!=f->run_last_lo || r->initial_hi!=f->run_last_hi ||
        r->initial_debug!=f->run_last_debug ||
        !c790_rt_latch_prior(a,f) || a->debug!=r->initial_debug ||
@@ -207,7 +215,8 @@ static inline int c790_rt_clear_discard(const struct c790_rt_ops *o,
         struct c790_rt_latch *l=&r->discard[i];
         c790_rt_snapshot(p,l);r->discard_samples=i+1;
         if(l->ctrl || l->status || !c790_rt_latch_prior(l,f) ||
-           !c790_rt_latch_fields(l,c) || !c790_rt_latch_quiet(o,r,l))
+           !c790_rt_latch_fields(l,c) || !c790_rt_latch_quiet(o,r,l) ||
+           (i==3 && !c790_rt_same_latch(&r->discard[2],l)))
             return 0;
     }
     r->discard_cleared=1;
@@ -325,7 +334,7 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     const struct c790_rt_latch *l=&r.latch[0];
     r.idle_ctrl=l->ctrl;r.idle_lo=l->lo;r.idle_hi=l->hi;
     if(l->ctrl || !c790_rt_latch_fields(l,&c)) goto finish;
-    if((l->discard[0]|l->discard[1]|l->discard[2]|l->discard[3]) ||
+    if(c790_rt_discard_amount(l) ||
        (l->status&C790_RT_HIST_DISCARD)) {
         if(!c790_rt_clear_discard(o,f,&r,&c)) goto finish;
     }

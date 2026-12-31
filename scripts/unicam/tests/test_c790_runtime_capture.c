@@ -54,6 +54,9 @@ static void wr(uint32_t a,uint32_t v)
         assert(!arms && !mem && v==0 && !stream);
         ++discard_writes;
         if(mode==25) return;
+        if(mode==27 || mode==28 || mode==29)
+            v=regs[(a-C790_CSI)/4]&0xff000000u;
+        if(mode==28) v|=1;
     }
     if(a==C790_CSI+0x28 && v==C790_CH_ACTIVE) {++arms;assert(mem==1);}
     if(a==C790_CSI+0x28 && v==8) {
@@ -107,6 +110,10 @@ static void delay(unsigned n)
         regs[0]|=0x01000000u;
         regs[0x0c/4]=0x24000001u;
     }
+    if(mode==29 && discard_writes==2) {
+        ++discard_reads;
+        if(discard_reads==2) regs[0x0c/4]^=0x01000000u;
+    }
     if(stream && mode!=3 && !(regs[0]&C790_FE_ACK)) {
         regs[0]=C790_FE_ACK;
         unsigned h=mode==10?601:577, stride=mode==10?2400:2160;
@@ -128,7 +135,7 @@ int main(void)
     assert(c790_frame_decode(dt,sizeof dt,&f)&&c790_frame_export_ok(&f));
     const struct c790_phy_ops p={rd,wr,bread,bwrite,delay};
     const struct c790_rt_ops o={&p,mapping,prepare};
-    for(mode=0;mode<=26;++mode) {
+    for(mode=0;mode<=29;++mode) {
         for(unsigned i=0;i<64;++i) regs[i]=0;
         conf=0xe24;mute=0xd0;tx=0;debug=0x00f425e1;
         writes=arms=mem=stream=stops=bridge_reads=link_reads=force_latches=discard_reads=discard_writes=0;
@@ -197,12 +204,12 @@ int main(void)
             assert(r.result==C790_RT_LATCH && r.force_attempted && r.latch_samples==2);
             assert(!arms && !mem);
         }
-        if(mode==21 || mode==26) {
+        if(mode==21 || mode==26 || mode==27) {
             assert(r.discard_cleared && r.discard_samples==4 && discard_writes==2);
             assert(r.force_attempted);
-            if(mode==21) assert(r.result==C790_RT_LATCH&&!arms&&!mem);
+            if(mode==21 || mode==27) assert(r.result==C790_RT_LATCH&&!arms&&!mem);
         }
-        if(mode>=22 && mode<=25) {
+        if((mode>=22 && mode<=25) || mode==28 || mode==29) {
             assert(r.result==C790_RT_LATCH && !r.discard_cleared && !r.force_attempted);
             assert(!arms && !mem);
             if(mode==22 || mode==24) assert(!discard_writes);
@@ -215,5 +222,6 @@ int main(void)
     puts("CM5-U10A.2: observed 800x601 runtime geometry, unsupported and interlaced rejection, pre-arm, pre-stream and post-stop drift passed");
     puts("CM5-U10A.3: retained boot pointer, disabled FORCE/double latch, exact recovery, unexpected pointer/debug rejection passed");
     puts("CM5-U10A.4: exact historical discard clear, fresh activity, overflow and failed clear rejection passed");
+    puts("CM5-U10A.5: retained DT/VC metadata accepted, nonzero count and post-clear metadata drift rejected");
     return 0;
 }
