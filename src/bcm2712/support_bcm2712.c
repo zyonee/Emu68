@@ -1541,6 +1541,8 @@ static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
 static bool c790_negative_requested, c790_frame_requested;
 static bool c790_restart_requested,c790_restart_capture_requested;
+static bool c790_restart_pair_requested;
+static struct c790_restart_pair_report c790_restart_pair;
 static struct c790_restart_capture_report c790_restart_frame;
 static struct c790_restart_report c790_restart;
 static struct c790_frame_report c790_frame_report;
@@ -1804,11 +1806,15 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
         if(c790_restart_requested && c790_frame_export_ok(&c790_frame_report)) {
             uint32_t *backup=0;
             if(c790_restart_capture_requested) {
-                backup=tlsf_malloc(tlsf,C790_FRAME_SLOT_LEN);
-                if(!backup) c790_restart_frame.result=C790_RC_ALLOC;
+                backup=tlsf_malloc(tlsf,C790_FRAME_SLOT_LEN*(c790_restart_pair_requested?2u:1u));
+                if(!backup) {
+                    c790_restart_frame.result=C790_RC_ALLOC;
+                    if(c790_restart_pair_requested) c790_restart_pair.result=C790_RP_ALLOC;
+                }
             }
-            int ok=c790_boot_restart_ex(iso,&phy,&m,&c790_frame_report,&c790_restart,
-                c790_restart_capture_requested?&c790_restart_frame:0,backup);
+            int ok=c790_boot_restart_mode(iso,&phy,&m,&c790_frame_report,&c790_restart,
+                c790_restart_capture_requested?&c790_restart_frame:0,backup,
+                c790_restart_pair_requested?&c790_restart_pair:0);
             if(backup && ok) tlsf_free(tlsf,backup);
             return ok && !c790_latch_i2c_fatal;
         }
@@ -1856,6 +1862,8 @@ static void c790_iso_boot(void)
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
     c790_restart_requested=c790_iso_marker(node,"c790-boot-restart");
     c790_restart_capture_requested=c790_iso_marker(node,"c790-boot-restart-capture");
+    c790_restart_pair_requested=c790_iso_marker(node,"c790-boot-restart-pair");
+    c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
     c790_frame_report=(struct c790_frame_report){.version=c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
@@ -1876,7 +1884,8 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_restart_capture_requested && !c790_restart_requested) ||
+    if((c790_restart_pair_requested && !c790_restart_capture_requested) ||
+       (c790_restart_capture_requested && !c790_restart_requested) ||
        (c790_restart_requested && (!c790_endurance || !c790_fullres ||
             !c790_frame_requested || dt_find_property(node,"c790-runtime-capture"))) ||
        (c790_frame_requested && (!path || !c790_negative_requested ||
@@ -1981,6 +1990,10 @@ report:
             c790_restart_frame.ack,c790_restart_frame.lines,c790_restart_frame.rows,
             c790_restart_frame.end_hi,c790_restart_frame.end_lo,
             c790_restart_frame.guards,c790_restart_frame.restored,c790_restart_frame.command);
+    if(c790_restart_pair_requested)
+        kprintf("[C790] Restart pair result=%u queued=%u ACK=%u lines=%u rows=%u restored=%u\n",
+            c790_restart_pair.result,c790_restart_pair.queued,c790_restart_pair.ack,
+            c790_restart_pair.lines,c790_restart_pair.rows,c790_restart_pair.restored);
     if(r.result==C790_ISO_RESTORE_FATAL) {
         kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
         for(;;) __asm__ volatile("wfe");
@@ -2072,6 +2085,13 @@ report:
     }
     if(c790_boot_requested) dt_add_property(node,"c790-boot-preflight-result",
         &c790_boot_report,sizeof c790_boot_report);
+    p=dt_find_property(node,"c790-boot-restart-pair-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-restart-pair-result");
+    }
+    if(c790_restart_pair_requested) dt_add_property(node,"c790-boot-restart-pair-result",
+        &c790_restart_pair,sizeof c790_restart_pair);
     p=dt_find_property(node,"c790-boot-restart-capture-result");
     while(p) {
         dt_rem_property(node,p);

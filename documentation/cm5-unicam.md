@@ -1950,3 +1950,36 @@ Cold boot, then:
 Do not invoke RUNTIMECAPTURE on this boot. If the machine does not
 continue to Workbench, power-cycle and remove the new overlay
 using the previously working config before trying further tests.
+
+### CM5-U10D: isolated two-slot restart
+
+U10C hardware accepted stale active-address readback and captured
+five fresh lines into slot0, with exact terminal address, no tail
+writes or guard changes, and unchanged slot1. The 240-frame boot
+preview remained intact.
+
+With the additional c790-boot-restart-pair overlay, save both
+original slots and verify their sentinel fills with BME off.
+After the first verified completion, clear only the observed
+channel events and queue the disjoint second slot without muting
+the bridge or reopening the aperture. Require an exact new or
+prior terminal latch, one fresh frame increment, full-height line
+delta and exact slot1 terminal address. Disable BME before mute,
+stop and RAM inspection. Require every reported row in each slot,
+no writes beyond the reported range, no guard breach and no
+unaccounted completion. Restore and verify both original slots
+before restoring the shared aperture. Uncertain DMA is fatal.
+No shared-aperture capture, AUTO_ARM, new raw export or guest
+runtime capture is enabled.
+
+The separate 19-word c790-boot-restart-pair-result, version 1,
+reports 0 pass, 1 not run, 2 allocation failure, 3 gate,
+4 preparation, 5 queue, 6 ACK, 7 evidence, 8 fatal. A second
+descriptor timeout with no fresh writes/completion can fail safely
+while preserving the first result and restoring both slots.
+In pair mode the first report's slot1_hash is the second trial's
+hash; the restart report retains the restored original hashes.
+Keep the U10C configuration and add c790-boot-restart-pair.
+Cold boot, then C:C790Probe DMAAUDIT > RetroNFS:Pistorm/CM5-U10D.txt.
+Do not invoke RUNTIMECAPTURE. If boot halts, cold power-cycle
+with the preceding known-working configuration before further tests.

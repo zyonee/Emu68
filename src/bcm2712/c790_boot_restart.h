@@ -33,10 +33,11 @@ static inline int c790_restart_stable(const struct c790_rt_latch *a,
     return 1;
 }
 #include "c790_restart_capture.h"
-static inline int c790_boot_restart_ex(const struct c790_iso_ops *iso,
+static inline int c790_boot_restart_mode(const struct c790_iso_ops *iso,
     const struct c790_phy_ops *p,const struct c790_frame_mem *m,
     const struct c790_frame_report *f,struct c790_restart_report *r,
-    struct c790_restart_capture_report *q,uint32_t *backup)
+    struct c790_restart_capture_report *q,uint32_t *backup,
+    struct c790_restart_pair_report *pair)
 {
     struct c790_frame_context ctx={.iso=iso,.window=c790_iso_read(iso),
         .cmd=0x142u,.mem=m};
@@ -97,7 +98,7 @@ static inline int c790_boot_restart_ex(const struct c790_iso_ops *iso,
        c790_rt_geometry_matches(p,&timing) && c790_frame_window(&ctx,0))
         r->result=C790_RESTART_PASS; /* observation, NOT a DMA qualification */
     if(r->result==C790_RESTART_PASS && q && backup) {
-        if(c790_restart_capture(p,&ctx,&cap,f,r,q,backup)) return 1;
+        if(c790_restart_capture(p,&ctx,&cap,f,r,q,backup,pair)) return 1;
         goto fatal;
     }
 finish:
@@ -122,6 +123,13 @@ fatal:
     r->command=iso->command();
     r->result=C790_RESTART_FATAL;
     return 0;
+}
+static inline int c790_boot_restart_ex(const struct c790_iso_ops *iso,
+    const struct c790_phy_ops *p,const struct c790_frame_mem *m,
+    const struct c790_frame_report *f,struct c790_restart_report *r,
+    struct c790_restart_capture_report *q,uint32_t *backup)
+{
+    return c790_boot_restart_mode(iso,p,m,f,r,q,backup,0);
 }
 static inline int c790_boot_restart(const struct c790_iso_ops *iso,
     const struct c790_phy_ops *p,const struct c790_frame_mem *m,

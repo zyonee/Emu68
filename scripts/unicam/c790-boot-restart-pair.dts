@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in two isolated post-stop frames, requires c790-boot-restart-capture. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-restart-pair = <1>;
+            };
+        };
+    };
+};
