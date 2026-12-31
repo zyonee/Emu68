@@ -558,6 +558,30 @@ static int dma_audit(void)
                 (unsigned long)c790_dma_be32(p+28),(unsigned long)c790_dma_be32(p+32),
                 (unsigned long)c790_dma_be32(p+36),(unsigned long)c790_dma_be32(p+40));
     }
+    dump_prop(key,"c790-boot-restart",0);
+    dump_prop(key,"c790-boot-restart-result",0);
+    {
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-restart-result",&n);
+        if(p && n==244 && c790_dma_be32(p)==1) {
+            printf("Restart result=%lu attempted=%lu armed=%lu stopped=%lu CMD=%08lx expected=%08lx:%08lx idle_kind=%lu active_kind=%lu guards=%lu\n",
+                (unsigned long)c790_dma_be32(p+4),(unsigned long)c790_dma_be32(p+8),
+                (unsigned long)c790_dma_be32(p+12),(unsigned long)c790_dma_be32(p+16),
+                (unsigned long)c790_dma_be32(p+20),(unsigned long)c790_dma_be32(p+28),
+                (unsigned long)c790_dma_be32(p+24),(unsigned long)c790_dma_be32(p+32),
+                (unsigned long)c790_dma_be32(p+36),(unsigned long)c790_dma_be32(p+48));
+            static const char *names[]={"INITIAL","IDLE","ACTIVE","FINAL"};
+            for(unsigned i=0;i<4;++i) {
+                const unsigned char *q=p+52+48*i;
+                printf("RESTART %s CTRL=%08lx ADDR=%08lx:%08lx LEN=%08lx STRIDE=%08lx SIZE=%08lx STATUS=%08lx DEBUG=%08lx\n",
+                    names[i],(unsigned long)c790_dma_be32(q),
+                    (unsigned long)c790_dma_be32(q+8),(unsigned long)c790_dma_be32(q+4),
+                    (unsigned long)c790_dma_be32(q+12),(unsigned long)c790_dma_be32(q+16),
+                    (unsigned long)c790_dma_be32(q+20),(unsigned long)c790_dma_be32(q+24),
+                    (unsigned long)c790_dma_be32(q+28));
+            }
+        }
+    }
     dump_prop(key,"c790-boot-frame",0);
     {
         ULONG n;
@@ -830,14 +854,14 @@ static int export_boot_frame(void)
     if(c790_runtime_slot_hash(buf,C790_FRAME_SLOT_LEN)!=r.hash) {
         puts("Boot frame hash changed; no raw output."); return 20;
     }
-    FILE *f=fopen("USB:CM5-U9B.raw","wb");
+    FILE *f=fopen("RetroNFS:Pistorm/CM5-U9B.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(base+C790_FRAME_SLOT2_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
     if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) {
         puts("Raw output incomplete."); return 20;
     }
-    puts("Verified boot capture saved to USB:CM5-U9B.raw.");
+    puts("Verified boot capture saved to RetroNFS:Pistorm/CM5-U9B.raw.");
     puts("Capture memory order: BGR888; raw bytes unchanged.");
     return 0;
 }
@@ -894,7 +918,7 @@ static int runtime_capture(void)
     APTR key=open_key("/emu68");
     ULONG n;
     int enabled=match_cells(key,"c790-runtime-capture",marker,1) &&
-        !property(key,"enable-ppc",&n);
+        !property(key,"enable-ppc",&n) && !property(key,"c790-boot-restart",&n);
     close_key(key);
     if(!enabled || !validated_boot_frame(&rt_base,&rt_boot)) {
         puts("RUNTIMECAPTURE: opt-in / qualified no-PPC boot required."); return 20;
@@ -983,7 +1007,7 @@ static int runtime_capture(void)
        !rt_mapping_ok()) {
         puts("Memory evidence failed; cold power-cycle, no export.");return 20;
     }
-    FILE *f=fopen("USB:CM5-U10A.5.raw","wb");
+    FILE *f=fopen("RetroNFS:Pistorm/CM5-U10A.5.raw","wb");
     if(!f) return 20;
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
@@ -1078,11 +1102,11 @@ static int capture_frame(void)
     }
     /* Export exactly the bounded region only after FE_ACK, mute,
      * disabled DMA and intact guards. Inspect channel order on host. */
-    f=fopen("USB:CM5-U5B.3.raw","wb");
+    f=fopen("RetroNFS:Pistorm/CM5-U5B.3.raw","wb");
     if(!f) { puts("Cannot open raw output."); return 20; }
     i=(uint32_t)fwrite((const void *)(uintptr_t)(c.base+C790_CAP_OFF),1,C790_CAP_LEN,f);
     if(fclose(f)!=0||i!=C790_CAP_LEN) { puts("Raw output incomplete."); return 20; }
-    puts("Raw capture saved to USB:CM5-U5B.3.raw; power-cycle before further tests.");
+    puts("Raw capture saved to RetroNFS:Pistorm/CM5-U5B.3.raw; power-cycle before further tests.");
     return 0;
 }
 
@@ -1260,7 +1284,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10A.5");
+    puts("C790Probe CM5-U10B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

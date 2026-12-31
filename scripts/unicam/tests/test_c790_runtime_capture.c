@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../amiga/c790_runtime_capture.h"
+#include "../../../src/bcm2712/c790_boot_restart.h"
 
 static const uint32_t fixture[102]={
     0x00000007u,0x00000000u,0x3b000000u,0x000002d0u,0x00000241u,0x00000870u,
@@ -58,16 +59,20 @@ static void wr(uint32_t a,uint32_t v)
             v=regs[(a-C790_CSI)/4]&0xff000000u;
         if(mode==28) v|=1;
     }
-    if(a==C790_CSI+0x28 && v==C790_CH_ACTIVE) {++arms;assert(mem==1);}
+    if(a==C790_CSI+0x28 && v==C790_CH_ACTIVE) {++arms;assert(mode>=30 ? !mem : mem==1);}
     if(a==C790_CSI+0x28 && v==8) {
         ++stops;
         if(mode==20) ++debug;
     }
-    if(mode>=16 && a==C790_CSI+0x2c) {
+    if(mode>=16 && mode<30 && a==C790_CSI+0x2c) {
         if(stops && !arms) ++force_latches;
         if((mode!=17 && mode!=26) || force_latches<2) v=0x03b3b046u;
     }
     if(mode==1 && a==C790_CSI+0x2c) v=0;
+    if(mode>=30 && a==C790_CSI+0x2c) {
+        if(mode==30 || (mode==31 && !arms)) v=0x03b3b046u;
+        if(mode==33) v=0x03b3b045u;
+    }
     if(mode==2 && a==C790_CSI+0x28 && v==C790_CH_ACTIVE) v=0;
     regs[(a-C790_CSI)/4]=v;
 }
@@ -126,6 +131,64 @@ static void delay(unsigned n)
 }
 static int mapping(void){return mode!=5;}
 static int prepare(void){++mem;return mode!=6;}
+static uint32_t iso_read(unsigned off)
+{
+    switch(off) {
+    case C790_ISO_LO:return 0x3b000007;
+    case C790_ISO_HI:return 0x10;
+    case C790_ISO_RLO:return 0x3b000001;
+    case C790_ISO_RHI:return 0;
+    case C790_ISO_MISC:return 7u<<27;
+    default:assert(0);return 0;
+    }
+}
+static uint16_t cmd;
+static uint16_t iso_cmd(void){return cmd;}
+static void iso_set(uint16_t v){assert(v==0x142);cmd=v;}
+static int iso_quiet(void){return 1;}
+static uint32_t read_mem(unsigned off)
+{
+    if(mode==35 && arms && !off) return 0;
+    if(off==C790_CAP_OFF || off==C790_FRAME_SLOT2_OFF) return 1;
+    return C790_CAP_FILL;
+}
+static void barrier(void){}
+static void restart_tests(const struct c790_phy_ops *p,struct c790_frame_report f)
+{
+    const struct c790_iso_ops iso={.read=iso_read,.command=iso_cmd,
+        .set_command=iso_set,.quiet=iso_quiet};
+    const struct c790_frame_mem m={.read=read_mem,.barrier=barrier};
+    struct c790_frame_report scan={.height=f.height,.stride=f.stride};
+    mode=30;arms=0;c790_frame_scan(&m,&scan);
+    f.run_slot0_hash=scan.first_hash;f.hash=scan.hash;
+    f.run_slot0_changed=scan.first_changed;f.changed=scan.changed;
+    assert(c790_frame_export_ok(&f));
+    assert(sizeof(struct c790_restart_report)==244);
+    for(mode=30;mode<=35;++mode) {
+        for(unsigned i=0;i<64;++i) regs[i]=0;
+        conf=0xe24;mute=0xd0;tx=0;debug=f.run_last_debug;
+        regs[0x2c/4]=f.run_last_lo;regs[0x3c/4]=f.run_last_hi;
+        regs[0]=0x01800111u;regs[0x0c/4]=0x24016d46;
+        regs[0x10/4]=0x36000107;
+        writes=arms=mem=stream=stops=bridge_reads=link_reads=0;
+        cmd=mode==34?0x146:0x142;
+        struct c790_restart_report r={.version=1};
+        int ok=c790_boot_restart(&iso,p,&m,&f,&r);
+        assert(cmd==0x142 && !stream && !mem && !tx && mute==0xd0);
+        if(mode<=32) {
+            assert(ok && r.result==C790_RESTART_PASS && arms==1 && r.stopped);
+            assert(r.idle_kind==(mode==32?1:2));
+            assert(r.active_kind==(mode==30?2:1));
+        } else if(mode==33) {
+            assert(ok && r.result==C790_RESTART_IDLE && !arms && r.stopped);
+        } else if(mode==34) {
+            assert(!ok && r.result==C790_RESTART_FATAL && !writes);
+        } else {
+            assert(!ok && r.result==C790_RESTART_FATAL && r.guards==1);
+        }
+    }
+    puts("CM5-U10B: isolated muted restart, stale/exact latches, bad address, BME refusal and guard containment passed");
+}
 int main(void)
 {
     unsigned char dt[408];
@@ -217,6 +280,7 @@ int main(void)
         }
         assert(!stream);
     }
+    restart_tests(&p,f);
     puts("CM5-U10A: warm capture, exact idle/active latch, timeout, malformed pointer, mapping and memory refusal passed");
     puts("CM5-U10A.1: complete initial-state evidence, I2C failure and changing geometry passed");
     puts("CM5-U10A.2: observed 800x601 runtime geometry, unsupported and interlaced rejection, pre-arm, pre-stream and post-stop drift passed");

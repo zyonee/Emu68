@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in isolated muted restart observation, no additional DMA. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-restart = <1>;
+            };
+        };
+    };
+};

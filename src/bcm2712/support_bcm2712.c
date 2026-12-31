@@ -1490,6 +1490,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_boot_preflight.h"
 #include "c790_boot_latch.h"
 #include "c790_boot_frame.h"
+#include "c790_boot_restart.h"
 #include "c790_preview.h"
 #include "c790_sequence.h"
 #include "c790_live_preview.h"
@@ -1539,6 +1540,8 @@ static bool c790_iso_marker(of_node_t *node,const char *name)
 static struct c790_path_report c790_path_report;
 static struct c790_path_prearm_report c790_prearm;
 static bool c790_negative_requested, c790_frame_requested;
+static bool c790_restart_requested;
+static struct c790_restart_report c790_restart;
 static struct c790_frame_report c790_frame_report;
 static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
@@ -1795,8 +1798,12 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_live_data?c790_live_present:0,
             c790_live_data && c790_pipeline,
             c790_live_data && c790_endurance};
-        return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
-               !c790_latch_i2c_fatal;
+        if(!c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) ||
+           c790_latch_i2c_fatal) return 0;
+        if(c790_restart_requested && c790_frame_export_ok(&c790_frame_report))
+            return c790_boot_restart(iso,&phy,&m,&c790_frame_report,&c790_restart) &&
+                !c790_latch_i2c_fatal;
+        return 1;
     }
     return c790_boot_latch(iso,&bridge,&phy,&c790_latch_report) &&
            !c790_latch_i2c_fatal;
@@ -1838,6 +1845,8 @@ static void c790_iso_boot(void)
     c790_live=(struct c790_live_report){.version=1,.result=C790_LIVE_NOT_READY};
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
+    c790_restart_requested=c790_iso_marker(node,"c790-boot-restart");
+    c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
     c790_frame_report=(struct c790_frame_report){.version=c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
@@ -1856,7 +1865,9 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_frame_requested && (!path || !c790_negative_requested ||
+    if((c790_restart_requested && (!c790_endurance || !c790_fullres ||
+            !c790_frame_requested || dt_find_property(node,"c790-runtime-capture"))) ||
+       (c790_frame_requested && (!path || !c790_negative_requested ||
                                 !c790_boot_requested || c790_latch_requested)) ||
        (c790_negative_requested && (!path || c790_latch_requested ||
                                     (c790_boot_requested && !c790_frame_requested))) ||
@@ -2043,6 +2054,13 @@ report:
     }
     if(c790_boot_requested) dt_add_property(node,"c790-boot-preflight-result",
         &c790_boot_report,sizeof c790_boot_report);
+    p=dt_find_property(node,"c790-boot-restart-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-restart-result");
+    }
+    if(c790_restart_requested) dt_add_property(node,"c790-boot-restart-result",
+        &c790_restart,sizeof c790_restart);
     p=dt_find_property(node,"c790-boot-frame-result");
     while(p) {
         dt_rem_property(node,p);

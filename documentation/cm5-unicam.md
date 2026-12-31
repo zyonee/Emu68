@@ -1869,3 +1869,34 @@ wait for Workbench, then:
 
 A raw file is produced only on a verified capture. Cold power-cycle
 after any attempt.
+
+### CM5-U10B: Isolated muted restart observation
+
+U10A.5 cleared historical discard counts successfully, but the
+disabled FORCE sequence left the address and DEBUG at the prior
+boot terminal values. Do not waive the shared-aperture idle or
+active address gates. Instead, use the already-qualified U9B
+240-frame cold-boot pipeline and positive/negative DMA controls,
+then stage and arm a single descriptor with the transmitter
+still muted and PCIe bus mastering disabled in the narrow 4 MiB
+aperture. Accept only the exact intended address or the exact
+validated prior terminal address for this observation; neither
+authorizes a new DMA transfer. Preserve and compare historical
+discard counts and DEBUG. Stop the channel, verify both original
+slot hashes and guards and require the narrow mapping to remain
+quiet before restoring the shared aperture. No new frame is
+captured or exported by this diagnostic.
+
+Keep all U9B boot overlays, remove c790-runtime-capture and add
+c790-boot-restart.dtbo (dtoverlay=c790-boot-restart). Do not use
+PPC, Paula or legacy unicam during the trial. Cold boot and run:
+
+    C:C790Probe DMAAUDIT > RetroNFS:Pistorm/CM5-U10B.txt
+
+Restart result: 0=observation complete, 1=not run, 2=initial gate,
+3=idle latch rejected, 4=active latch rejected, 5=fatal containment.
+Address kinds: 0=unexpected, 1=exact new base, 2=exact old terminal.
+The report includes the initial, idle, active and final register
+snapshots. The old boot image remains unchanged; do not invoke
+RUNTIMECAPTURE on this boot. Cold power-cycle after the test.
+C790Probe raw exports now use RetroNFS:Pistorm/ rather than USB:.
