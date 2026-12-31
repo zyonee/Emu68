@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Boot-only, concurrent completed-slot read during the isolated boot trial. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-pipeline = <1>;
+            };
+        };
+    };
+};

@@ -1520,3 +1520,63 @@ max_copy_us, max_rearm_us and the gap histogram to U8D; improved
 cadence is a hardware-dependent goal, not a pass requirement.
 The full raw frame is saved as USB:CM5-U8E.raw. Target build and
 hardware validation remain required.
+
+## CM5-U8F: isolated continuous-BME ping-pong trial
+
+U8E hardware passed 60/60 frames and draws, with intact guards and
+restored PCIe aperture. Independently verified full raw, decimated
+source and both destination hashes. Maximum copy decreased from
+6457 to 3384 us and maximum rearm from 13828 to 4428 us, yet
+every gap remained about 39157 us (two source frame periods).
+
+Add c790-boot-pipeline alongside the existing eight U8D/U8E
+overlays. This deliberately changes completed-slot CPU ownership
+only for the opt-in, bounded pre-guest experiment. It does NOT
+change the RP1 DMA mappings, enable AUTO_ARM, add DMA destinations,
+enable other RP1 clients or authorize running the experiment while
+AmigaOS is active. Without the new overlay the U8E path is unchanged.
+
+After fresh FE_ACK, exact line count and terminal pointer, and
+the existing idle/channel gates, keep BME enabled and latch
+only the other reserved slot. Once descriptor readback passes,
+copy the old completed slot (read-only, uncached Normal memory)
+to the private CPU snapshot, then render. The next frame may
+complete while this copy or draw is running. Do not write either
+capture slot or rearm the completed slot until CPU access has
+finished and the next fresh completion is validated. Preserve
+exact aperture/command checks around the callback, bounded waits,
+stop/mute and all final guard scans. On failure finish the in-flight
+capture where possible and use the original containment path.
+The last snapshot is copied and drawn with BME disabled. After
+stop and restoration, independently recompute the decimated hashes
+of both final slots and require equality to the respective latest
+snapshots, in addition to the framebuffer readback. This validates
+the final two slot contents, not every intermediate DMA lifetime.
+
+The prior boot tests demonstrated explicit disjoint slots with
+BME left enabled, but concurrent CPU reads during the opposite
+transfer are a new hardware assumption being tested here. A pass
+does not establish general safety with the normal broad RP1 aperture
+and guest/USB/PIO traffic. That requires separate design and validation;
+do not restore the normal aperture while CSI capture is active.
+
+Host tests exercise completion of the other slot during snapshot
+copy, exact completed-slot selection, no BME toggles within the
+rapid phase, callback failures, final pair hash mismatch, and all
+previous stop/ownership paths. Target build and hardware validation
+remain pending.
+
+Compile c790-boot-pipeline.dtbo, add dtoverlay=c790-boot-pipeline,
+retain c790-boot-live and the other seven overlays, and cold boot
+with PPC and Paula HDMI disabled. Export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U8F.txt
+    C:C790Probe BOOTFRAME
+
+Expect pipeline marker=1, live result=0, 60/60 draws and captures,
+zero guard errors, final pair and framebuffer hash verification,
+restoration and normal boot. Compare gap histogram and rearm times
+to U8E; near-source-rate cadence is a goal, not a pass requirement.
+Raw export: USB:CM5-U8F.raw. Disable only the new overlay to revert
+to U8E-style BME-off copying, or all experimental capture overlays
+to boot without the experiment. Cold power-cycle on containment halt.

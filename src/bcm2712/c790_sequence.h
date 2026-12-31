@@ -67,4 +67,15 @@ static inline int c790_sequence_copy(const volatile uint8_t *src,
     *hash=v;
     return 1;
 }
+/* Validate the two final snapshots against stopped, immutable slots.
+ * Caller must establish capture stop and the original restoration gates. */
+static inline int c790_sequence_verify_pair(const volatile uint8_t *slot0,
+    const volatile uint8_t *slot1,const struct c790_frame_report *f,
+    uint8_t *scratch,const uint32_t expected[2])
+{
+    uint32_t hash;
+    return expected && c790_sequence_copy(slot0,f,scratch,&hash) &&
+        hash==expected[0] && c790_sequence_copy(slot1,f,scratch,&hash) &&
+        hash==expected[1];
+}
 #endif

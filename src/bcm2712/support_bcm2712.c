@@ -1544,6 +1544,8 @@ static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
  * early. Never allocate or modeset while the PCIe aperture is narrowed. */
 static bool c790_early_logo;
+static bool c790_pipeline;
+static uint32_t c790_pipeline_hash[2];
 static uint8_t *c790_live_data;
 static struct c790_live_report c790_live;
 static struct c790_preview_report c790_live_last;
@@ -1576,6 +1578,7 @@ static int c790_live_snapshot(unsigned slot,const struct c790_frame_report *f)
     c790_live.width=f->width/2u;
     c790_live.height=(f->height+1u)/2u;
     c790_live_pending_hash=hash;
+    if(c790_pipeline) c790_pipeline_hash[slot==C790_FRAME_SLOT2_OFF]=hash;
     c790_live_copy_start=start;
     uint32_t copy=c790_run_us(copied-start,bcm2712_cntfrq());
     if(!copy) return 0;
@@ -1789,7 +1792,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_live_data?c790_live_snapshot:
                 (c790_sequence_data?c790_sequence_snapshot:0),
             c790_live_data?1u:5u,
-            c790_live_data?c790_live_present:0};
+            c790_live_data?c790_live_present:0,
+            c790_live_data && c790_pipeline};
         return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
                !c790_latch_i2c_fatal;
     }
@@ -1827,6 +1831,7 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
+    c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
     c790_live=(struct c790_live_report){.version=1,.result=C790_LIVE_NOT_READY};
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
@@ -1962,8 +1967,20 @@ report:
            c790_live.attempted==C790_RUN_FRAMES &&
            c790_live.shown==C790_RUN_FRAMES && c790_fb_verified()) {
             c790_live.result=C790_LIVE_FINAL_VERIFY;
+            /* Both final slots must independently match the snapshots
+             * copied while the pipeline ran. Capture is stopped, BAR
+             * restored, and no new descriptor can touch this memory. */
+            if(c790_pipeline &&
+               !c790_sequence_verify_pair(
+                   (const volatile uint8_t *)(uintptr_t)
+                       BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_CAP_OFF),
+                   (const volatile uint8_t *)(uintptr_t)
+                       BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+C790_FRAME_SLOT2_OFF),
+                   &c790_frame_report,c790_live_data,c790_pipeline_hash))
+                c790_live.result=C790_LIVE_CAPTURE;
             uint64_t start=bcm2712_cntpct();
-            if(c790_preview_verify((const volatile uint8_t *)framebuffer,
+            if(c790_live.result==C790_LIVE_FINAL_VERIFY &&
+               c790_preview_verify((const volatile uint8_t *)framebuffer,
                                    &c790_live_last)) {
                 c790_live.verify_us=c790_run_us(bcm2712_cntpct()-start,bcm2712_cntfrq());
                 if(c790_live.verify_us) c790_live.result=C790_LIVE_PASS;

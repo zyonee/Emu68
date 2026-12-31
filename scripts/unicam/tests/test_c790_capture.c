@@ -47,22 +47,31 @@ static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
 static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));buffer[off/4]=v;}
 static void barrier(void){}
-static unsigned snapshots, reject_snapshot, snapshot_period, deferred, presents, reject_present;
-static uint32_t saved_hash;
+static unsigned snapshots, reject_snapshot, snapshot_period, deferred, presents, reject_present, concurrent;
+static uint32_t saved_hash, pair_hash[2];
 static uint8_t live_display[640u*240u];
 static struct c790_preview_report live_pr;
 static uint8_t sample[C790_SEQ_CAP];
 static int snapshot(unsigned slot,const struct c790_frame_report *r)
 {
-    assert(!(cmd&4u) && completed==4u+snapshot_period*(snapshots+1u));
+    unsigned previous=4u+snapshot_period*(snapshots+1u);
+    assert(completed==previous);
     assert(slot==((snapshots&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
+    if(concurrent && snapshots<59) {
+        assert((cmd&4u) && latches==completed+1u);
+        /* Complete the other slot while the old slot is CPU-owned. */
+        fake_ticks+=5;
+        simulate_frame();
+        assert(completed==previous+1u && burst_ack);
+    } else assert(!(cmd&4u));
     uint32_t hash;
     struct c790_frame_report f=*r;
     f.width=800; f.length=C790_FRAME_SLOT_LEN;
     assert(c790_sequence_copy((const uint8_t *)buffer+slot,&f,sample,&hash));
     assert(hash==c790_preview_hash(sample,400u*301u*3u,1,400u*301u*3u));
-    assert(sample[0]==completed);
+    assert(sample[0]==previous);
     saved_hash=hash;
+    pair_hash[slot==C790_FRAME_SLOT2_OFF]=hash;
     if(snapshot_period==1u && !deferred) {
         live_pr=(struct c790_preview_report){.width=320,.height=240,
             .pitch=640,.bytes=sizeof live_display};
@@ -74,8 +83,12 @@ static int snapshot(unsigned slot,const struct c790_frame_report *r)
 static int present(void)
 {
     assert(deferred && snapshots==presents+1u);
-    assert(completed==4u+snapshots);
-    assert((snapshots==60u) ? !(cmd&4u) : ((cmd&4u) && latches==completed+1u));
+    if(concurrent && snapshots<60) {
+        assert(completed==5u+snapshots && (cmd&4u) && latches==completed);
+    } else {
+        assert(completed==4u+snapshots);
+        assert((snapshots==60u) ? !(cmd&4u) : ((cmd&4u) && latches==completed+1u));
+    }
     live_pr=(struct c790_preview_report){.width=320,.height=240,
         .pitch=640,.bytes=sizeof live_display};
     assert(c790_live_draw(sample,400,301,saved_hash,live_display,&live_pr));
@@ -426,7 +439,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -497,18 +510,19 @@ int main(void)
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
-    for(unsigned m=0;m<7;++m) {
+    for(unsigned m=0;m<11;++m) {
         struct c790_frame_report rep={.height=601,.stride=2400};
         struct c790_frame_mem smem=mem;
         smem.snapshot=snapshot;
         smem.snapshot_period=snapshot_period=m<2?5u:1u;
         deferred=m>=4;
         smem.present=deferred?present:0;
-        presents=0;reject_present=m==5?1u:m==6?60u:0u;
+        concurrent=m>=7;smem.concurrent_copy=concurrent;
+        presents=0;reject_present=(m==5||m==8)?1u:(m==6||m==9)?60u:0u;
         struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&smem};
         f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
         cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
-        burst_model=1; snapshots=0; reject_snapshot=m<4?(m&1u):0u;
+        burst_model=1; snapshots=0; reject_snapshot=m==10 || (m<4 && (m&1u));
         for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
         assert(c790_frame_prepare(&o,&f));
         stream=1;
@@ -516,12 +530,26 @@ int main(void)
         assert(cmd==0x142);
         if(reject_present) {
             assert(rep.run_fault==10 && presents==reject_present);
-            assert(rep.run_completed==(m==5?2u:60u));
+            assert(rep.run_completed==((m==5||m==8)?2u:60u));
         } else if(!reject_snapshot) {
             assert(snapshots==60u/snapshot_period && rep.run_completed==60 && !rep.run_fault);
             if(deferred) assert(presents==60);
+            if(concurrent) {
+                assert(bme_writes==4);
+                struct c790_frame_report fr=rep;
+                fr.width=800;fr.length=C790_FRAME_SLOT_LEN;
+                uint8_t *slot0=(uint8_t *)buffer+C790_CAP_OFF;
+                uint8_t *slot1=(uint8_t *)buffer+C790_FRAME_SLOT2_OFF;
+                assert(c790_sequence_verify_pair(slot0,slot1,&fr,sample,pair_hash));
+                slot0[0]^=1;
+                assert(!c790_sequence_verify_pair(slot0,slot1,&fr,sample,pair_hash));
+                slot0[0]^=1;
+                slot1[0]^=1;
+                assert(!c790_sequence_verify_pair(slot0,slot1,&fr,sample,pair_hash));
+                slot1[0]^=1;
+            }
         } else {
-            assert(snapshots==1 && rep.run_completed==snapshot_period && rep.run_fault==9);
+            assert(snapshots==1 && rep.run_completed==(concurrent?2u:snapshot_period) && rep.run_fault==(concurrent?10u:9u));
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
         if(snapshot_period==1 && !reject_snapshot && !reject_present) {
@@ -530,6 +558,7 @@ int main(void)
             assert(!c790_preview_verify(live_display,&live_pr));
         }
     }
+    puts("CM5-U8F: disjoint slot copy during other-slot completion, continuous BME, and failure cleanup passed");
     puts("CM5-U8E: deferred CPU presentation after next latch, in-flight/final failure and cleanup passed");
     puts("CM5-U8D: all 60 BME-off live draws, callback rejection and final readback mismatch passed");
     {

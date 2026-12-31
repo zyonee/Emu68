@@ -18,6 +18,7 @@ struct c790_frame_mem {
     int (*snapshot)(unsigned slot,const struct c790_frame_report *r);
     unsigned snapshot_period;
     int (*present)(void); /* CPU-owned snapshot only; never accesses DMA slots */
+    unsigned concurrent_copy; /* isolated boot trial, completed disjoint slot only */
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -386,6 +387,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->snapshot && c->mem->snapshot_period!=1u &&
        c->mem->snapshot_period!=5u) return 0;
     if(c->mem->present && (!c->mem->snapshot || c->mem->snapshot_period!=1u)) return 0;
+    if(c->mem->concurrent_copy && (!c->mem->present || !c->mem->snapshot ||
+                                   c->mem->snapshot_period!=1u)) return 0;
     if(!c790_burst_observe(o,arg)) return 0;
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
@@ -455,7 +458,15 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         int shown=1;
         if(pending) {
             if(!c790_frame_mapping(c,1)) return 0;
-            shown=c->mem->present();
+            /* The previous terminal pointer and fresh FE_ACK were
+             * validated before latching this other, disjoint slot.
+             * Never write either slot or rearm it while CPU reads it.
+             * The exact narrowed mapping remains in force. */
+            if(c->mem->concurrent_copy) {
+                c->mem->barrier();
+                shown=c->mem->snapshot(old,r);
+            }
+            if(shown) shown=c->mem->present();
             pending=0;
             if(!c790_frame_mapping(c,1)) return 0;
         }
@@ -486,6 +497,10 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         /* Stop BME before accessing a DMA slot. The optional presentation
          * callback is deferred until the next validated descriptor. */
         if(c->mem->snapshot && (n+1u)%c->mem->snapshot_period==0) {
+            if(c->mem->concurrent_copy && n+1u<C790_RUN_FRAMES) {
+                pending=1;
+                continue;
+            }
             r->run_fault=9;
             if(!c790_burst_quiesce(c)) return 0;
             master=0;
