@@ -2159,3 +2159,44 @@ partial second frame, timeout, bad terminal, unexpected count or
 guard change suppresses export. This is not continuous capture
 or display integration; guest scheduling and full second-frame
 capture still require hardware qualification.
+
+### CM5-U12B: Bounded eight-frame guest-runtime run
+
+U12A hardware passed at 800x601 (238 partial rows then 601 full
+rows) and 720x577 (292 partial rows then 577 full rows).
+All four raw exports matched their hashes and sentinel tails.
+Both second frames used the qualified retained pointer readback.
+The full PAL frame visibly captured the executing AmigaShell.
+
+RESTARTRUN uses the same boot qualification, consumption marker,
+and two disjoint prefilled slots as RESTARTPAIR. Capture eight
+frames at most, alternating slot0/slot1. Only the initial frame
+can be partial. Every subsequent completion needs a fresh ACK,
+one-frame debug delta, full height, exact terminal and valid
+mapping/channel state. For each new queue validate the previous
+terminal and next base range, clear only the channel's observed
+events, and program the known base. No AUTO_ARM or bridge restart.
+Do not access either DMA buffer during the run, including between
+completions. Record each completion in the local diagnostic report
+and print only after stopping and muting the receiver. On any
+failure stop without attempting another queue. After the run check
+both final frames, guards, tails and stable stopped state.
+Export only the two final buffers (frames 7 and 8); earlier
+overwritten frames are validated by hardware evidence, not by
+individual pixel inspection. This is a bounded reuse experiment,
+not yet a guarantee of lossless continuous source-frame cadence.
+
+Keep the kernel, overlays and config.txt unchanged. Build the
+guest C790Probe. Fully power off between tests. No PPC, Paula
+HDMI, display updates or PCIe/BME changes. Shared aperture risks
+are unchanged; retain backups and avoid other I/O during capture.
+
+    C:C790Probe RESTARTRUN > RetroNFS:CM5-U12B.txt
+    Copy RAM:CM5-U12B-slot0.raw RetroNFS:CM5-U12B-slot0.raw
+    Copy RAM:CM5-U12B-slot1.raw RetroNFS:CM5-U12B-slot1.raw
+
+Expected result=0, frames=8, queued=7, both final buffers full,
+and no tail or guard change. Only copy after both RAW_SAVED
+messages. Repeat with PAL Hires on a separate cold boot using
+distinct destination filenames. A missing, partial or erroneous
+completion is a failure, even if earlier frames completed.

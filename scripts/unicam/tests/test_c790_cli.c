@@ -6,7 +6,7 @@
 int main(void)
 {
     const char *names[]={"MMIO","READID","INIT","STATUS","RXCHECK",
-                        "RXTRIAL","RXPHY","DMAINFO","DMAAUDIT","CAPTURE","BOOTFRAME","RUNTIMEAUDIT","RUNTIMECAPTURE","RESTARTAUDIT","RESTARTSTAGE","RESTARTCAPTURE","RESTARTPAIR"};
+                        "RXTRIAL","RXPHY","DMAINFO","DMAAUDIT","CAPTURE","BOOTFRAME","RUNTIMEAUDIT","RUNTIMECAPTURE","RESTARTAUDIT","RESTARTSTAGE","RESTARTCAPTURE","RESTARTPAIR","RESTARTRUN"};
     unsigned total=0;
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
         char arg[16];

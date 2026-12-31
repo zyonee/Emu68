@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
- * Opt-in one-frame experiment after validated same-boot isolated restart.
+ * Opt-in bounded frame experiment after validated same-boot isolated restart.
  * Shared aperture is NOT hardware isolation; never change PCIe or BME.
  */
 #ifndef C790_RESTART_LIVE_H
@@ -11,9 +11,15 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_MEMORY,C790_LIVE_ARM,C790_LIVE_STREAM,C790_LIVE_ACK,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
        C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE };
+#define C790_LIVE_RUN_FRAMES 8u
+struct c790_live_step {
+    unsigned slot,kind,polls,lines;
+    struct c790_rt_latch complete;
+};
 struct c790_live_report {
     unsigned result,prepared,arm_attempt,kind,armed_kind,polls,lines,stopped,muted;
-    unsigned queued,second_kind,second_polls,second_lines;
+    unsigned queued,second_kind,second_polls,second_lines,frames;
+    struct c790_live_step run[C790_LIVE_RUN_FRAMES-1u];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
 static inline unsigned c790_live_kind(const struct c790_rt_latch *l,
@@ -64,10 +70,12 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     struct c790_live_report r={.result=C790_LIVE_GATE};
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
     struct c790_rt_latch l;
+    const struct c790_rt_latch *last=&r.complete;
+    const unsigned count=pair==2?C790_LIVE_RUN_FRAMES:pair==1?2u:1u;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(pair>2 || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -144,46 +152,62 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     uint64_t end=(0x1000000000ULL+c.base+C790_CAP_OFF+
                  (uint64_t)r.lines*c.stride-16u)>>4;
     if((((uint64_t)r.complete.hi<<32)|r.complete.lo)!=end) goto stop;
-    if(pair) {
-        /* Reuse the already qualified one-shot channel, not AUTO_ARM.
-         * Slot1 is disjoint; its entire descriptor and the retained
-         * terminal's conservative range were checked before arm. */
-        const uint64_t addr=(0x1000000000ULL+c.base+C790_FRAME_SLOT2_OFF)>>4;
+    r.frames=1;
+    for(unsigned i=1;i<count;++i) {
+        /* Reuse only the two known slot bases. A fresh completion
+         * and exact terminal are required before each next queue.
+         * No live CPU access to either DMA slot, no AUTO_ARM. */
+        struct c790_live_step *step=&r.run[i-1];
+        step->slot=i&1u;
+        const unsigned off=step->slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
+        const uint64_t addr=(0x1000000000ULL+c.base+off)>>4;
         r.result=C790_LIVE_QUEUE;
-        if(!c790_live_range(f,end,c.length) || !o->mapping()) goto stop;
+        if(!c790_live_range(f,end,c.length) ||
+           !c790_live_range(f,addr,c.length) || !o->mapping()) goto stop;
         c790_rt_snapshot(p,&l);
         if(l.ctrl!=C790_CH_ACTIVE || !(l.status&C790_FE_ACK) ||
-           (l.status&C790_ERRORS) || l.debug!=r.complete.debug ||
-           l.lo!=r.complete.lo || l.hi!=r.complete.hi ||
+           (l.status&C790_ERRORS) || l.debug!=last->debug ||
+           l.lo!=last->lo || l.hi!=last->hi ||
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p)) goto stop;
         p->write(b,l.status&C790_CH_MASK);
         c790_rt_snapshot(p,&l);
         if(l.ctrl!=C790_CH_ACTIVE || (l.status&(C790_FE_ACK|C790_ERRORS)) ||
-           l.debug!=r.complete.debug || l.lo!=r.complete.lo || l.hi!=r.complete.hi ||
-           !c790_rt_latch_fields(&l,&c) || !o->mapping()) goto stop;
+           l.debug!=last->debug || l.lo!=last->lo || l.hi!=last->hi ||
+           !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
+           !o->mapping()) goto stop;
         c.addr_lo=(uint32_t)addr;c.addr_hi=(uint32_t)(addr>>32);
-        r.queued=1;
+        ++r.queued;
         p->write(b+0x34u,c.length>>4);
         p->write(b+0x30u,c.stride>>4);
         p->write(b+0x3cu,c.addr_hi);
         p->write(b+0x2cu,c.addr_lo);
         c790_rt_snapshot(p,&l);
         const uint64_t seen=((uint64_t)l.hi<<32)|l.lo;
-        r.second_kind=seen==addr?1u:seen==end?2u:0u;
-        if(l.ctrl!=C790_CH_ACTIVE || !r.second_kind ||
+        step->kind=seen==addr?1u:seen==end?2u:0u;
+        if(i==1) r.second_kind=step->kind;
+        if(l.ctrl!=C790_CH_ACTIVE || !step->kind ||
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
            (l.status&C790_ERRORS) || !o->mapping()) goto stop;
         r.result=C790_LIVE_SECOND_ACK;
-        if(!c790_live_wait(o,&r.second_polls)) goto stop;
+        if(!c790_live_wait(o,&step->polls)) {
+            if(i==1) r.second_polls=step->polls;
+            goto stop;
+        }
         r.result=C790_LIVE_SECOND_EVIDENCE;
-        c790_rt_snapshot(p,&r.second);
-        r.second_lines=(r.second.debug-r.complete.debug)&0xffffu;
-        const uint64_t end2=addr+(uint64_t)c.height*(c.stride>>4)-1u;
-        if(!(r.second.status&C790_FE_ACK) || (r.second.status&C790_ERRORS) ||
-           r.second.ctrl!=C790_CH_ACTIVE || !c790_rt_channels(p) ||
-           !c790_rt_latch_fields(&r.second,&c) || r.second_lines!=c.height ||
-           !c790_audit_delta(r.complete.debug,r.second.debug,c.height) ||
-           (((uint64_t)r.second.hi<<32)|r.second.lo)!=end2) goto stop;
+        c790_rt_snapshot(p,&step->complete);
+        const struct c790_rt_latch *done=&step->complete;
+        step->lines=(done->debug-last->debug)&0xffffu;
+        if(i==1) {
+            r.second=*done;r.second_lines=step->lines;r.second_polls=step->polls;
+        }
+        end=addr+(uint64_t)c.height*(c.stride>>4)-1u;
+        if(!(done->status&C790_FE_ACK) || (done->status&C790_ERRORS) ||
+           done->ctrl!=C790_CH_ACTIVE || !c790_rt_channels(p) ||
+           !c790_rt_latch_fields(done,&c) || step->lines!=c.height ||
+           !c790_audit_delta(last->debug,done->debug,c.height) ||
+           (((uint64_t)done->hi<<32)|done->lo)!=end) goto stop;
+        last=done;
+        ++r.frames;
     }
     r.result=C790_LIVE_PASS;
 stop:
@@ -195,7 +219,6 @@ stop:
     c790_rt_snapshot(p,&r.final);
     if(!r.stopped || !r.muted || (r.final.ctrl!=0 && r.final.ctrl!=8) ||
        !c790_rt_quiet(p) || !o->mapping()) r.result=C790_LIVE_STOP;
-    const struct c790_rt_latch *last=pair?&r.second:&r.complete;
     if(!r.result && ((r.final.status&C790_ERRORS) ||
        r.final.debug!=last->debug ||
        r.final.lo!=last->lo || r.final.hi!=last->hi ||

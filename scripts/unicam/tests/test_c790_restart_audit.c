@@ -104,7 +104,7 @@ static uint32_t live_rd(uint32_t a)
 static void live_wr(uint32_t a,uint32_t v)
 {
     ++writes;
-    if(a==C790_CSI){hw.status&=~v;return;}
+    if(a==C790_CSI){if(lm!=26 || lframes!=3) hw.status&=~v;return;}
     if(a==C790_CSI+0x0c || a==C790_CSI+0x10) {
         assert(!hw.ctrl && !v);
         if(lm!=4) hw.discard[(a-C790_CSI-8)/4]&=0xff000000u;
@@ -118,17 +118,19 @@ static void live_wr(uint32_t a,uint32_t v)
     if(a==C790_CSI+0x2c) {
         assert(v==0x03b10000 || (lp && v==0x03b28000));
         if(ls) {hw.ctrl=0;return;}
-        if(lp && v==0x03b28000) {
-            assert(hw.ctrl==C790_CH_ACTIVE && lframes==1 && !(hw.status&C790_FE_ACK));
+        if(lp && lframes) {
+            assert(hw.ctrl==C790_CH_ACTIVE && lframes==lq+1 && !(hw.status&C790_FE_ACK));
+            assert(v==(lframes&1?0x03b28000u:0x03b10000u));
             ++lq;
-            if(lm!=11) hw.lo=v+(lm==14);
+            if(lm!=11 && lm!=18 && lm!=25)
+                hw.lo=v+(lm==14 || (lm==23 && lq==4));
             return;
         }
         if(lm!=1 && lm!=2 && lm!=5 && lm!=6 && lm!=7) hw.lo=v;
         if(lm==3 || (lm==8 && hw.ctrl==C790_CH_ACTIVE)) ++hw.lo;
         return;
     }
-    assert(!hw.ctrl || (lp && lframes==1 && !(hw.status&C790_FE_ACK)));
+    assert(!hw.ctrl || (lp && lframes && lframes==lq+1 && !(hw.status&C790_FE_ACK)));
     switch(a-C790_CSI) {
     case 0x40:hw.size=v;break;
     case 0x34:hw.length=v;break;
@@ -143,8 +145,8 @@ static int live_bread(uint16_t a,unsigned bytes,uint32_t *v)
     case 0x857f:*v=lmut;return 1;
     case 4:*v=lconf;return 1;
     case 0x238:*v=lt;return 1;
-    case 0x8582:*v=lm==2?800:720;return 1;
-    case 0x8588:*v=lm==2?601:577;return 1;
+    case 0x8582:*v=(lm==2 || lm==25)?800:720;return 1;
+    case 0x8588:*v=(lm==2 || lm==25)?601:577;return 1;
     default:return bread(a,bytes,v);
     }
 }
@@ -163,16 +165,21 @@ static void live_delay(unsigned d)
     (void)d;
     if(hw.ctrl==C790_CH_ACTIVE && lconf==0xe27 &&
        !(hw.status&C790_FE_ACK) && lm!=5 &&
-       (!lp || !lframes || (lq && lframes==1 && lm!=13))) {
-        unsigned lines=lq?(lm==12?570:577):(lm==2?601:273);
+       (!lp || !lframes || (lq && lframes==lq && lm!=13)) &&
+       !(lm==20 && lframes==4)) {
+        unsigned lines=lq?(lm==12?570:lm==25?601:577):(lm==2?601:273);
+        if(lm==19 && lframes==4) --lines;
         ++lframes;
         hw.status=C790_FE_ACK;
+        if(lm==21 && lframes==5) hw.status|=C790_ERRORS;
         hw.debug+=0x10000u+lines;
-        hw.lo=(lq?0x03b28000u:0x03b10000u)+lines*hw.stride-1u+(lm==6 || (lq && lm==15));
+        if(lm==22 && lframes==5) hw.debug+=0x10000u;
+        hw.lo=(lq&1?0x03b28000u:0x03b10000u)+lines*hw.stride-1u+
+            (lm==6 || (lq && lm==15) || (lm==27 && lframes==5));
         hw.hi=1;
     }
 }
-static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq);}
+static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4);}
 static int live_prepare(void){++memcalls;return lm!=7;}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
@@ -215,7 +222,29 @@ static void test_live(const struct c790_frame_report *f,
         } else assert(r.result);
         assert(!hw.ctrl && !lt && lmut==0xd0 && lconf==0xe24 && lframes<=2);
     }
+    for(lm=17;lm<=27;++lm) {
+        const struct c790_rt_report g={.width=lm==25?800:720,.height=lm==25?601:577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode(&o,f,e,&l,&g,2);
+        assert(r.stopped && r.muted && la==1 && ls==1 && lf==1);
+        assert(!hw.ctrl && !lt && lmut==0xd0 && lconf==0xe24 && lframes<=8);
+        if(lm==17 || lm==18 || lm==25) {
+            assert(!r.result && r.frames==8 && r.queued==7 && lframes==8 && lq==7);
+            assert(r.lines==273 && r.second_lines==g.height);
+            for(unsigned i=0;i<7;++i) {
+                const struct c790_live_step *v=&r.run[i];
+                assert(v->slot==((i+1)&1u) && v->lines==g.height);
+                assert(v->kind==(lm==17?1:2));
+                assert(v->complete.lo==(v->slot?0x03b28000u:0x03b10000u)+
+                    g.height*hw.stride-1u);
+            }
+        } else {
+            assert(r.result && r.frames<8 && r.queued<7);
+            assert(r.frames==(lm==26?3:4));
+        }
+    }
     lp=0;
+    puts("CM5-U12B: eight alternating slots, both geometries, retained/exact latch and late partial/ACK/error/count/address/mapping/clear faults passed");
     puts("CM5-U12A: two-slot exact/retained latch, partial second, timeout, bad pointer and mapping drift passed");
     puts("CM5-U11C: qualified exact/retained runtime capture, changed geometry, range gate, stale clear failure, bad pointer, timeout, memory/mapping refusal and stop passed");
 }
