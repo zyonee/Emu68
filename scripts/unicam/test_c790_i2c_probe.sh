@@ -24,3 +24,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_isol
 "$tmp/isolation"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_dma_path.c -o "$tmp/path"
 "$tmp/path"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_runtime_capture.c -o "$tmp/runtime"
+"$tmp/runtime"

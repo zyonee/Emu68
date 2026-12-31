@@ -1,0 +1,120 @@
+#include <assert.h>
+#include <stdio.h>
+#include "../amiga/c790_runtime_capture.h"
+
+static const uint32_t fixture[102]={
+    0x00000007u,0x00000000u,0x3b000000u,0x000002d0u,0x00000241u,0x00000870u,
+    0x00170000u,0x0000008fu,0x00000000u,0x0000008fu,0x00000000u,0x000002d0u,
+    0x00000241u,0x00000000u,0x00000000u,0x00000000u,0x00000001u,0x00000142u,
+    0x00000001u,0x00000001u,0x01800111u,0x00f425e1u,0xbd850000u,0x000000bau,
+    0x00000001u,0x0004c11cu,0x00000000u,0x5be54ebdu,0x03b22641u,0x00000001u,
+    0x2000b201u,0x00010000u,0x00010001u,0x01800111u,0x0001022eu,0x9c7f0000u,
+    0x00000001u,0x00049908u,0x28fdb3f5u,0x00000001u,0x00000001u,0x0000022eu,
+    0x00000241u,0x00000000u,0x00000000u,0x03b22641u,0x00000001u,0x00017000u,
+    0x00000087u,0x00000003u,0x00000004u,0x00000004u,0x00000004u,0x00000000u,
+    0x01800111u,0x0001022eu,0x9c7f0000u,0x0000022eu,0x00049908u,0x28fdb3f5u,
+    0x00000000u,0x01800111u,0x0002046fu,0xf6c60000u,0x00000241u,0x0004c11cu,
+    0x5be54ebdu,0x00000000u,0x01800111u,0x000306b0u,0x18d00000u,0x00000241u,
+    0x0004c11cu,0x5be54ebdu,0x00000000u,0x01800111u,0x000408f1u,0xdd970000u,
+    0x00000241u,0x0004c11cu,0x5be54ebdu,0x00000000u,0x00000001u,0x000000f0u,
+    0x000000f0u,0x00000000u,0x000408f1u,0x00f425e1u,0x03b3b046u,0x00000001u,
+    0x0047e400u,0x00004c74u,0x00004c80u,0x00000241u,0x0004c11cu,0x5be54ebdu,
+    0x00007d56u,0x00000015u,0x000000efu,0x00000000u,0x00000000u,0x00476630u,
+};
+static uint32_t regs[64], conf, mute, tx, debug;
+static unsigned writes,arms,mem,mode,stream,stops;
+static uint32_t rd(uint32_t a)
+{
+    switch(a) {
+    case 0xf3018014:return 2;
+    case 0xf3018018:return 1;
+    case 0xf3018020:return 4;
+    case 0xf30180c4:return 0x10000800;
+    case 0xf30180c8:case 0xf30180d0:case 0xf3120004:return 1;
+    case 0xf312002c:return 0;
+    case 0xf3114000:return 0x3132302a;
+    case 0xf3114004:return 0;
+    case 0xf3114008:case 0xf3114040:case 0xf3114044:return 1;
+    case 0xf3114048:return 0x10000;
+    case 0xf311404c:return 0x10001;
+    default:
+        assert(a>=C790_CSI && a<C790_CSI+sizeof regs);
+        if(a==C790_CSI+0x38u) return debug;
+        return regs[(a-C790_CSI)/4];
+    }
+}
+static void wr(uint32_t a,uint32_t v)
+{
+    assert(a>=C790_CSI && a<C790_CSI+sizeof regs);
+    ++writes;
+    if(a==C790_CSI){regs[0]&=~v;return;}
+    if(a==C790_CSI+0x28 && v==C790_CH_ACTIVE) {++arms;assert(mem==1);}
+    if(a==C790_CSI+0x28 && v==8) ++stops;
+    if(mode==1 && a==C790_CSI+0x2c) v=0;
+    if(mode==2 && a==C790_CSI+0x28 && v==C790_CH_ACTIVE) v=0;
+    regs[(a-C790_CSI)/4]=v;
+}
+static int bread(uint16_t reg,unsigned n,uint32_t *v)
+{
+    (void)n;
+    switch(reg) {
+    case 0x857f:*v=mute;break;case 4:*v=conf;break;
+    case 0x238:*v=tx;break;case 0x410:*v=0;break;
+    case 0x8520:*v=0x8f;break;case 0x8522:*v=0;break;
+    case 0x8582:*v=720;break;case 0x8588:*v=577;break;
+    default:assert(0);
+    }
+    return 1;
+}
+static int bwrite(uint16_t reg,unsigned n,uint32_t v)
+{
+    (void)n;
+    switch(reg) {
+    case 0x857f:mute=v;break;
+    case 4:conf=v;if(v==0xe27){assert(arms&&mem);stream=1;}else stream=0;break;
+    case 0x238:tx=v;break;
+    default:assert(0);
+    }
+    return 1;
+}
+static void delay(unsigned n)
+{
+    (void)n;
+    if(stream && mode!=3 && !(regs[0]&C790_FE_ACK)) {
+        regs[0]=C790_FE_ACK;
+        debug+=0x10000u+577u;
+        uint64_t end=(0x103b100000ULL+577u*2160u-16u)>>4;
+        regs[0x2c/4]=(uint32_t)end;
+        regs[0x3c/4]=(uint32_t)(end>>32);
+        if(mode==4) regs[0x2c/4]^=1;
+    }
+}
+static int mapping(void){return mode!=5;}
+static int prepare(void){++mem;return mode!=6;}
+int main(void)
+{
+    unsigned char dt[408];
+    struct c790_frame_report f;
+    for(unsigned i=0;i<102;++i)
+        for(unsigned j=0;j<4;++j)dt[4*i+j]=(uint8_t)(fixture[i]>>(24-8*j));
+    assert(c790_frame_decode(dt,sizeof dt,&f)&&c790_frame_export_ok(&f));
+    const struct c790_phy_ops p={rd,wr,bread,bwrite,delay};
+    const struct c790_rt_ops o={&p,mapping,prepare};
+    for(mode=0;mode<=6;++mode) {
+        for(unsigned i=0;i<64;++i) regs[i]=0;
+        conf=0xe24;mute=0xd0;tx=0;debug=0x00f425e1;
+        writes=arms=mem=stream=stops=0;
+        struct c790_rt_report r=c790_rt_run(&o,&f);
+        if(mode==0) assert(!r.result && r.lines==577 && r.stopped && r.muted);
+        else assert(r.result);
+        if(mode==1) assert(r.result==C790_RT_LATCH&&!arms&&!mem);
+        if(mode==2) assert(r.result==C790_RT_ARM&&stops);
+        if(mode==3) assert(r.result==C790_RT_ACK&&stops);
+        if(mode==4) assert(r.result==C790_RT_EVIDENCE&&stops);
+        if(mode==5) assert(!writes&&!mem&&!arms);
+        if(mode==6) assert(!arms&&mem);
+        assert(!stream);
+    }
+    puts("CM5-U10A: warm capture, exact idle/active latch, timeout, malformed pointer, mapping and memory refusal passed");
+    return 0;
+}

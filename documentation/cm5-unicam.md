@@ -1678,3 +1678,52 @@ guest work, repeat RUNTIMEAUDIT to a second log. A mismatch
 must not be treated as permission to start runtime capture.
 If full resolution misses cadence, remove just the fullres
 overlay and return to the qualified decimated pipeline.
+
+### CM5-U10A: One stopped-PHY guest-runtime capture attempt
+
+U9B hardware qualified 240 full-resolution frames at 51.08 frames/s
+with 18.455 ms peak processing time. Both boot slot hashes remained
+unchanged after AmigaOS activity. U10A deliberately does not attempt
+continuous capture or display integration. Add c790-runtime-capture
+to the existing U9B overlays, cold boot, keep PPC and Paula HDMI off,
+and use C790Probe RUNTIMECAPTURE from an Amiga shell.
+
+The same-boot successful isolation, negative aperture, frame report,
+exact guest reservations and broad RP1 mapping are mandatory. The
+warm PHY must remain enabled, muted, stopped and match the original
+geometry. No CSI reset, clock change, bridge reinitialization, HVS,
+RP1 DMAC or global PCIe configuration writes are permitted. Require an
+exact disabled address latch *before* touching slot memory or enabling
+CSI DMA, then require exact active address, bounds and quiet state
+before unmuting. Zero/ambiguous latch readback, tolerated only in the
+isolated boot experiment, is never accepted here. A refused latch is
+a useful result, not a reason to bypass the gate.
+
+One slot is filled while disabled; the opposite slot is retained
+and must match the boot hash. A deliberate single-word marker in the
+guard region records consumption, and all other guards and unused
+slot tail must retain the fill pattern. After one fresh FE_ACK, require
+the expected frame-counter delta and exact terminal pointer for the
+observed line count (initial frame may be partial). Mute, force-stop
+and verify the receiver before inspecting the memory. Never disable
+global BME as cleanup, since USB/PIO share it. A failure to confirm
+stop requires an immediate cold power-cycle; there is no hardware
+isolation under the broad shared aperture. Do not use valuable
+unsaved data during the test.
+
+The probe uses a named Exec port to serialize runtime capture attempts.
+Old CSI/bridge diagnostic commands are blocked in this opt-in boot.
+Do not run other CSI tools, BOOTFRAME or RUNTIMEAUDIT concurrently.
+This is an experimental diagnostic, not yet a driver or protection
+against arbitrary third-party MMIO. The boot raw export is stale after
+a successful runtime capture; use the distinct runtime output file.
+
+    C:C790Probe DMAAUDIT > USB:CM5-U10A-boot.txt
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.txt
+
+If the result is successful, USB:CM5-U10A.raw is produced. Otherwise
+send the text logs alone. Cold power-cycle after any attempt; remove
+the new overlay to revert. Host validation models the successful
+warm capture, ambiguous latch, active mismatch, timeout, malformed
+terminal pointer and failed mapping/memory gates. Target compilation
+and hardware behavior remain to be verified.

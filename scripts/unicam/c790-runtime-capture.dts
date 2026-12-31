@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in one-shot guest-runtime diagnostic; never enables legacy Unicam. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-runtime-capture = <1>;
+            };
+        };
+    };
+};

@@ -6,6 +6,7 @@
  * U3 INIT programs the bridge; STATUS reads incoming timing only.
  */
 #include <exec/types.h>
+#include <exec/ports.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #include "c790_pcie_audit.h"
 #include "c790_frame_report.h"
 #include "c790_runtime_audit.h"
+#include "c790_runtime_capture.h"
 
 static APTR dtbase;
 
@@ -840,6 +842,111 @@ static int export_boot_frame(void)
     return 0;
 }
 
+/* U10A uses only the stopped, boot-qualified receiver and one slot.
+ * The other slot and all reservation guards must remain unchanged.
+ * No global PCIe configuration writes or display access. */
+static struct c790_pcie_audit rt_mapping;
+static struct c790_frame_report rt_boot;
+static uint32_t rt_base;
+static int rt_mapping_ok(void)
+{
+    struct c790_pcie_audit a;
+    c790_pcie_audit_read(&a,read_le32);
+    return c790_runtime_mapping_ok(&rt_mapping,&a);
+}
+static uint32_t rt_hash(unsigned off)
+{
+    return c790_runtime_slot_hash((const volatile uint8_t *)(uintptr_t)
+        (rt_base+off),C790_FRAME_SLOT_LEN);
+}
+/* A deliberate single-word consumption marker outside both slots. */
+#define C790_RT_USED 0x55313041u
+static unsigned rt_guards(unsigned used)
+{
+    unsigned bad=0;
+    for(unsigned i=0;i<C790_DMA_SIZE;i+=4) {
+        if((i>=C790_CAP_OFF && i<C790_CAP_OFF+C790_FRAME_SLOT_LEN) ||
+           (i>=C790_FRAME_SLOT2_OFF && i<C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN))
+            continue;
+        if(read_le32(rt_base+i)!=(i==0 && used?C790_RT_USED:C790_CAP_FILL)) ++bad;
+    }
+    return bad;
+}
+static int rt_prepare_memory(void)
+{
+    if(rt_hash(C790_CAP_OFF)!=rt_boot.run_slot0_hash ||
+       rt_hash(C790_FRAME_SLOT2_OFF)!=rt_boot.hash || rt_guards(0) ||
+       !rt_mapping_ok()) return 0;
+    write_le32(rt_base,C790_RT_USED);
+    if(read_le32(rt_base)!=C790_RT_USED) return 0;
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4)
+        write_le32(rt_base+C790_CAP_OFF+i,C790_CAP_FILL);
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4)
+        if(read_le32(rt_base+C790_CAP_OFF+i)!=C790_CAP_FILL) return 0;
+    return rt_mapping_ok();
+}
+static int runtime_capture(void)
+{
+    const struct c790_phy_ops p={read_le32,write_le32,bridge_value,
+        bridge_set_value,bridge_delay};
+    const struct c790_rt_ops o={&p,rt_mapping_ok,rt_prepare_memory};
+    const uint32_t marker[]={1};
+    APTR key=open_key("/emu68");
+    ULONG n;
+    int enabled=match_cells(key,"c790-runtime-capture",marker,1) &&
+        !property(key,"enable-ppc",&n);
+    close_key(key);
+    if(!enabled || !validated_boot_frame(&rt_base,&rt_boot)) {
+        puts("RUNTIMECAPTURE: opt-in / qualified no-PPC boot required."); return 20;
+    }
+    c790_pcie_audit_read(&rt_mapping,read_le32);
+    if(!rt_mapping_ok()) { puts("RUNTIMECAPTURE: mapping mismatch.");return 20; }
+    if(read_le32(rt_base)!=C790_CAP_FILL) {puts("Runtime test already consumed or guard changed; cold boot.");return 20;}
+    puts("One guest-runtime frame. No shared aperture or BME changes. Cold boot after test.");
+    fflush(stdout);
+    struct c790_rt_report r=c790_rt_run(&o,&rt_boot);
+    printf("RUNTIMECAPTURE result=%u touched=%u armed=%u muted=%u stopped=%u polls=%u lines=%u\n",
+        r.result,r.touched,r.armed,r.muted,r.stopped,r.polls,r.lines);
+    printf("INITIAL ctrl=%08lx addr=%08lx:%08lx\n",
+        (unsigned long)r.initial_ctrl,(unsigned long)r.initial_hi,(unsigned long)r.initial_lo);
+    printf("IDLE ctrl=%08lx addr=%08lx:%08lx ACTIVE ctrl=%08lx addr=%08lx:%08lx\n",
+        (unsigned long)r.idle_ctrl,(unsigned long)r.idle_hi,(unsigned long)r.idle_lo,
+        (unsigned long)r.active_ctrl,(unsigned long)r.active_hi,(unsigned long)r.active_lo);
+    printf("STATUS=%08lx DEBUG=%08lx->%08lx END=%08lx:%08lx STOP=%08lx\n",
+        (unsigned long)r.status,(unsigned long)r.debug_before,(unsigned long)r.debug_after,
+        (unsigned long)r.end_hi,(unsigned long)r.end_lo,(unsigned long)r.stop_ctrl);
+    if(r.result || !r.muted || !r.stopped || !rt_mapping_ok()) {
+        static const char *names[]={"pass","gate","initial state","disabled latch","active latch",
+            "stream enable","ACK timeout/error","frame evidence","stop/quiet","memory gate"};
+        if(r.result<sizeof names/sizeof names[0]) printf("Stage: %s\n",names[r.result]);
+        puts("No export. Cold power-cycle before any further CSI tests.");return 20;
+    }
+    unsigned changed=0,rows=0,tail=0,row=0;
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4) {
+        unsigned diff=read_le32(rt_base+C790_CAP_OFF+i)!=C790_CAP_FILL;
+        if(i<r.lines*rt_boot.stride) {
+            changed+=diff;row|=diff;
+            if((i+4)%rt_boot.stride==0) {rows+=row;row=0;}
+        } else tail+=diff;
+    }
+    uint32_t hash=rt_hash(C790_CAP_OFF),other=rt_hash(C790_FRAME_SLOT2_OFF);
+    unsigned guards=rt_guards(1);
+    printf("MEMORY rows=%u changed=%u tail=%u guards=%u hash=%08lx other=%08lx expected=%08lx\n",
+        rows,changed,tail,guards,(unsigned long)hash,(unsigned long)other,
+        (unsigned long)rt_boot.hash);
+    if(rows!=r.lines || !changed || tail || guards || other!=rt_boot.hash ||
+       !rt_mapping_ok()) {
+        puts("Memory evidence failed; cold power-cycle, no export.");return 20;
+    }
+    FILE *f=fopen("USB:CM5-U10A.raw","wb");
+    if(!f) return 20;
+    unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
+                                      1,C790_FRAME_SLOT_LEN,f);
+    if(fclose(f)!=0 || count!=C790_FRAME_SLOT_LEN) return 20;
+    puts("Verified bounded runtime frame saved. Cold power-cycle before reusing CSI.");
+    return 0;
+}
+
 static int capture_frame(void)
 {
     const struct c790_phy_ops ops={read_le32,write_le32,bridge_value,
@@ -1014,6 +1121,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
+    if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
     if (mode>=4) return receiver_status(mode==5);
@@ -1099,14 +1207,15 @@ int main(int argc, char **argv)
     int rxphy = argc == 2 && c790_cli_match(argv[1], "RXPHY");
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
+    int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U9B");
+    puts("C790Probe CM5-U10A");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1137,6 +1246,28 @@ int main(int argc, char **argv)
         return 20;
     }
 
+    /* Serialize all CSI/bridge commands in this diagnostic tool. The
+     * marker also rejects old mutating experiments during a U10A boot. */
+    if(runtimecapture) {
+        static char lockname[]="C790Probe.RuntimeCapture";
+        struct MsgPort *port=CreateMsgPort();
+        if(!port) return 20;
+        Forbid();
+        if(FindPort(lockname)) {Permit();DeleteMsgPort(port);return 20;}
+        port->mp_Node.ln_Name=lockname;
+        AddPort(port);
+        Permit();
+        int rc=register_preflight(8);
+        RemPort(port);DeleteMsgPort(port);
+        return rc;
+    }
+    if(read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested) {
+        const uint32_t marker[]={1};
+        APTR key=open_key("/emu68");
+        int runtime=match_cells(key,"c790-runtime-capture",marker,1);
+        close_key(key);
+        if(runtime) {puts("Legacy CSI diagnostics disabled for U10A boot.");return 20;}
+    }
     if (dmainfo) return dma_info(NULL);
     if (dmaaudit) return dma_audit();
     if (bootframe) return export_boot_frame();
