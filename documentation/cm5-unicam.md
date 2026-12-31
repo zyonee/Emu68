@@ -2123,3 +2123,39 @@ and bytes=1507328. For example, on a fresh cold boot:
 For the PAL trial, power off and back on, select PAL Hires
 Interlace, then use a distinct log and destination filename.
 Do not rerun capture if Copy fails; retry Copy itself.
+
+### CM5-U12A: Bounded two-slot guest-runtime capture
+
+U11C.1 hardware exports verified reciprocal 720x577 / 800x601
+input changes. The partial captures contained 145 and 226 rows,
+with exact terminal addresses, matching exported hashes, unchanged
+other slot and no guard or tail changes.
+
+RESTARTPAIR uses the same boot proof and c790-runtime-restart
+opt-in as RESTARTCAPTURE. It consumes the same one-shot marker
+and fills both disjoint slots only while stopped and muted.
+After the first fresh completion, clear its channel events and
+queue the second known slot base with the same geometry, without
+restarting the transmitter or using AUTO_ARM. Bound polling,
+validate exact/qualified retained latch, require a fresh complete
+second frame (first may be partial), stop and mute, then validate
+both slots' rows, tails and reservation guards before exporting.
+No guest memory inspection during DMA, PCIe configuration writes,
+HVS writes, display changes, PPC or live Paula. The shared aperture
+remains a hardware risk; retain backups and avoid other I/O during
+capture. Do not retry without a cold boot.
+
+Keep the U10D kernel, existing overlays and config.txt. Build only
+C790Probe. On a fresh cold boot:
+
+    C:C790Probe RESTARTPAIR > RetroNFS:CM5-U12A.txt
+    Copy RAM:CM5-U12A-slot0.raw RetroNFS:CM5-U12A-slot0.raw
+    Copy RAM:CM5-U12A-slot1.raw RetroNFS:CM5-U12A-slot1.raw
+
+Only copy after both RAW_SAVED messages. Repeat separately with
+PAL Hires selected and different destination names. The full-slot
+raw layout remains BGR888 with sentinel padding. A failed gate,
+partial second frame, timeout, bad terminal, unexpected count or
+guard change suppresses export. This is not continuous capture
+or display integration; guest scheduling and full second-frame
+capture still require hardware qualification.
