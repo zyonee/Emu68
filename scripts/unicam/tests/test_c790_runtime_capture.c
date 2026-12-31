@@ -22,7 +22,7 @@ static const uint32_t fixture[102]={
     0x00007d56u,0x00000015u,0x000000efu,0x00000000u,0x00000000u,0x00476630u,
 };
 static uint32_t regs[64], conf, mute, tx, debug;
-static unsigned writes,arms,mem,mode,stream,stops,bridge_reads,link_reads,force_latches;
+static unsigned writes,arms,mem,mode,stream,stops,bridge_reads,link_reads,force_latches,discard_reads,discard_writes;
 static uint32_t rd(uint32_t a)
 {
     switch(a) {
@@ -40,6 +40,8 @@ static uint32_t rd(uint32_t a)
     default:
         assert(a>=C790_CSI && a<C790_CSI+sizeof regs);
         if(a==C790_CSI+0x38u) return debug;
+        if(a==C790_CSI+0x0cu && mode==22 && ++discard_reads==2)
+            ++regs[0x0c/4];
         return regs[(a-C790_CSI)/4];
     }
 }
@@ -48,6 +50,11 @@ static void wr(uint32_t a,uint32_t v)
     assert(a>=C790_CSI && a<C790_CSI+sizeof regs);
     ++writes;
     if(a==C790_CSI){regs[0]&=~v;return;}
+    if(a==C790_CSI+0x0cu || a==C790_CSI+0x10u) {
+        assert(!arms && !mem && v==0 && !stream);
+        ++discard_writes;
+        if(mode==25) return;
+    }
     if(a==C790_CSI+0x28 && v==C790_CH_ACTIVE) {++arms;assert(mem==1);}
     if(a==C790_CSI+0x28 && v==8) {
         ++stops;
@@ -55,7 +62,7 @@ static void wr(uint32_t a,uint32_t v)
     }
     if(mode>=16 && a==C790_CSI+0x2c) {
         if(stops && !arms) ++force_latches;
-        if(mode!=17 || force_latches<2) v=0x03b3b046u;
+        if((mode!=17 && mode!=26) || force_latches<2) v=0x03b3b046u;
     }
     if(mode==1 && a==C790_CSI+0x2c) v=0;
     if(mode==2 && a==C790_CSI+0x28 && v==C790_CH_ACTIVE) v=0;
@@ -96,6 +103,10 @@ static int bwrite(uint16_t reg,unsigned n,uint32_t v)
 static void delay(unsigned n)
 {
     (void)n;
+    if(mode==23 && discard_writes==2) {
+        regs[0]|=0x01000000u;
+        regs[0x0c/4]=0x24000001u;
+    }
     if(stream && mode!=3 && !(regs[0]&C790_FE_ACK)) {
         regs[0]=C790_FE_ACK;
         unsigned h=mode==10?601:577, stride=mode==10?2400:2160;
@@ -117,21 +128,27 @@ int main(void)
     assert(c790_frame_decode(dt,sizeof dt,&f)&&c790_frame_export_ok(&f));
     const struct c790_phy_ops p={rd,wr,bread,bwrite,delay};
     const struct c790_rt_ops o={&p,mapping,prepare};
-    for(mode=0;mode<=20;++mode) {
+    for(mode=0;mode<=26;++mode) {
         for(unsigned i=0;i<64;++i) regs[i]=0;
         conf=0xe24;mute=0xd0;tx=0;debug=0x00f425e1;
-        writes=arms=mem=stream=stops=bridge_reads=link_reads=force_latches=0;
+        writes=arms=mem=stream=stops=bridge_reads=link_reads=force_latches=discard_reads=discard_writes=0;
         if(mode>=16) {
             regs[0x2c/4]=mode==19?0x03b3b045u:f.run_last_lo;
             regs[0x3c/4]=f.run_last_hi;
             debug=f.run_last_debug+(mode==18);
+        }
+        if(mode>=21) {
+            regs[0]=0x01800000;
+            regs[0x0c/4]=0x24016d46;
+            regs[0x10/4]=0x36000107;
+            if(mode==24) regs[0]|=0x00200000;
         }
         struct c790_rt_report r=c790_rt_run(&o,&f);
         if(mode==0) assert(!r.result && r.lines==577 && r.stopped && r.muted);
         else if(mode==10) {
             assert(!r.result && r.lines==601 && r.width==800 && r.height==601 && r.stride==2400);
             assert(regs[0x30/4]==150 && regs[0x40/4]==((601u<<16)|800u));
-        } else if(mode==17) {
+        } else if(mode==17 || mode==26) {
             assert(!r.result && r.force_attempted && r.latch_samples==5);
             assert(r.lines==577 && r.stopped && r.muted && arms==1 && mem==1);
         } else assert(r.result);
@@ -180,11 +197,23 @@ int main(void)
             assert(r.result==C790_RT_LATCH && r.force_attempted && r.latch_samples==2);
             assert(!arms && !mem);
         }
+        if(mode==21 || mode==26) {
+            assert(r.discard_cleared && r.discard_samples==4 && discard_writes==2);
+            assert(r.force_attempted);
+            if(mode==21) assert(r.result==C790_RT_LATCH&&!arms&&!mem);
+        }
+        if(mode>=22 && mode<=25) {
+            assert(r.result==C790_RT_LATCH && !r.discard_cleared && !r.force_attempted);
+            assert(!arms && !mem);
+            if(mode==22 || mode==24) assert(!discard_writes);
+            else assert(discard_writes==2);
+        }
         assert(!stream);
     }
     puts("CM5-U10A: warm capture, exact idle/active latch, timeout, malformed pointer, mapping and memory refusal passed");
     puts("CM5-U10A.1: complete initial-state evidence, I2C failure and changing geometry passed");
     puts("CM5-U10A.2: observed 800x601 runtime geometry, unsupported and interlaced rejection, pre-arm, pre-stream and post-stop drift passed");
     puts("CM5-U10A.3: retained boot pointer, disabled FORCE/double latch, exact recovery, unexpected pointer/debug rejection passed");
+    puts("CM5-U10A.4: exact historical discard clear, fresh activity, overflow and failed clear rejection passed");
     return 0;
 }

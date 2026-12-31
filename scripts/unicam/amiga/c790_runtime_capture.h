@@ -38,7 +38,8 @@ struct c790_rt_report {
     uint32_t width,height,stride,vi;
     struct c790_rt_initial initial[2];
     uint32_t initial_ctrl,initial_lo,initial_hi,initial_debug;
-    unsigned latch_samples,force_attempted;
+    unsigned latch_samples,force_attempted, discard_samples,discard_cleared;
+    struct c790_rt_latch discard[4];
     struct c790_rt_latch latch[5];
     uint32_t idle_ctrl,idle_lo,idle_hi,active_ctrl,active_lo,active_hi;
     uint32_t status,debug_before,debug_after,end_lo,end_hi,stop_ctrl;
@@ -112,16 +113,20 @@ static inline int c790_rt_quiet(const struct c790_phy_ops *p)
 }
 /* Record the actual readback rather than treating a retained pointer
  * as proof of the newly staged destination. No DMA_EN writes here. */
-static inline void c790_rt_read_latch(const struct c790_phy_ops *p,
-                                      struct c790_rt_report *r)
+static inline void c790_rt_snapshot(const struct c790_phy_ops *p,
+                                     struct c790_rt_latch *l)
 {
     const uint32_t b=C790_CSI;
-    struct c790_rt_latch *l=&r->latch[r->latch_samples++];
     l->ctrl=p->read(b+0x28u);l->lo=p->read(b+0x2cu);
     l->hi=p->read(b+0x3cu);l->length=p->read(b+0x34u);
     l->stride=p->read(b+0x30u);l->size=p->read(b+0x40u);
     l->status=p->read(b);l->debug=p->read(b+0x38u);
     for(unsigned i=0;i<4;++i) l->discard[i]=p->read(b+8u+4u*i);
+}
+static inline void c790_rt_read_latch(const struct c790_phy_ops *p,
+                                      struct c790_rt_report *r)
+{
+    c790_rt_snapshot(p,&r->latch[r->latch_samples++]);
 }
 static inline int c790_rt_latch_quiet(const struct c790_rt_ops *o,
     const struct c790_rt_report *r,const struct c790_rt_latch *l)
@@ -147,6 +152,67 @@ static inline int c790_rt_latch_prior(const struct c790_rt_latch *l,
                                        const struct c790_frame_report *f)
 {
     return l->lo==f->run_last_lo && l->hi==f->run_last_hi;
+}
+/* RP1 CSI2 status bits 23/24 are latched unmatched/inactive discards.
+ * Linux rp1-cfe/csi2.c acknowledges the status and zeroes the associated
+ * registers. Never clear overflow, length-limit or unknown status here.
+ * Only clear a stable historical snapshot while the old boot pointer
+ * and counter, muted link and disabled channel are still verified. */
+#define C790_RT_HIST_DISCARD 0x01800000u
+static inline int c790_rt_no_discards(const struct c790_phy_ops *p)
+{
+    if(p->read(C790_CSI)&(C790_RT_HIST_DISCARD|C790_ERRORS|C790_FE_ACK))
+        return 0;
+    for(unsigned i=0;i<4;++i)
+        if(p->read(C790_CSI+8u+4u*i)) return 0;
+    return 1;
+}
+static inline int c790_rt_same_latch(const struct c790_rt_latch *a,
+                                      const struct c790_rt_latch *b)
+{
+    if(a->ctrl!=b->ctrl || a->lo!=b->lo || a->hi!=b->hi ||
+       a->length!=b->length || a->stride!=b->stride ||
+       a->size!=b->size || a->status!=b->status || a->debug!=b->debug) return 0;
+    for(unsigned i=0;i<4;++i) if(a->discard[i]!=b->discard[i]) return 0;
+    return 1;
+}
+static inline int c790_rt_clear_discard(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,struct c790_rt_report *r,
+    const struct c790_capture *c)
+{
+    const struct c790_phy_ops *p=o->phy;
+    const uint32_t b=C790_CSI;
+    const struct c790_rt_latch *a=&r->discard[0];
+    r->discard[0]=r->latch[0];r->discard_samples=1;
+    if(a->ctrl || !a->status || (a->status&~C790_RT_HIST_DISCARD) ||
+       a->discard[0] || a->discard[3] ||
+       (!!a->discard[1] != !!(a->status&0x01000000u)) ||
+       (!!a->discard[2] != !!(a->status&0x00800000u)) ||
+       r->initial_lo!=f->run_last_lo || r->initial_hi!=f->run_last_hi ||
+       r->initial_debug!=f->run_last_debug ||
+       !c790_rt_latch_prior(a,f) || a->debug!=r->initial_debug ||
+       !c790_rt_latch_fields(a,c) || !c790_rt_quiet(p) ||
+       !c790_rt_geometry_matches(p,r) || !o->mapping()) return 0;
+    p->delay(2);
+    c790_rt_snapshot(p,&r->discard[1]);r->discard_samples=2;
+    if(!c790_rt_same_latch(a,&r->discard[1]) || !c790_rt_quiet(p) ||
+       !o->mapping()) return 0;
+    /* Acknowledge only observed historical discard flags, then clear
+     * only their matching counters, as in the reference driver. */
+    p->write(b,a->status);
+    if(a->status&0x01000000u) p->write(b+0x0cu,0);
+    if(a->status&0x00800000u) p->write(b+0x10u,0);
+    for(unsigned i=2;i<4;++i) {
+        p->delay(2);
+        struct c790_rt_latch *l=&r->discard[i];
+        c790_rt_snapshot(p,l);r->discard_samples=i+1;
+        if(l->ctrl || l->status || !c790_rt_latch_prior(l,f) ||
+           !c790_rt_latch_fields(l,c) || !c790_rt_latch_quiet(o,r,l))
+            return 0;
+    }
+    r->discard_cleared=1;
+    r->latch[0]=r->discard[3]; /* retain original evidence separately */
+    return 1;
 }
 /* FORCE with DMA_EN clear is the existing stop sequence. Attempt it
  * only for the exact unchanged validated boot terminal pointer.
@@ -258,22 +324,28 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     c790_rt_read_latch(p,&r);
     const struct c790_rt_latch *l=&r.latch[0];
     r.idle_ctrl=l->ctrl;r.idle_lo=l->lo;r.idle_hi=l->hi;
-    if(l->ctrl || !c790_rt_latch_fields(l,&c) ||
-       !c790_rt_latch_quiet(o,&r,l)) goto finish;
+    if(l->ctrl || !c790_rt_latch_fields(l,&c)) goto finish;
+    if((l->discard[0]|l->discard[1]|l->discard[2]|l->discard[3]) ||
+       (l->status&C790_RT_HIST_DISCARD)) {
+        if(!c790_rt_clear_discard(o,f,&r,&c)) goto finish;
+    }
+    if(!c790_rt_latch_quiet(o,&r,l)) goto finish;
     if(!c790_rt_latch_address(l,&c)) {
         if(!c790_rt_force_latch(o,f,&r,&c)) goto finish;
         l=&r.latch[4];
         r.idle_ctrl=l->ctrl;r.idle_lo=l->lo;r.idle_hi=l->hi;
     }
     r.result=C790_RT_MEMORY;
-    if(!o->prepare_memory() || !o->mapping() || !c790_rt_quiet(p) ||
+    if(!c790_rt_no_discards(p) || !o->prepare_memory() || !o->mapping() ||
+       !c790_rt_quiet(p) || !c790_rt_no_discards(p) ||
        p->read(b+0x28u)!=0 || p->read(b+0x2cu)!=c.addr_lo ||
        p->read(b+0x3cu)!=c.addr_hi ||
        p->read(b+0x34u)!=(c.length>>4) ||
        p->read(b+0x30u)!=(c.stride>>4) ||
        p->read(b+0x40u)!=((c.height<<16)|c.width)) goto finish;
     r.result=C790_RT_GEOMETRY;r.geometry_check=1;
-    if(!c790_rt_geometry_matches(p,&r) || !o->mapping()) goto finish;
+    if(!c790_rt_geometry_matches(p,&r) || !o->mapping() ||
+       !c790_rt_no_discards(p)) goto finish;
     r.result=C790_RT_ARM;r.armed=1;
     p->write(b+0x28u,C790_CH_ACTIVE);
     p->write(b+0x2cu,c.addr_lo);
@@ -286,7 +358,8 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
        p->read(b+0x40u)!=((c.height<<16)|c.width) ||
        !c790_rt_quiet(p) || !o->mapping()) goto finish;
     r.result=C790_RT_GEOMETRY;r.geometry_check=2;
-    if(!c790_rt_geometry_matches(p,&r) || !o->mapping()) goto finish;
+    if(!c790_rt_geometry_matches(p,&r) || !o->mapping() ||
+       !c790_rt_no_discards(p)) goto finish;
     r.debug_before=p->read(b+0x38u);
     r.result=C790_RT_STREAM;
     if(!c790_phy_bridge_set(p,0x0238,4,1) ||

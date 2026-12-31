@@ -930,6 +930,14 @@ static int runtime_capture(void)
         for(unsigned j=0;j<17;++j)
             if(v->failures&(1u<<j)) printf(" FAIL %s\n",failures[j]);
     }
+    printf("DISCARD cleared=%u samples=%u\n",r.discard_cleared,r.discard_samples);
+    for(unsigned i=0;i<r.discard_samples;++i) {
+        const struct c790_rt_latch *l=&r.discard[i];
+        printf(" DISCARD %u CTRL=%08lx ADDR=%08lx:%08lx STATUS=%08lx DEBUG=%08lx COUNTS=%08lx/%08lx/%08lx/%08lx\n",
+            i,(unsigned long)l->ctrl,(unsigned long)l->hi,(unsigned long)l->lo,
+            (unsigned long)l->status,(unsigned long)l->debug,(unsigned long)l->discard[0],
+            (unsigned long)l->discard[1],(unsigned long)l->discard[2],(unsigned long)l->discard[3]);
+    }
     printf("LATCH force_attempted=%u samples=%u initial_debug=%08lx boot_debug=%08lx expected_boot_end=%08lx:%08lx\n",
         r.force_attempted,r.latch_samples,(unsigned long)r.initial_debug,
         (unsigned long)rt_boot.run_last_debug,(unsigned long)rt_boot.run_last_hi,
@@ -975,7 +983,7 @@ static int runtime_capture(void)
        !rt_mapping_ok()) {
         puts("Memory evidence failed; cold power-cycle, no export.");return 20;
     }
-    FILE *f=fopen("USB:CM5-U10A.3.raw","wb");
+    FILE *f=fopen("USB:CM5-U10A.4.raw","wb");
     if(!f) return 20;
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
@@ -1252,7 +1260,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10A.3");
+    puts("C790Probe CM5-U10A.4");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

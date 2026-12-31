@@ -1817,3 +1817,33 @@ LATCH samples 0=original disabled latch, 1=FORCE, 2=first address
 write, 3=second address write, 4=reprogrammed disabled descriptor.
 A raw export is optional and only occurs on full verified capture.
 Cold power-cycle after any attempt.
+
+### CM5-U10A.4: Acknowledge stable historical CSI discards
+
+U10A.3 retained the expected boot pointer and debug counter. FORCE
+was not attempted because status 0x01800000 and the inactive and
+unmatched discard registers (0x24016d46 and 0x36000107) were nonzero.
+The Linux RP1 CFE CSI2 driver defines status bits 24/23 as inactive
+and unmatched discard indications, respectively. It acknowledges
+the status and zeroes the associated counters (see
+https://codebrowser.dev/linux/linux/drivers/media/platform/raspberrypi/rp1-cfe/csi2.c.html).
+
+With the exact retained boot pointer and debug counter, two unchanged
+disabled snapshots, muted receiver and verified mapping, acknowledge
+only these historical status flags and clear their corresponding
+counters. Reject any other status, overflow/length counters, flag
+and counter disagreement or changing snapshot. Require two clean
+post-clear snapshots and continue to recheck for fresh discards
+before slot preparation, arm and unmute. The exact address latch
+rules remain unchanged. No fresh errors are cleared or retried.
+A persistent stale address still stops before any slot preparation
+or DMA arm; the disabled FORCE experiment then has actual evidence.
+
+Reuse the U10A kernel and overlays. Rebuild only C790Probe, cold boot,
+wait for Workbench, then:
+
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.4.txt
+
+The DISCARD samples log the original, stable repeat and two
+post-clear observations. The raw file is produced only on verified
+capture. Cold power-cycle after any attempt.
