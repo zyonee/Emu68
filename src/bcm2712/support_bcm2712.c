@@ -1544,7 +1544,7 @@ static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
  * early. Never allocate or modeset while the PCIe aperture is narrowed. */
 static bool c790_early_logo;
-static bool c790_pipeline;
+static bool c790_pipeline,c790_endurance;
 static uint32_t c790_pipeline_hash[2];
 static uint8_t *c790_live_data;
 static struct c790_live_report c790_live;
@@ -1565,7 +1565,7 @@ static bool c790_fb_verified(void)
 static int c790_live_snapshot(unsigned slot,const struct c790_frame_report *f)
 {
     if(!c790_live_data || !c790_fb_verified() ||
-       c790_live.attempted>=C790_RUN_FRAMES ||
+       c790_live.attempted>=c790_run_target(c790_endurance?7u:6u) ||
        (slot!=C790_CAP_OFF && slot!=C790_FRAME_SLOT2_OFF)) return 0;
     ++c790_live.attempted;
     c790_live.result=C790_LIVE_CAPTURE;
@@ -1793,7 +1793,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
                 (c790_sequence_data?c790_sequence_snapshot:0),
             c790_live_data?1u:5u,
             c790_live_data?c790_live_present:0,
-            c790_live_data && c790_pipeline};
+            c790_live_data && c790_pipeline,
+            c790_live_data && c790_endurance};
         return c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) &&
                !c790_latch_i2c_fatal;
     }
@@ -1832,10 +1833,11 @@ static void c790_iso_boot(void)
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
     c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
+    c790_endurance=c790_pipeline && c790_iso_marker(node,"c790-boot-endurance");
     c790_live=(struct c790_live_report){.version=1,.result=C790_LIVE_NOT_READY};
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
-    c790_frame_report=(struct c790_frame_report){.version=6,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1964,8 +1966,8 @@ report:
          * This happens after stop, final guard scan and BAR restoration,
          * before PIO/guest startup or any subsequent splash writes. */
         if(c790_live_data && c790_preview_ready &&
-           c790_live.attempted==C790_RUN_FRAMES &&
-           c790_live.shown==C790_RUN_FRAMES && c790_fb_verified()) {
+           c790_live.attempted==c790_run_target(c790_frame_report.version) &&
+           c790_live.shown==c790_run_target(c790_frame_report.version) && c790_fb_verified()) {
             c790_live.result=C790_LIVE_FINAL_VERIFY;
             /* Both final slots must independently match the snapshots
              * copied while the pipeline ran. Capture is stopped, BAR

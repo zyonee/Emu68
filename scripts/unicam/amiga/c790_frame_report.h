@@ -15,6 +15,13 @@ enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
        C790_FRAME_EVIDENCE, C790_FRAME_FATAL };
 #define C790_BURST_FRAMES 4u
 #define C790_RUN_FRAMES 60u
+#define C790_ENDURANCE_FRAMES 240u
+/* Version 7 retains the same 102-cell layout; it identifies the
+ * explicit longer test so a 60-frame result cannot pass as 240. */
+static inline unsigned c790_run_target(unsigned version)
+{
+    return version==7u?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
+}
 struct c790_burst_entry {
     uint32_t status,debug,id,rows,changed,hash,tail;
 };
@@ -58,7 +65,7 @@ static inline int c790_frame_decode(const unsigned char *p,unsigned n,
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==6;
+    return r->version==6 || r->version==7;
 }
 /* Every entry after startup must contain the complete geometry. */
 static inline int c790_burst_export_ok(const struct c790_frame_report *r)
@@ -79,16 +86,19 @@ static inline int c790_run_export_ok(const struct c790_frame_report *r)
         return 0;
     const uint64_t end=(0x1000000000ULL+r->base+C790_FRAME_SLOT2_OFF+
         (uint64_t)r->height*r->stride-16u)>>4;
-    return r->run_prepared==1 && r->run_attempt==C790_RUN_FRAMES &&
-        r->run_completed==C790_RUN_FRAMES && !r->run_fault &&
+    const unsigned target=c790_run_target(r->version);
+    return r->run_prepared==1 && r->run_attempt==target &&
+        r->run_completed==target && !r->run_fault &&
         r->run_first_debug==r->burst[3].debug &&
-        (r->run_last_debug>>16)==(r->run_first_debug>>16)+C790_RUN_FRAMES &&
-        (r->run_last_debug&0xffffu)==(r->run_first_debug&0xffffu)+C790_RUN_FRAMES*r->height &&
+        (r->run_last_debug>>16)==(((r->run_first_debug>>16)+target)&
+                                   (r->version==7?0xffffu:UINT32_MAX)) &&
+        (r->run_last_debug&0xffffu)==(((r->run_first_debug&0xffffu)+target*r->height)&
+                                      (r->version==7?0xffffu:UINT32_MAX)) &&
         r->run_last_lo==(uint32_t)end && r->run_last_hi==(uint32_t)(end>>32) &&
         r->run_elapsed_us && r->run_min_gap_us && r->run_first_ack_us &&
-        r->run_gap_le25<C790_RUN_FRAMES && r->run_gap_le50<C790_RUN_FRAMES &&
-        r->run_gap_over50<C790_RUN_FRAMES &&
-        r->run_gap_le25+r->run_gap_le50+r->run_gap_over50==C790_RUN_FRAMES-1u &&
+        r->run_gap_le25<target && r->run_gap_le50<target &&
+        r->run_gap_over50<target &&
+        r->run_gap_le25+r->run_gap_le50+r->run_gap_over50==target-1u &&
         r->run_gap_sum_us<=r->run_elapsed_us &&
         r->run_first_ack_us<=r->run_elapsed_us-r->run_gap_sum_us &&
         r->run_max_gap_us>=r->run_min_gap_us &&
@@ -98,7 +108,7 @@ static inline int c790_run_export_ok(const struct c790_frame_report *r)
 }
 static inline int c790_frame_export_ok(const struct c790_frame_report *r)
 {
-    return r->version==6 && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
+    return (r->version==6 || r->version==7) && r->result==C790_FRAME_PASS && c790_burst_export_ok(r) && c790_run_export_ok(r) &&
        r->base==0x3b000000u && r->length==C790_FRAME_SLOT_LEN &&
        ((r->width==720u && (r->height==576u || r->height==577u)) ||
         (r->width==800u && (r->height==600u || r->height==601u))) &&

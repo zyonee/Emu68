@@ -19,6 +19,7 @@ struct c790_frame_mem {
     unsigned snapshot_period;
     int (*present)(void); /* CPU-owned snapshot only; never accesses DMA slots */
     unsigned concurrent_copy; /* isolated boot trial, completed disjoint slot only */
+    unsigned endurance; /* explicit 240-frame trial, requires pipeline */
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -188,6 +189,17 @@ static inline unsigned c790_burst_lines(uint32_t before,uint32_t after,
        (after&0xffffu)<(before&0xffffu)) return 0;
     unsigned lines=(after&0xffffu)-(before&0xffffu);
     return lines && lines<=height?lines:0;
+}
+/* Independent modulo-16-bit deltas: one frame and exactly the
+ * configured line count. Counter carry into the upper half is NOT
+ * accepted. The explicit endurance trial qualifies real wrap behaviour. */
+static inline unsigned c790_wrapped_lines(uint32_t before,uint32_t after,
+                                          unsigned height)
+{
+    if(!height || height>601u ||
+       (((after>>16)-(before>>16))&0xffffu)!=1u) return 0;
+    unsigned lines=((after&0xffffu)-(before&0xffffu))&0xffffu;
+    return lines==height?lines:0;
 }
 static inline void c790_burst_entry_set(struct c790_burst_entry *e,
     uint32_t status,uint32_t debug,uint32_t id,
@@ -389,6 +401,9 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->present && (!c->mem->snapshot || c->mem->snapshot_period!=1u)) return 0;
     if(c->mem->concurrent_copy && (!c->mem->present || !c->mem->snapshot ||
                                    c->mem->snapshot_period!=1u)) return 0;
+    if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
+    r->version=c->mem->endurance?7u:6u;
+    const unsigned target=c790_run_target(r->version);
     if(!c790_burst_observe(o,arg)) return 0;
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
@@ -411,7 +426,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     r->run_first_debug=before;r->run_last_debug=before;
     uint64_t start=c->mem->ticks(),prev=start;
     unsigned master=0,pending=0;
-    for(unsigned n=0;n<C790_RUN_FRAMES;++n) {
+    for(unsigned n=0;n<target;++n) {
         const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const unsigned old=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
         uint64_t prior=c790_run_end(cap,old);
@@ -477,7 +492,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         r->run_last_lo=o->read(C790_CSI+0x2cu);
         r->run_last_hi=o->read(C790_CSI+0x3cu);
         r->run_fault=6; /* exact counter and terminal pointer */
-        if(c790_burst_lines(before,cap->debug,cap->height)!=cap->height ||
+        if((c->mem->endurance?c790_wrapped_lines(before,cap->debug,cap->height):
+             c790_burst_lines(before,cap->debug,cap->height))!=cap->height ||
            !c790_run_pointer(o,c790_run_end(cap,slot))) return 0;
         before=cap->debug;
         const uint32_t gap=c790_run_us(now-prev,freq);
@@ -497,7 +513,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         /* Stop BME before accessing a DMA slot. The optional presentation
          * callback is deferred until the next validated descriptor. */
         if(c->mem->snapshot && (n+1u)%c->mem->snapshot_period==0) {
-            if(c->mem->concurrent_copy && n+1u<C790_RUN_FRAMES) {
+            if(c->mem->concurrent_copy && n+1u<target) {
                 pending=1;
                 continue;
             }
@@ -538,7 +554,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=6; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;

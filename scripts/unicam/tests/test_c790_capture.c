@@ -47,7 +47,7 @@ static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
 static void mem_write(unsigned off,uint32_t v){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));buffer[off/4]=v;}
 static void barrier(void){}
-static unsigned snapshots, reject_snapshot, snapshot_period, deferred, presents, reject_present, concurrent;
+static unsigned snapshots, reject_snapshot, snapshot_period, deferred, presents, reject_present, concurrent, trial_target, counter_saturate;
 static uint32_t saved_hash, pair_hash[2];
 static uint8_t live_display[640u*240u];
 static struct c790_preview_report live_pr;
@@ -57,7 +57,7 @@ static int snapshot(unsigned slot,const struct c790_frame_report *r)
     unsigned previous=4u+snapshot_period*(snapshots+1u);
     assert(completed==previous);
     assert(slot==((snapshots&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
-    if(concurrent && snapshots<59) {
+    if(concurrent && snapshots+1u<trial_target) {
         assert((cmd&4u) && latches==completed+1u);
         /* Complete the other slot while the old slot is CPU-owned. */
         fake_ticks+=5;
@@ -83,11 +83,11 @@ static int snapshot(unsigned slot,const struct c790_frame_report *r)
 static int present(void)
 {
     assert(deferred && snapshots==presents+1u);
-    if(concurrent && snapshots<60) {
+    if(concurrent && snapshots<trial_target) {
         assert(completed==5u+snapshots && (cmd&4u) && latches==completed);
     } else {
         assert(completed==4u+snapshots);
-        assert((snapshots==60u) ? !(cmd&4u) : ((cmd&4u) && latches==completed+1u));
+        assert((snapshots==trial_target) ? !(cmd&4u) : ((cmd&4u) && latches==completed+1u));
     }
     live_pr=(struct c790_preview_report){.width=320,.height=240,
         .pitch=640,.bytes=sizeof live_display};
@@ -114,7 +114,7 @@ static uint32_t rd(uint32_t a)
         if(a==C790_CSI) return burst_ack?C790_FE_ACK:0;
         if(a==C790_CSI+0x2c) return burst_ptr;
         if(a==C790_CSI+0x3c) return 1;
-        if(a==C790_CSI+0x38) return (completed<<16)|burst_lines;
+        if(a==C790_CSI+0x38) return (completed<<16)|(counter_saturate && burst_lines>0xffffu?0xffffu:burst_lines&0xffffu);
         if(a==C790_CSI+0x48) return completed<<16;
     }
     if(a==C790_CSI && latches && stream)
@@ -396,6 +396,25 @@ int main(void)
     fr.second_address_kind=3; fr.first_debug=0x100b0; fr.first_rows=175;
     assert(!c790_frame_export_ok(&fr)); fr.first_rows=176;
     assert(c790_frame_export_ok(&fr));
+    /* A 240-frame report must carry the new version and exact wrap
+     * arithmetic, plus the complete cadence histogram. */
+    fr.version=7;fr.run_attempt=fr.run_completed=240;
+    fr.run_last_debug=(240u<<16)|((240u*577u)&0xffffu);
+    fr.run_gap_le25=239;fr.run_gap_sum_us=239000;fr.run_elapsed_us=240000;
+    assert(c790_frame_export_ok(&fr));
+    ++fr.run_last_debug;assert(!c790_frame_export_ok(&fr));--fr.run_last_debug;
+    fr.version=6;assert(!c790_frame_export_ok(&fr));fr.version=7;
+    fr.run_attempt=fr.run_completed=60;assert(!c790_frame_export_ok(&fr));
+    fr.run_attempt=fr.run_completed=240;
+    /* Restore existing version-6 fixture for the unaligned decode test. */
+    fr.version=6;fr.run_attempt=fr.run_completed=60;
+    fr.run_last_debug=(60u<<16)|60u*577u;
+    fr.run_gap_le25=59;fr.run_gap_sum_us=59000;fr.run_elapsed_us=60000;
+    assert(c790_frame_export_ok(&fr));
+    assert(c790_wrapped_lines(0x0010ff00,0x00110141,577)==577);
+    assert(c790_wrapped_lines(0xffffff00,0x00000141,577)==577);
+    assert(!c790_wrapped_lines(0x0010ff00,0x00120141,577));
+    assert(!c790_wrapped_lines(0x0010ff00,0x0011ffff,577));
     /* Static preview: exact BGR memory byte order, padded pitch, preserved aspect,
      * hash-before-write, no overlapping buffers, readback mismatch. */
     const uint8_t red[]={0,0,255}, green[]={0,255,0}, blue[]={255,0,0};
@@ -439,7 +458,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -510,7 +529,7 @@ int main(void)
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
-    for(unsigned m=0;m<11;++m) {
+    for(unsigned m=0;m<14;++m) {
         struct c790_frame_report rep={.height=601,.stride=2400};
         struct c790_frame_mem smem=mem;
         smem.snapshot=snapshot;
@@ -518,7 +537,8 @@ int main(void)
         deferred=m>=4;
         smem.present=deferred?present:0;
         concurrent=m>=7;smem.concurrent_copy=concurrent;
-        presents=0;reject_present=(m==5||m==8)?1u:(m==6||m==9)?60u:0u;
+        smem.endurance=m>=11;counter_saturate=m==13;trial_target=smem.endurance?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
+        presents=0;reject_present=(m==5||m==8)?1u:(m==6||m==9)?60u:m==12?120u:0u;
         struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&smem};
         f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
         cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
@@ -526,14 +546,25 @@ int main(void)
         for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
         assert(c790_frame_prepare(&o,&f));
         stream=1;
-        assert(c790_run_capture(&o,&f)==(!reject_snapshot && !reject_present));
+        assert(c790_run_capture(&o,&f)==(!reject_snapshot && !reject_present && !counter_saturate));
+        if(counter_saturate) {
+            assert(rep.run_fault==6 && rep.run_attempt==106 && rep.run_completed==105);
+            stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
+            counter_saturate=0;
+            continue;
+        }
         assert(cmd==0x142);
         if(reject_present) {
             assert(rep.run_fault==10 && presents==reject_present);
-            assert(rep.run_completed==((m==5||m==8)?2u:60u));
+            assert(rep.run_completed==((m==5||m==8)?2u:m==12?121u:60u));
         } else if(!reject_snapshot) {
-            assert(snapshots==60u/snapshot_period && rep.run_completed==60 && !rep.run_fault);
-            if(deferred) assert(presents==60);
+            assert(snapshots==trial_target/snapshot_period && rep.run_completed==trial_target && !rep.run_fault);
+            if(deferred) assert(presents==trial_target);
+            if(smem.endurance) {
+                assert(rep.version==7 && completed==244 && burst_lines>2u*65536u);
+                assert((rep.run_last_debug&0xffffu)==(burst_lines&0xffffu));
+                assert(rep.run_gap_le25==239u);
+            }
             if(concurrent) {
                 assert(bme_writes==4);
                 struct c790_frame_report fr=rep;
@@ -558,6 +589,7 @@ int main(void)
             assert(!c790_preview_verify(live_display,&live_pr));
         }
     }
+    puts("CM5-U9A: 240-frame capture across two line-counter wraps, saturation rejection and post-wrap draw failure passed");
     puts("CM5-U8F: disjoint slot copy during other-slot completion, continuous BME, and failure cleanup passed");
     puts("CM5-U8E: deferred CPU presentation after next latch, in-flight/final failure and cleanup passed");
     puts("CM5-U8D: all 60 BME-off live draws, callback rejection and final readback mismatch passed");

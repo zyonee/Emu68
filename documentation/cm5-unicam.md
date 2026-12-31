@@ -1580,3 +1580,61 @@ to U8E; near-source-rate cadence is a goal, not a pass requirement.
 Raw export: USB:CM5-U8F.raw. Disable only the new overlay to revert
 to U8E-style BME-off copying, or all experimental capture overlays
 to boot without the experiment. Cold power-cycle on containment halt.
+
+## CM5-U9A: continuous-pipeline counter-wrap qualification
+
+U8F hardware passed all 60 captures and draws, zero guard errors,
+the two final slot checks and final framebuffer verification.
+All 59 measured gaps were 19574–19583 us, maximum rearm 21 us,
+and the rapid phase lasted 1188083 us including the first ACK.
+The four independently computed raw/preview hashes matched.
+The sustained observed source cadence is about 51.08 frames/s.
+
+The previous 60-frame tests cannot exercise the lower 16-bit
+cumulative line counter wrapping, which at 577 lines/frame
+occurs approximately every 114 frames. Continuous capture must
+qualify this behaviour before attempting a guest-runtime worker.
+Add c790-boot-endurance to the existing nine overlays. It selects
+240 frames only with the live pipeline enabled, using the same
+two slots and a single CPU snapshot buffer. No new DMA destination,
+aperture, software owner or guest execution is introduced.
+At the measured rate this is about 4.7 seconds of rapid capture.
+
+The four startup/preflight frames retain their strict original
+counter checks. During the endurance phase only, require independent
+16-bit modulo frame and line deltas of exactly 1 and the configured
+height respectively. This is a hardware hypothesis: saturation,
+carry into the upper half, skipped frames, unexpected line counts
+or terminal pointer mismatch must fail, not be normalized away.
+The fresh ACK, exact terminal address, channel checks, blocked
+negative aperture, bounded waits, ten-second elapsed limit,
+final guards, pair hashes, stop/mute and restoration gates remain.
+No unbounded run or changes to the standard 60-frame path.
+
+Version 7 of the boot-frame report identifies the 240-frame target
+without changing the 102-cell property layout. The updated tool
+accepts version 6 (60 frames) and 7 (240 frames), validates the
+appropriate final counter arithmetic and cadence histogram, and
+will not export a partial endurance capture. The live report
+still counts the actual number copied and drawn.
+Host tests exercise two counter wraps, saturation rejection,
+wrong counter deltas, the extended report and partial rejection,
+a draw failure after a wrap, final slot hashes and prior regressions.
+
+Compile/enable c790-boot-endurance.dtbo in addition to the prior
+nine overlays, with PPC and Paula HDMI off. Cold boot and export:
+
+    C:C790Probe DMAAUDIT > USB:CM5-U9A.txt
+    C:C790Probe BOOTFRAME
+
+Expect version 7 / target 240, 240/240 captures and draws,
+239 cadence intervals near the observed source period, no guard
+errors, successful final pair/framebuffer verification and
+normal boot. If the hardware counter instead saturates or
+behaves unexpectedly, collect DMAAUDIT even if BOOTFRAME is
+rejected; never force an export. Remove just the new overlay
+to return to the 60-frame pipeline. Cold power-cycle on a
+containment halt. Target compilation and hardware validation
+remain pending. Actual guest-runtime capture also needs shared
+RP1 resource/address ownership and independent native/RTG display
+ownership; those are not established by this isolated test.
