@@ -22,7 +22,7 @@ static const uint32_t fixture[102]={
     0x00007d56u,0x00000015u,0x000000efu,0x00000000u,0x00000000u,0x00476630u,
 };
 static uint32_t regs[64], conf, mute, tx, debug;
-static unsigned writes,arms,mem,mode,stream,stops;
+static unsigned writes,arms,mem,mode,stream,stops,bridge_reads,link_reads;
 static uint32_t rd(uint32_t a)
 {
     switch(a) {
@@ -35,7 +35,7 @@ static uint32_t rd(uint32_t a)
     case 0xf3114000:return 0x3132302a;
     case 0xf3114004:return 0;
     case 0xf3114008:case 0xf3114040:case 0xf3114044:return 1;
-    case 0xf3114048:return 0x10000;
+    case 0xf3114048:return mode==7?0:0x10000;
     case 0xf311404c:return 0x10001;
     default:
         assert(a>=C790_CSI && a<C790_CSI+sizeof regs);
@@ -57,11 +57,13 @@ static void wr(uint32_t a,uint32_t v)
 static int bread(uint16_t reg,unsigned n,uint32_t *v)
 {
     (void)n;
+    ++bridge_reads;
+    if(mode==8 && reg==0x238) return 0;
     switch(reg) {
     case 0x857f:*v=mute;break;case 4:*v=conf;break;
     case 0x238:*v=tx;break;case 0x410:*v=0;break;
-    case 0x8520:*v=0x8f;break;case 0x8522:*v=0;break;
-    case 0x8582:*v=720;break;case 0x8588:*v=577;break;
+    case 0x8520:++link_reads;*v=0x8f;break;case 0x8522:*v=0;break;
+    case 0x8582:*v=720;break;case 0x8588:*v=(mode==7 || (mode==9 && link_reads>2))?576:577;break;
     default:assert(0);
     }
     return 1;
@@ -100,10 +102,10 @@ int main(void)
     assert(c790_frame_decode(dt,sizeof dt,&f)&&c790_frame_export_ok(&f));
     const struct c790_phy_ops p={rd,wr,bread,bwrite,delay};
     const struct c790_rt_ops o={&p,mapping,prepare};
-    for(mode=0;mode<=6;++mode) {
+    for(mode=0;mode<=9;++mode) {
         for(unsigned i=0;i<64;++i) regs[i]=0;
         conf=0xe24;mute=0xd0;tx=0;debug=0x00f425e1;
-        writes=arms=mem=stream=stops=0;
+        writes=arms=mem=stream=stops=bridge_reads=link_reads=0;
         struct c790_rt_report r=c790_rt_run(&o,&f);
         if(mode==0) assert(!r.result && r.lines==577 && r.stopped && r.muted);
         else assert(r.result);
@@ -113,8 +115,25 @@ int main(void)
         if(mode==4) assert(r.result==C790_RT_EVIDENCE&&stops);
         if(mode==5) assert(!writes&&!mem&&!arms);
         if(mode==6) assert(!arms&&mem);
+        if(mode==7) {
+            assert(r.result==C790_RT_IDLE && r.initial_samples==1);
+            assert(r.initial[0].failures==(C790_RT_BAD_RX|C790_RT_BAD_HEIGHT));
+            assert(r.initial[0].valid_bridge==0x1ff && !writes&&!mem&&!arms);
+        }
+        if(mode==8) {
+            assert(r.result==C790_RT_IDLE && r.initial_samples==1);
+            assert(r.initial[0].failures==C790_RT_BAD_I2C);
+            assert(r.initial[0].valid_bridge==3 && bridge_reads==3);
+            assert(!writes&&!mem&&!arms);
+        }
+        if(mode==9) {
+            assert(r.result==C790_RT_IDLE && r.initial_samples==2);
+            assert(!r.initial[0].failures && r.initial[1].failures==C790_RT_BAD_HEIGHT);
+            assert(!writes&&!mem&&!arms);
+        }
         assert(!stream);
     }
     puts("CM5-U10A: warm capture, exact idle/active latch, timeout, malformed pointer, mapping and memory refusal passed");
+    puts("CM5-U10A.1: complete initial-state evidence, I2C failure and changing geometry passed");
     return 0;
 }

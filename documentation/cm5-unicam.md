@@ -1727,3 +1727,29 @@ the new overlay to revert. Host validation models the successful
 warm capture, ambiguous latch, active mismatch, timeout, malformed
 terminal pointer and failed mapping/memory gates. Target compilation
 and hardware behavior remain to be verified.
+
+### CM5-U10A.1: Initial-state gate diagnostics
+
+U10A hardware returned result 2 before touching CSI capture state
+or memory. Channel control was zero and the retained address was
+the expected terminal pointer of the final boot frame. Boot capture
+and PCIe audit passed. The original short-circuit initial-state gate
+did not distinguish a receiver quiet-state mismatch from bridge
+register or geometry differences.
+
+Record the individual CSI control, interrupt, channel, RX and
+STOP values and all bridge mute, control, status, link and timing
+reads with validity and failure masks. Stop bridge transactions on
+the first I2C transfer error; unread values are marked explicitly.
+The two samples are separated by the existing two-tick delay if
+the first passes. Both require the original geometry. A mismatch
+still refuses any CSI capture writes or slot preparation; no DMA
+or address-latch rule has been relaxed.
+
+Reuse the U10A kernel and overlays. Rebuild only C790Probe,
+cold boot and repeat the one-shot test:
+
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.1.txt
+
+If it succeeds, the output frame is USB:CM5-U10A.1.raw.
+Otherwise collect the diagnostic text and cold power-cycle.

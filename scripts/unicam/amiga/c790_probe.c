@@ -909,6 +909,27 @@ static int runtime_capture(void)
         r.result,r.touched,r.armed,r.muted,r.stopped,r.polls,r.lines);
     printf("INITIAL ctrl=%08lx addr=%08lx:%08lx\n",
         (unsigned long)r.initial_ctrl,(unsigned long)r.initial_hi,(unsigned long)r.initial_lo);
+    for(unsigned i=0;i<r.initial_samples;++i) {
+        const struct c790_rt_initial *v=&r.initial[i];
+        static const char *names[]={"MUTE","CONFCTL","TX","CSI_STATUS","LINK","VI","WIDTH","HEIGHT","LINK_AFTER"};
+        static const char *failures[]={"CTRL","CHANNELS","RX","STOP","MUTE",
+            "CONFCTL","TX","CSI_STATUS","LINK","VI","WIDTH","HEIGHT","LINK_AFTER",
+            "I2C","MAPPING","CTRL_CHANGE"};
+        printf("INITIAL_SAMPLE %u failures=%08lx valid_bridge=%03lx\n",
+            i+1,(unsigned long)v->failures,(unsigned long)v->valid_bridge);
+        printf(" CTRL=%08lx IRQ=%08lx MUX_IRQ=%08lx OTHER=%08lx/%08lx/%08lx RX=%08lx STOP=%08lx\n",
+            (unsigned long)v->ctrl,(unsigned long)v->irq,(unsigned long)v->mux_irq,
+            (unsigned long)v->other[0],(unsigned long)v->other[1],(unsigned long)v->other[2],
+            (unsigned long)v->rx,(unsigned long)v->stop);
+        for(unsigned j=0;j<9;++j)
+            if(v->valid_bridge&(1u<<j))
+                printf(" %s=%08lx\n",names[j],(unsigned long)v->bridge[j]);
+            else printf(" %s=unread\n",names[j]);
+        printf(" EXPECTED VI=%08lx WIDTH=%lu HEIGHT=%lu\n",
+            (unsigned long)rt_boot.vi,(unsigned long)rt_boot.width,(unsigned long)rt_boot.height);
+        for(unsigned j=0;j<16;++j)
+            if(v->failures&(1u<<j)) printf(" FAIL %s\n",failures[j]);
+    }
     printf("IDLE ctrl=%08lx addr=%08lx:%08lx ACTIVE ctrl=%08lx addr=%08lx:%08lx\n",
         (unsigned long)r.idle_ctrl,(unsigned long)r.idle_hi,(unsigned long)r.idle_lo,
         (unsigned long)r.active_ctrl,(unsigned long)r.active_hi,(unsigned long)r.active_lo);
@@ -938,7 +959,7 @@ static int runtime_capture(void)
        !rt_mapping_ok()) {
         puts("Memory evidence failed; cold power-cycle, no export.");return 20;
     }
-    FILE *f=fopen("USB:CM5-U10A.raw","wb");
+    FILE *f=fopen("USB:CM5-U10A.1.raw","wb");
     if(!f) return 20;
     unsigned count=(unsigned)fwrite((const void *)(uintptr_t)(rt_base+C790_CAP_OFF),
                                       1,C790_FRAME_SLOT_LEN,f);
@@ -1215,7 +1236,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE]");
         return 20;
     }
-    puts("C790Probe CM5-U10A");
+    puts("C790Probe CM5-U10A.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

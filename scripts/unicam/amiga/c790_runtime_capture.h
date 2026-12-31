@@ -10,8 +10,28 @@
 enum { C790_RT_PASS, C790_RT_GATE, C790_RT_IDLE, C790_RT_LATCH,
        C790_RT_ARM, C790_RT_STREAM, C790_RT_ACK, C790_RT_EVIDENCE,
        C790_RT_STOP, C790_RT_MEMORY };
+/* Capture the individual initial-state gates without hiding a
+ * later mismatch behind the first failed boolean expression.
+ * Bridge reads use the existing bounded and restoring I2C transport.
+ * Do not continue bridge reads after a transport failure. */
+enum {
+    C790_RT_BAD_CTRL=1u<<0, C790_RT_BAD_CHANNELS=1u<<1,
+    C790_RT_BAD_RX=1u<<2, C790_RT_BAD_STOP=1u<<3,
+    C790_RT_BAD_MUTE=1u<<4, C790_RT_BAD_CONF=1u<<5,
+    C790_RT_BAD_TX=1u<<6, C790_RT_BAD_BRIDGE_STATUS=1u<<7,
+    C790_RT_BAD_LINK=1u<<8, C790_RT_BAD_VI=1u<<9,
+    C790_RT_BAD_WIDTH=1u<<10, C790_RT_BAD_HEIGHT=1u<<11,
+    C790_RT_BAD_LINK_AFTER=1u<<12, C790_RT_BAD_I2C=1u<<13,
+    C790_RT_BAD_MAPPING=1u<<14, C790_RT_BAD_CTRL_CHANGE=1u<<15
+};
+struct c790_rt_initial {
+    uint32_t failures,valid_bridge,ctrl,irq,mux_irq,other[3],rx,stop;
+    uint32_t bridge[9];
+};
 struct c790_rt_report {
     unsigned result, touched, armed, stopped, muted, polls, lines;
+    unsigned initial_samples;
+    struct c790_rt_initial initial[2];
     uint32_t initial_ctrl,initial_lo,initial_hi;
     uint32_t idle_ctrl,idle_lo,idle_hi,active_ctrl,active_lo,active_hi;
     uint32_t status,debug_before,debug_after,end_lo,end_hi,stop_ctrl;
@@ -21,6 +41,38 @@ struct c790_rt_ops {
     int (*mapping)(void);
     int (*prepare_memory)(void); /* only while stopped */
 };
+static inline void c790_rt_sample_initial(const struct c790_phy_ops *p,
+    const struct c790_frame_report *f,struct c790_rt_initial *s)
+{
+    static const uint16_t reg[]={0x857f,0x0004,0x0238,0x0410,
+        0x8520,0x8522,0x8582,0x8588,0x8520};
+    static const uint8_t bytes[]={1,2,4,4,1,1,2,2,1};
+    const uint32_t expect[]={0xd0,0x0e24,0,0,0x87,f->vi,f->width,f->height,0x87};
+    static const uint32_t masks[]={UINT32_MAX,UINT32_MAX,UINT32_MAX,
+        0x200,0x87,UINT32_MAX,UINT32_MAX,UINT32_MAX,0x87};
+    s->ctrl=p->read(C790_CSI+0x28u);
+    s->irq=p->read(C790_CSI+0x20u);
+    s->mux_irq=p->read(0xf312002cu);
+    for(unsigned i=0;i<3;++i)
+        s->other[i]=p->read(C790_CSI+0x28u+0x40u*(i+1u));
+    s->rx=p->read(0xf3114048u);
+    s->stop=p->read(0xf311404cu);
+    if(s->ctrl!=0 && s->ctrl!=8u && s->ctrl!=0x08020000u)
+        s->failures|=C790_RT_BAD_CTRL;
+    if(s->irq || s->mux_irq || ((s->other[0]|s->other[1]|s->other[2])&1))
+        s->failures|=C790_RT_BAD_CHANNELS;
+    if(s->rx!=0x10000u) s->failures|=C790_RT_BAD_RX;
+    if(s->stop!=0x10001u) s->failures|=C790_RT_BAD_STOP;
+    for(unsigned i=0;i<9;++i) {
+        if(!p->bread(reg[i],bytes[i],&s->bridge[i])) {
+            s->failures|=C790_RT_BAD_I2C;
+            break;
+        }
+        s->valid_bridge|=1u<<i;
+        if((s->bridge[i]&masks[i])!=expect[i])
+            s->failures|=1u<<(i+4u);
+    }
+}
 static inline int c790_rt_channels(const struct c790_phy_ops *p)
 {
     if(p->read(C790_CSI+0x20u) || p->read(0xf312002cu)) return 0;
@@ -38,16 +90,6 @@ static inline int c790_rt_quiet(const struct c790_phy_ops *p)
         c790_phy_bridge_eq(p,0x0004,2,0x0e24) &&
         c790_phy_bridge_eq(p,0x0238,4,0) &&
         p->bread(0x0410,4,&v) && !(v&0x200u);
-}
-static inline int c790_rt_geometry(const struct c790_phy_ops *p,
-                                  const struct c790_frame_report *f)
-{
-    uint32_t link,vi,w,h;
-    return p->bread(0x8520,1,&link) && (link&0x87u)==0x87u &&
-        p->bread(0x8522,1,&vi) && vi==f->vi &&
-        p->bread(0x8582,2,&w) && w==f->width &&
-        p->bread(0x8588,2,&h) && h==f->height &&
-        p->bread(0x8520,1,&link) && (link&0x87u)==0x87u;
 }
 static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
                                       const struct c790_frame_report *f)
@@ -69,11 +111,19 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     r.result=C790_RT_IDLE;
     r.initial_ctrl=p->read(b+0x28u);
     r.initial_lo=p->read(b+0x2cu);r.initial_hi=p->read(b+0x3cu);
-    if((r.initial_ctrl!=0 && r.initial_ctrl!=8u && r.initial_ctrl!=0x08020000u) || !c790_rt_quiet(p) ||
-       !c790_rt_geometry(p,f)) return r;
+    r.initial_samples=1;
+    c790_rt_sample_initial(p,f,&r.initial[0]);
+    if(r.initial[0].ctrl!=r.initial_ctrl)
+        r.initial[0].failures|=C790_RT_BAD_CTRL_CHANGE;
+    if(!o->mapping()) r.initial[0].failures|=C790_RT_BAD_MAPPING;
+    if(r.initial[0].failures) return r;
     p->delay(2);
-    if(!c790_rt_quiet(p) || p->read(b+0x28u)!=r.initial_ctrl ||
-       !o->mapping()) return r;
+    r.initial_samples=2;
+    c790_rt_sample_initial(p,f,&r.initial[1]);
+    if(r.initial[1].ctrl!=r.initial_ctrl)
+        r.initial[1].failures|=C790_RT_BAD_CTRL_CHANGE;
+    if(!o->mapping()) r.initial[1].failures|=C790_RT_BAD_MAPPING;
+    if(r.initial[1].failures) return r;
     /* Only configure with CSI DMA disabled. No zero/ambiguous idle
      * latch readback may reach the arm stage under the shared aperture. */
     r.result=C790_RT_LATCH;r.touched=1;
