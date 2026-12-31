@@ -2200,3 +2200,49 @@ and no tail or guard change. Only copy after both RAW_SAVED
 messages. Repeat with PAL Hires on a separate cold boot using
 distinct destination filenames. A missing, partial or erroneous
 completion is a failure, even if earlier frames completed.
+
+### CM5-U12C: Sustained bounded 120-frame runtime capture
+
+U12B hardware passed both resolutions. At 800x601 the initial
+capture reported 524 lines then seven complete 601-line frames.
+At 720x577 it reported 561 lines then seven complete 577-line
+frames. All seven queues in each test retained the qualified
+previous terminal, all completed with exact new terminal pointers
+and fresh frame counters. Both final raw buffers matched their
+recorded hashes and retained the entire unused tail.
+
+RESTARTRUN and RESTARTPAIR remain available. RESTARTLONG uses
+the identical runtime opt-in, boot evidence, ownership gates and
+two reserved slots, extending the finite run to 120 frames.
+Validate each completion individually, including separate modulo
+16-bit frame and line deltas. Only the initial frame can be
+partial. Every later frame must be full; any late fault stops the
+run and suppresses export. This crosses the 16-bit line counter
+wrap at both qualified geometries, so physical wrap behavior is
+a specific hardware qualification requirement.
+
+Maintain validated slot totals, exact and retained latch totals,
+poll count sum/maximum and line wraps. Retain the last seven
+attempted queue records in a fixed-size local trace; a failed
+pre-queue gate does not overwrite previous evidence. The debug
+record is printed after DMA stops. Poll counts are bounded
+wait-loop observations, not precise timing or source FPS.
+Only frames 119 and 120 remain in the two DMA slots at the end.
+No proof of pixel completeness for the overwritten individual
+frames is claimed, nor a guarantee of zero source frame drops.
+
+Kernel, overlays and config.txt remain unchanged. No live buffer
+reads, AUTO_ARM, new PCIe configuration writes or display updates.
+Shared aperture risk is unchanged. Keep backups; no PPC or live
+Paula during the test. Cold power-cycle before each attempt.
+
+    C:C790Probe RESTARTLONG > RetroNFS:CM5-U12C.txt
+    Copy RAM:CM5-U12C-slot0.raw RetroNFS:CM5-U12C-slot0.raw
+    Copy RAM:CM5-U12C-slot1.raw RetroNFS:CM5-U12C-slot1.raw
+
+Expected frames=120, queued=119, slot0=60, slot1=60,
+exact+retained=119, line_wraps=1, result=0 and both final buffers
+full with zero guard/tail changes. Copy only after both RAW_SAVED
+messages. Repeat with PAL Hires on a separate cold boot and
+distinct destination filenames. If any counter or latch gate
+fails, preserve the log and do not retry in the same boot.

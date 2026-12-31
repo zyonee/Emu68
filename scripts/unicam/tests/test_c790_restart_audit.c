@@ -104,7 +104,7 @@ static uint32_t live_rd(uint32_t a)
 static void live_wr(uint32_t a,uint32_t v)
 {
     ++writes;
-    if(a==C790_CSI){if(lm!=26 || lframes!=3) hw.status&=~v;return;}
+    if(a==C790_CSI){if((lm!=26 || lframes!=3) && (lm!=36 || lframes!=95)) hw.status&=~v;return;}
     if(a==C790_CSI+0x0c || a==C790_CSI+0x10) {
         assert(!hw.ctrl && !v);
         if(lm!=4) hw.discard[(a-C790_CSI-8)/4]&=0xff000000u;
@@ -122,8 +122,8 @@ static void live_wr(uint32_t a,uint32_t v)
             assert(hw.ctrl==C790_CH_ACTIVE && lframes==lq+1 && !(hw.status&C790_FE_ACK));
             assert(v==(lframes&1?0x03b28000u:0x03b10000u));
             ++lq;
-            if(lm!=11 && lm!=18 && lm!=25)
-                hw.lo=v+(lm==14 || (lm==23 && lq==4));
+            if(lm!=11 && lm!=18 && lm!=25 && lm!=29 && lm!=30)
+                hw.lo=v+(lm==14 || (lm==23 && lq==4) || (lm==37 && lq==95));
             return;
         }
         if(lm!=1 && lm!=2 && lm!=5 && lm!=6 && lm!=7) hw.lo=v;
@@ -145,8 +145,8 @@ static int live_bread(uint16_t a,unsigned bytes,uint32_t *v)
     case 0x857f:*v=lmut;return 1;
     case 4:*v=lconf;return 1;
     case 0x238:*v=lt;return 1;
-    case 0x8582:*v=(lm==2 || lm==25)?800:720;return 1;
-    case 0x8588:*v=(lm==2 || lm==25)?601:577;return 1;
+    case 0x8582:*v=(lm==2 || lm==25 || lm==30)?800:720;return 1;
+    case 0x8588:*v=(lm==2 || lm==25 || lm==30)?601:577;return 1;
     default:return bread(a,bytes,v);
     }
 }
@@ -166,20 +166,21 @@ static void live_delay(unsigned d)
     if(hw.ctrl==C790_CH_ACTIVE && lconf==0xe27 &&
        !(hw.status&C790_FE_ACK) && lm!=5 &&
        (!lp || !lframes || (lq && lframes==lq && lm!=13)) &&
-       !(lm==20 && lframes==4)) {
-        unsigned lines=lq?(lm==12?570:lm==25?601:577):(lm==2?601:273);
-        if(lm==19 && lframes==4) --lines;
+       !(lm==20 && lframes==4) && !(lm==31 && lframes==95)) {
+        unsigned lines=lq?(lm==12?570:(lm==25 || lm==30)?601:577):(lm==2?601:273);
+        if((lm==19 && lframes==4) || (lm==38 && lframes==95)) --lines;
         ++lframes;
         hw.status=C790_FE_ACK;
-        if(lm==21 && lframes==5) hw.status|=C790_ERRORS;
-        hw.debug+=0x10000u+lines;
-        if(lm==22 && lframes==5) hw.debug+=0x10000u;
+        if((lm==21 && lframes==5) || (lm==32 && lframes==96)) hw.status|=C790_ERRORS;
+        /* Independent wrapping frame and line counters, no carry. */
+        hw.debug=((hw.debug+0x10000u)&0xffff0000u)|((hw.debug+lines)&0xffffu);
+        if((lm==22 && lframes==5) || (lm==33 && lframes==96)) hw.debug+=0x10000u;
         hw.lo=(lq&1?0x03b28000u:0x03b10000u)+lines*hw.stride-1u+
-            (lm==6 || (lq && lm==15) || (lm==27 && lframes==5));
+            (lm==6 || (lq && lm==15) || (lm==27 && lframes==5) || (lm==34 && lframes==96));
         hw.hi=1;
     }
 }
-static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4);}
+static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
 static int live_prepare(void){++memcalls;return lm!=7;}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
@@ -243,7 +244,36 @@ static void test_live(const struct c790_frame_report *f,
             assert(r.frames==(lm==26?3:4));
         }
     }
+    for(lm=28;lm<=38;++lm) {
+        const struct c790_rt_report g={.width=lm==30?800:720,.height=lm==30?601:577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode(&o,f,e,&l,&g,3);
+        assert(r.stopped && r.muted && la==1 && ls==1 && lf==1);
+        assert(!hw.ctrl && !lt && lmut==0xd0 && lconf==0xe24 && lframes<=120);
+        if(lm<=30) {
+            assert(!r.result && r.frames==120 && r.queued==119 && lframes==120 && lq==119);
+            assert(r.slot_frames[0]==60 && r.slot_frames[1]==60 && r.line_wraps==1);
+            assert(r.poll_max==2 && r.poll_sum==240);
+            assert(r.exact==(lm==28?119:0) && r.retained==(lm==28?0:119));
+            for(unsigned i=112;i<119;++i) {
+                const struct c790_live_step *v=&r.run[i%C790_LIVE_TRACE];
+                assert(v->index==i+2 && v->slot==((i+1)&1u) && v->lines==g.height);
+            }
+            assert(((r.final.debug>>16)-(e->debug>>16))==120);
+            assert(((r.final.debug-e->debug)&0xffffu)==((273+119*g.height)&0xffffu));
+        } else {
+            assert(r.result && r.frames==95 && lframes<=96);
+            assert(r.queued==(lm==36?94:95));
+            /* Failed pre-queue gate must not overwrite the oldest evidence. */
+            for(unsigned i=r.queued-C790_LIVE_TRACE;i<r.queued;++i)
+                assert(r.run[i%C790_LIVE_TRACE].index==i+2);
+        }
+    }
+    hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
+    const struct c790_rt_report g={.width=720,.height=577};
+    assert(c790_live_run_mode(&o,f,e,&l,&g,4).result==C790_LIVE_GATE && !writes && !memcalls);
     lp=0;
+    puts("CM5-U12C: 120 frames, both geometries, counter wrap, bounded trace, slot totals and late failures passed");
     puts("CM5-U12B: eight alternating slots, both geometries, retained/exact latch and late partial/ACK/error/count/address/mapping/clear faults passed");
     puts("CM5-U12A: two-slot exact/retained latch, partial second, timeout, bad pointer and mapping drift passed");
     puts("CM5-U11C: qualified exact/retained runtime capture, changed geometry, range gate, stale clear failure, bad pointer, timeout, memory/mapping refusal and stop passed");

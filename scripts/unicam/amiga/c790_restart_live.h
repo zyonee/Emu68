@@ -12,14 +12,21 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
        C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE };
 #define C790_LIVE_RUN_FRAMES 8u
+#define C790_LIVE_LONG_FRAMES 120u
+#define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
+static inline unsigned c790_live_count(unsigned mode)
+{
+    return mode==3?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:mode==1?2u:mode==0?1u:0u;
+}
 struct c790_live_step {
-    unsigned slot,kind,polls,lines;
+    unsigned index,slot,kind,polls,lines;
     struct c790_rt_latch complete;
 };
 struct c790_live_report {
     unsigned result,prepared,arm_attempt,kind,armed_kind,polls,lines,stopped,muted;
     unsigned queued,second_kind,second_polls,second_lines,frames;
-    struct c790_live_step run[C790_LIVE_RUN_FRAMES-1u];
+    unsigned slot_frames[2],exact,retained,poll_sum,poll_max,line_wraps;
+    struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
 static inline unsigned c790_live_kind(const struct c790_rt_latch *l,
@@ -71,11 +78,11 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
-    const unsigned count=pair==2?C790_LIVE_RUN_FRAMES:pair==1?2u:1u;
+    const unsigned count=c790_live_count(pair);
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(pair>2 || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -152,14 +159,13 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     uint64_t end=(0x1000000000ULL+c.base+C790_CAP_OFF+
                  (uint64_t)r.lines*c.stride-16u)>>4;
     if((((uint64_t)r.complete.hi<<32)|r.complete.lo)!=end) goto stop;
-    r.frames=1;
+    r.frames=1;r.slot_frames[0]=1;r.poll_sum=r.poll_max=r.polls;
     for(unsigned i=1;i<count;++i) {
         /* Reuse only the two known slot bases. A fresh completion
          * and exact terminal are required before each next queue.
          * No live CPU access to either DMA slot, no AUTO_ARM. */
-        struct c790_live_step *step=&r.run[i-1];
-        step->slot=i&1u;
-        const unsigned off=step->slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
+        const unsigned slot=i&1u;
+        const unsigned off=slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const uint64_t addr=(0x1000000000ULL+c.base+off)>>4;
         r.result=C790_LIVE_QUEUE;
         if(!c790_live_range(f,end,c.length) ||
@@ -176,6 +182,8 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
            !o->mapping()) goto stop;
         c.addr_lo=(uint32_t)addr;c.addr_hi=(uint32_t)(addr>>32);
+        struct c790_live_step *step=&r.run[(i-1u)%C790_LIVE_TRACE];
+        *step=(struct c790_live_step){.index=i+1u,.slot=slot};
         ++r.queued;
         p->write(b+0x34u,c.length>>4);
         p->write(b+0x30u,c.stride>>4);
@@ -206,6 +214,11 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
            !c790_rt_latch_fields(done,&c) || step->lines!=c.height ||
            !c790_audit_delta(last->debug,done->debug,c.height) ||
            (((uint64_t)done->hi<<32)|done->lo)!=end) goto stop;
+        if((done->debug&0xffffu)<(last->debug&0xffffu)) ++r.line_wraps;
+        ++r.slot_frames[slot];
+        if(step->kind==1) ++r.exact; else ++r.retained;
+        r.poll_sum+=step->polls;
+        if(step->polls>r.poll_max) r.poll_max=step->polls;
         last=done;
         ++r.frames;
     }

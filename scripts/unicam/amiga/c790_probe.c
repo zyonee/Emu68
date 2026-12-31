@@ -970,17 +970,22 @@ static int restart_live(const struct c790_restart_evidence *e,
     const struct c790_phy_ops p={read_le32,write_le32,bridge_value,
         bridge_set_value,bridge_delay};
     const struct c790_rt_ops o={&p,rt_mapping_ok,pair?rt_prepare_pair_memory:rt_prepare_memory};
-    puts(pair==2?"Opt-in shared-aperture experiment: eight frames maximum; no PCIe changes.":
+    puts(pair==3?"Opt-in shared-aperture experiment: 120 frames maximum; no PCIe changes.":
+        pair==2?"Opt-in shared-aperture experiment: eight frames maximum; no PCIe changes.":
         pair?"Opt-in shared-aperture experiment: two frames maximum; no PCIe changes.":
         "Opt-in shared-aperture experiment: one frame only; no PCIe changes.");
     fflush(stdout);
     struct c790_live_report r=c790_live_run_mode(&o,&rt_boot,e,prior,g,pair);
-    if(pair==2) {
-        printf("RESTARTRUN frames=%u queued=%u expected=%u\n",r.frames,r.queued,C790_LIVE_RUN_FRAMES);
-        for(unsigned i=0;i<r.queued;++i) {
-            const struct c790_live_step *v=&r.run[i];
+    if(pair>=2) {
+        printf("%s frames=%u queued=%u expected=%u\n",
+            pair==3?"RESTARTLONG":"RESTARTRUN",r.frames,r.queued,c790_live_count(pair));
+        if(pair==3) printf("LONG_STATS slot0=%u slot1=%u exact=%u retained=%u poll_sum=%u poll_max=%u line_wraps=%u\n",
+            r.slot_frames[0],r.slot_frames[1],r.exact,r.retained,r.poll_sum,r.poll_max,r.line_wraps);
+        const unsigned start=r.queued>C790_LIVE_TRACE?r.queued-C790_LIVE_TRACE:0;
+        for(unsigned i=start;i<r.queued;++i) {
+            const struct c790_live_step *v=&r.run[i%C790_LIVE_TRACE];
             printf("RUN_FRAME index=%u slot=%u kind=%u polls=%u lines=%u DEBUG=%08lx ADDR=%08lx:%08lx STATUS=%08lx\n",
-                i+2,v->slot,v->kind,v->polls,v->lines,(unsigned long)v->complete.debug,
+                v->index,v->slot,v->kind,v->polls,v->lines,(unsigned long)v->complete.debug,
                 (unsigned long)v->complete.hi,(unsigned long)v->complete.lo,(unsigned long)v->complete.status);
         }
     }
@@ -1004,7 +1009,7 @@ static int restart_live(const struct c790_restart_evidence *e,
         puts("No safe post-arm inspection. Cold power-cycle.");return 20;
     }
     unsigned stride=(g->width*3u+15u)&~15u, changed=0,rows=0,tail=0,row=0;
-    unsigned lines0=pair==2 && r.frames>=3?g->height:r.lines;
+    unsigned lines0=pair>=2 && r.frames>=3?g->height:r.lines;
     for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4) {
         unsigned diff=read_le32(rt_base+C790_CAP_OFF+i)!=C790_CAP_FILL;
         if(i<lines0*stride) {
@@ -1035,14 +1040,15 @@ static int restart_live(const struct c790_restart_evidence *e,
     struct c790_rt_latch final;
     c790_rt_snapshot(&p,&final);
     if(r.result || rows!=lines0 || !changed || tail || guards ||
-       (pair==2 && (r.frames!=C790_LIVE_RUN_FRAMES || r.queued!=C790_LIVE_RUN_FRAMES-1u)) ||
+       (pair>=2 && (r.frames!=c790_live_count(pair) || r.queued!=c790_live_count(pair)-1u ||
+         r.slot_frames[0]!=c790_live_count(pair)/2u || r.slot_frames[1]!=c790_live_count(pair)/2u)) ||
        !second_ok || !rt_mapping_ok() ||
        !c790_rt_same_latch(&final,&r.final) || !c790_rt_quiet(&p)) {
         puts("No export; cold power-cycle before any further tests.");return 20;
     }
     if(!pair) return restart_save_raw("RAM:CM5-U11C.1.raw",C790_CAP_OFF);
-    const char *path0=pair==2?"RAM:CM5-U12B-slot0.raw":"RAM:CM5-U12A-slot0.raw";
-    const char *path1=pair==2?"RAM:CM5-U12B-slot1.raw":"RAM:CM5-U12A-slot1.raw";
+    const char *path0=pair==3?"RAM:CM5-U12C-slot0.raw":pair==2?"RAM:CM5-U12B-slot0.raw":"RAM:CM5-U12A-slot0.raw";
+    const char *path1=pair==3?"RAM:CM5-U12C-slot1.raw":pair==2?"RAM:CM5-U12B-slot1.raw":"RAM:CM5-U12A-slot1.raw";
     if(restart_save_raw(path0,C790_CAP_OFF) ||
        restart_save_raw(path1,C790_FRAME_SLOT2_OFF)) {
         remove(path0);remove(path1);return 20;
@@ -1456,7 +1462,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode>=9 && mode<=13) return restart_audit(mode-9);
+    if (mode>=9 && mode<=14) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1544,6 +1550,7 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartlong = argc == 2 && c790_cli_match(argv[1], "RESTARTLONG");
     int restartrun = argc == 2 && c790_cli_match(argv[1], "RESTARTRUN");
     int restartpair = argc == 2 && c790_cli_match(argv[1], "RESTARTPAIR");
     int restartcapture = argc == 2 && c790_cli_match(argv[1], "RESTARTCAPTURE");
@@ -1552,11 +1559,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG]");
         return 20;
     }
-    puts("C790Probe CM5-U12B");
+    puts("C790Probe CM5-U12C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1589,7 +1596,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun) {
+    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1598,7 +1605,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }
