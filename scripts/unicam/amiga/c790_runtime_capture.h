@@ -29,12 +29,17 @@ struct c790_rt_initial {
     uint32_t failures,valid_bridge,ctrl,irq,mux_irq,other[3],rx,stop;
     uint32_t bridge[9];
 };
+struct c790_rt_latch {
+    uint32_t ctrl,lo,hi,length,stride,size,status,debug,discard[4];
+};
 struct c790_rt_report {
     unsigned result, touched, armed, stopped, muted, polls, lines;
     unsigned initial_samples, geometry_check;
     uint32_t width,height,stride,vi;
     struct c790_rt_initial initial[2];
-    uint32_t initial_ctrl,initial_lo,initial_hi;
+    uint32_t initial_ctrl,initial_lo,initial_hi,initial_debug;
+    unsigned latch_samples,force_attempted;
+    struct c790_rt_latch latch[5];
     uint32_t idle_ctrl,idle_lo,idle_hi,active_ctrl,active_lo,active_hi;
     uint32_t status,debug_before,debug_after,end_lo,end_hi,stop_ctrl;
 };
@@ -105,6 +110,92 @@ static inline int c790_rt_quiet(const struct c790_phy_ops *p)
         c790_phy_bridge_eq(p,0x0238,4,0) &&
         p->bread(0x0410,4,&v) && !(v&0x200u);
 }
+/* Record the actual readback rather than treating a retained pointer
+ * as proof of the newly staged destination. No DMA_EN writes here. */
+static inline void c790_rt_read_latch(const struct c790_phy_ops *p,
+                                      struct c790_rt_report *r)
+{
+    const uint32_t b=C790_CSI;
+    struct c790_rt_latch *l=&r->latch[r->latch_samples++];
+    l->ctrl=p->read(b+0x28u);l->lo=p->read(b+0x2cu);
+    l->hi=p->read(b+0x3cu);l->length=p->read(b+0x34u);
+    l->stride=p->read(b+0x30u);l->size=p->read(b+0x40u);
+    l->status=p->read(b);l->debug=p->read(b+0x38u);
+    for(unsigned i=0;i<4;++i) l->discard[i]=p->read(b+8u+4u*i);
+}
+static inline int c790_rt_latch_quiet(const struct c790_rt_ops *o,
+    const struct c790_rt_report *r,const struct c790_rt_latch *l)
+{
+    return (l->ctrl==0 || l->ctrl==8u) &&
+        !(l->status&(C790_FE_ACK|C790_ERRORS)) &&
+        l->debug==r->initial_debug &&
+        !(l->discard[0]|l->discard[1]|l->discard[2]|l->discard[3]) &&
+        c790_rt_quiet(o->phy) && o->mapping();
+}
+static inline int c790_rt_latch_fields(const struct c790_rt_latch *l,
+                                        const struct c790_capture *c)
+{
+    return l->length==(c->length>>4) && l->stride==(c->stride>>4) &&
+        l->size==((c->height<<16)|c->width);
+}
+static inline int c790_rt_latch_address(const struct c790_rt_latch *l,
+                                         const struct c790_capture *c)
+{
+    return l->lo==c->addr_lo && l->hi==c->addr_hi;
+}
+static inline int c790_rt_latch_prior(const struct c790_rt_latch *l,
+                                       const struct c790_frame_report *f)
+{
+    return l->lo==f->run_last_lo && l->hi==f->run_last_hi;
+}
+/* FORCE with DMA_EN clear is the existing stop sequence. Attempt it
+ * only for the exact unchanged validated boot terminal pointer.
+ * This is not a license to accept that pointer as a new DMA address. */
+static inline int c790_rt_force_latch(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,struct c790_rt_report *r,
+    const struct c790_capture *c)
+{
+    const struct c790_phy_ops *p=o->phy;
+    const uint32_t b=C790_CSI;
+    const struct c790_rt_latch *l=&r->latch[0];
+    if(r->initial_lo!=f->run_last_lo || r->initial_hi!=f->run_last_hi ||
+       r->initial_debug!=f->run_last_debug ||
+       !c790_rt_latch_prior(l,f) || l->ctrl!=0 ||
+       !c790_rt_latch_fields(l,c) || !c790_rt_latch_quiet(o,r,l) ||
+       !c790_rt_geometry_matches(p,r) || !o->mapping()) return 0;
+    r->force_attempted=1;
+    p->write(b+0x28u,8);
+    c790_rt_read_latch(p,r);
+    l=&r->latch[1];
+    if(!c790_rt_latch_quiet(o,r,l) ||
+       !(c790_rt_latch_prior(l,f)||c790_rt_latch_address(l,c))) return 0;
+    p->write(b+0x3cu,c->addr_hi);
+    p->write(b+0x2cu,c->addr_lo);
+    c790_rt_read_latch(p,r);
+    l=&r->latch[2];
+    if(!c790_rt_latch_quiet(o,r,l) ||
+       !(c790_rt_latch_prior(l,f)||c790_rt_latch_address(l,c))) return 0;
+    p->write(b+0x2cu,c->addr_lo);
+    p->delay(2);
+    c790_rt_read_latch(p,r);
+    l=&r->latch[3];
+    if(!c790_rt_latch_quiet(o,r,l) || !c790_rt_latch_address(l,c))
+        return 0;
+    p->write(b+0x28u,0);
+    if(p->read(b+0x28u)!=0) return 0;
+    p->write(b+0x24u,1);
+    p->write(b+0x40u,(c->height<<16)|c->width);
+    p->write(b+0x44u,0);
+    p->write(b+0x34u,c->length>>4);
+    p->write(b+0x30u,c->stride>>4);
+    p->write(b+0x3cu,c->addr_hi);
+    p->write(b+0x2cu,c->addr_lo);
+    p->delay(2);
+    c790_rt_read_latch(p,r);
+    l=&r->latch[4];
+    return !l->ctrl && c790_rt_latch_fields(l,c) &&
+        c790_rt_latch_address(l,c) && c790_rt_latch_quiet(o,r,l);
+}
 static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
                                       const struct c790_frame_report *f)
 {
@@ -125,6 +216,7 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     r.result=C790_RT_IDLE;
     r.initial_ctrl=p->read(b+0x28u);
     r.initial_lo=p->read(b+0x2cu);r.initial_hi=p->read(b+0x3cu);
+    r.initial_debug=p->read(b+0x38u);
     r.initial_samples=1;
     c790_rt_sample_initial(p,&r.initial[0]);
     if(r.initial[0].ctrl!=r.initial_ctrl)
@@ -163,14 +255,16 @@ static inline struct c790_rt_report c790_rt_run(const struct c790_rt_ops *o,
     p->write(b+0x3cu,c.addr_hi);
     p->write(b+0x2cu,c.addr_lo);
     p->delay(2);
-    r.idle_ctrl=p->read(b+0x28u);
-    r.idle_lo=p->read(b+0x2cu);r.idle_hi=p->read(b+0x3cu);
-    if(r.idle_ctrl || r.idle_lo!=c.addr_lo || r.idle_hi!=c.addr_hi ||
-       p->read(b+0x34u)!=(c.length>>4) ||
-       p->read(b+0x30u)!=(c.stride>>4) ||
-       p->read(b+0x40u)!=((c.height<<16)|c.width) ||
-       (p->read(b)&(C790_FE_ACK|C790_ERRORS)) ||
-       !c790_rt_quiet(p) || !o->mapping()) goto finish;
+    c790_rt_read_latch(p,&r);
+    const struct c790_rt_latch *l=&r.latch[0];
+    r.idle_ctrl=l->ctrl;r.idle_lo=l->lo;r.idle_hi=l->hi;
+    if(l->ctrl || !c790_rt_latch_fields(l,&c) ||
+       !c790_rt_latch_quiet(o,&r,l)) goto finish;
+    if(!c790_rt_latch_address(l,&c)) {
+        if(!c790_rt_force_latch(o,f,&r,&c)) goto finish;
+        l=&r.latch[4];
+        r.idle_ctrl=l->ctrl;r.idle_lo=l->lo;r.idle_hi=l->hi;
+    }
     r.result=C790_RT_MEMORY;
     if(!o->prepare_memory() || !o->mapping() || !c790_rt_quiet(p) ||
        p->read(b+0x28u)!=0 || p->read(b+0x2cu)!=c.addr_lo ||

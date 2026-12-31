@@ -1782,3 +1782,38 @@ If all gates pass, USB:CM5-U10A.2.raw contains the bounded slot.
 The text reports runtime dimensions/stride and actual captured lines.
 Geometry check 1 is pre-arm, 2 pre-unmute, 3 after stop.
 Cold power-cycle after any attempt.
+
+### CM5-U10A.3: Disabled FORCE latch diagnostic
+
+U10A.2 hardware accepted both 800x601 input samples with stride
+2400 and all initial gates passed. It then refused the disabled
+address latch: CTRL remained zero and ADDR read 1:03b3b046, exactly
+the final boot slot's terminal pointer, not slot 0's 1:03b10000.
+No DMA arm or slot preparation occurred. This is consistent with
+the old-pointer evidence from isolated boot capture (U7A.1).
+
+Record the initial debug counter plus CTRL, both address words,
+length, stride, frame size, status, debug and discard counts after
+each disabled latch. If the first latch fails solely with the exact
+retained validated boot pointer and debug counter, and all quiet,
+geometry, mapping and descriptor gates pass, try the existing FORCE
+stop sequence with DMA_EN clear and two writes of the same intended
+ADDR0. Reject unexpected pointers, packet/discard activity, counter
+changes or unexpected control. Only if the address reads back
+exactly may CTRL be returned to zero and the descriptor programmed
+again. The final disabled descriptor and the existing active
+descriptor must still read back exactly to allow any transfer.
+No shared PCIe configuration writes or stale-address exception.
+If the pointer remains stale this diagnostic is expected to abort
+without touching either DMA slot; investigate further in the
+isolated boot environment rather than relaxing the runtime gate.
+
+Reuse the U10A kernel and overlays; rebuild only C790Probe. Cold boot,
+wait for Workbench, then:
+
+    C:C790Probe RUNTIMECAPTURE > USB:CM5-U10A.3.txt
+
+LATCH samples 0=original disabled latch, 1=FORCE, 2=first address
+write, 3=second address write, 4=reprogrammed disabled descriptor.
+A raw export is optional and only occurs on full verified capture.
+Cold power-cycle after any attempt.
