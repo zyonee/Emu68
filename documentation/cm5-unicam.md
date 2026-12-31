@@ -2052,3 +2052,48 @@ cold boot with PAL Hires Interlace selected if available.
 Do not invoke RUNTIMECAPTURE. This stage distinguishes a
 geometry programming issue from an ambiguous address latch
 without enabling DMA under the shared aperture.
+
+### CM5-U11C: Opt-in single runtime frame
+
+Both U11B hardware trials passed. On 800x601 and on a change to
+720x577 the stopped pointer remained 00000001:03b3e025 while
+stride and size followed the staged geometry and both hashes and
+guards were preserved.
+
+RESTARTCAPTURE requires the additional c790-runtime-restart
+overlay and repeats the U11A audit, including same-boot isolated
+pair evidence and the original memory contents. The existing
+RUNTIMECAPTURE strict exact-address path is unchanged. Before
+arming, check that the requested slot0 base, previous slot1 base
+and exact previous terminal plus a full descriptor length all
+fall inside the reserved 8 MiB region. Never program a terminal
+pointer. Clear only observed historical channel/discard flags and
+matched counts, check stable quiet readback, verify EOP/format,
+stage the current geometry, fill slot0 and consume its marker.
+Require a stable exact or qualified retained address with matching
+descriptor fields and muted source before enabling the transmitter.
+The completion must be fresh, exactly one frame (possibly partial),
+with a matching terminal pointer and no CSI error. Stop using
+FORCE/double latch before muting, check the final debug and pointer,
+then require fresh rows, untouched tail/other slot/guards and
+stable mapping and receiver state for export.
+
+The shared PCIe aperture is not hardware isolation. This opt-in
+experiment cannot rule out arbitrary misdirected DMA if hardware
+behaves differently from the validated isolated trials. Back up
+the SD card, close applications and avoid other I/O during the
+test. Never change PCIe BME or inbound mapping in guest runtime.
+No PPC, live Paula, AUTO_ARM, HVS writes or display updates.
+
+Keep the U10D kernel and overlays. Build only C790Probe and the
+new c790-runtime-restart.dtbo; add dtoverlay=c790-runtime-restart
+to the existing config.txt. Cold boot and run:
+
+    C:C790Probe RESTARTCAPTURE > RetroNFS:Pistorm/CM5-U11C.txt
+
+On success the file CM5-U11C-800x601.raw (or 720x577) is the
+complete reserved slot, including sentinel-filled unused rows.
+Use the log's actual line count and stride when decoding. A
+failure never exports RAM, and any uncertain stop prevents even
+a buffer scan. Cold power-cycle after every attempt. Do not retry
+in the same session, even if output redirection/export fails.

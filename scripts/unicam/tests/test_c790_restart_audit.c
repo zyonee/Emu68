@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../amiga/c790_restart_stage.h"
+#include "../amiga/c790_restart_live.h"
 static struct c790_rt_latch hw;
 static unsigned writes,mode,checks,memcalls;
 static uint32_t rd(uint32_t a)
@@ -94,6 +94,109 @@ static void test_stage(const struct c790_frame_report *f,
     assert(!writes && !memcalls);
     puts("CM5-U11B: disabled-only 720x577/800x601 staging, retained/exact pointer, restore, ownership, mapping, debug, discard and memory gates passed");
 }
+static unsigned lm,la,ls,lf,lt,lmut,lconf;
+static uint32_t live_rd(uint32_t a)
+{
+    if(a==C790_CSI+0x24) return 1;
+    if(a==C790_CSI+0x44) return 0;
+    return rd(a);
+}
+static void live_wr(uint32_t a,uint32_t v)
+{
+    ++writes;
+    if(a==C790_CSI){hw.status&=~v;return;}
+    if(a==C790_CSI+0x0c || a==C790_CSI+0x10) {
+        assert(!hw.ctrl && !v);
+        if(lm!=4) hw.discard[(a-C790_CSI-8)/4]&=0xff000000u;
+        return;
+    }
+    if(a==C790_CSI+0x28) {
+        if(v==C790_CH_ACTIVE) {++la;assert(memcalls==1 && !lt && lmut==0xd0);}
+        else {assert(v==8 && la);++ls;}
+        hw.ctrl=v;return;
+    }
+    if(a==C790_CSI+0x2c) {
+        assert(v==0x03b10000);
+        if(ls) {hw.ctrl=0;return;}
+        if(lm!=1 && lm!=2 && lm!=5 && lm!=6 && lm!=7) hw.lo=v;
+        if(lm==3 || (lm==8 && hw.ctrl==C790_CH_ACTIVE)) ++hw.lo;
+        return;
+    }
+    assert(!hw.ctrl);
+    switch(a-C790_CSI) {
+    case 0x40:hw.size=v;break;
+    case 0x34:hw.length=v;break;
+    case 0x30:hw.stride=v;break;
+    case 0x3c:assert(v==1);hw.hi=v;break;
+    default:assert(0);
+    }
+}
+static int live_bread(uint16_t a,unsigned bytes,uint32_t *v)
+{
+    switch(a) {
+    case 0x857f:*v=lmut;return 1;
+    case 4:*v=lconf;return 1;
+    case 0x238:*v=lt;return 1;
+    case 0x8582:*v=lm==2?800:720;return 1;
+    case 0x8588:*v=lm==2?601:577;return 1;
+    default:return bread(a,bytes,v);
+    }
+}
+static int live_bwrite(uint16_t a,unsigned bytes,uint32_t v)
+{
+    (void)bytes;
+    switch(a) {
+    case 0x857f:lmut=v;return 1;
+    case 4:lconf=v;if(v==0xe27){assert(la && !ls);++lf;}return 1;
+    case 0x238:lt=v;return 1;
+    default:assert(0);return 0;
+    }
+}
+static void live_delay(unsigned d)
+{
+    (void)d;
+    if(hw.ctrl==C790_CH_ACTIVE && lconf==0xe27 &&
+       !(hw.status&C790_FE_ACK) && lm!=5) {
+        unsigned lines=lm==2?601:273;
+        hw.status=C790_FE_ACK;
+        hw.debug+=0x10000u+lines;
+        hw.lo=0x03b10000u+lines*hw.stride-1u+(lm==6);
+        hw.hi=1;
+    }
+}
+static int live_mapping(void){return lm!=9 || !writes;}
+static int live_prepare(void){++memcalls;return lm!=7;}
+static void test_live(const struct c790_frame_report *f,
+                      const struct c790_restart_evidence *e,
+                      struct c790_rt_latch l)
+{
+    const struct c790_phy_ops p={live_rd,live_wr,live_bread,live_bwrite,live_delay};
+    const struct c790_rt_ops o={&p,live_mapping,live_prepare};
+    l.discard[1]=0x240d11d2;l.discard[2]=0x36000186;
+    assert(c790_live_range(f,((uint64_t)e->hi<<32)|e->lo,f->length));
+    assert(!c790_live_range(f,0,f->length));
+    assert(!c790_live_range(f,UINT64_MAX,f->length));
+    assert(!c790_live_range(f,(0x1000000000ULL+f->base+C790_DMA_SIZE-16)>>4,f->length));
+    mode=0;
+    for(lm=0;lm<=9;++lm) {
+        struct c790_rt_report g={.width=lm==2?800:720,.height=lm==2?601:577};
+        hw=l;writes=memcalls=la=ls=lf=lt=0;lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run(&o,f,e,&l,&g);
+        if(lm<=2) {
+            assert(!r.result && r.prepared && r.arm_attempt && r.stopped && r.muted);
+            assert(r.kind==(lm?2:1) && r.armed_kind==r.kind);
+            assert(r.lines==(lm==2?601:273) && lf==1);
+        } else {
+            assert(r.result);
+            if(lm==3 || lm==4 || lm==7 || lm==9) assert(!la && !lf);
+            if(lm==5 || lm==6) assert(la && lf && r.stopped && r.muted);
+            if(lm==8) assert(la && !lf && r.stopped && r.muted);
+        }
+        assert(!lt && lmut==0xd0 && lconf==0xe24 && !hw.ctrl);
+        if(la) assert(ls==1);
+    }
+    puts("CM5-U11C: qualified exact/retained runtime capture, changed geometry, range gate, stale clear failure, bad pointer, timeout, memory/mapping refusal and stop passed");
+}
 int main(void) {
     uint32_t f[]={0x00000007u,0x00000000u,0x3b000000u,0x00000320u,0x00000259u,0x00000960u,0x00170000u,0x0000008fu,0x00000000u,0x0000008fu,0x00000000u,0x00000320u,0x00000259u,0x00000000u,0x00000000u,0x00000000u,0x00000001u,0x00000142u,0x00000001u,0x00000001u,0x01800111u,0x00f43b9eu,0xa8ff0000u,0x00000001u,0x00000001u,0x00058098u,0x00000000u,0xe158c3e5u,0x03b1aa81u,0x00000001u,0x2000b201u,0x00010000u,0x00010001u,0x01800111u,0x00010123u,0xb2330000u,0x00000001u,0x0002aa08u,0x5479a5a5u,0x00000001u,0x00000001u,0x00000123u,0x00000259u,0x00000000u,0x00000000u,0x03b1aa81u,0x00000001u,0x00017000u,0x00000096u,0x00000003u,0x00000004u,0x00000004u,0x00000004u,0x00000000u,0x01800111u,0x00010123u,0xb2330000u,0x00000123u,0x0002aa08u,0x5479a5a5u,0x00000000u,0x01800111u,0x0002037cu,0x62440000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x01800111u,0x000305d5u,0xf9960000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x01800111u,0x0004082eu,0x84460000u,0x00000259u,0x00058098u,0xe158c3e5u,0x00000000u,0x00000001u,0x000000f0u,0x000000f0u,0x00000000u,0x0004082eu,0x00f43b9eu,0x03b3e025u,0x00000001u,0x005bebf6u,0x00004ec6u,0x0000755au,0x00000259u,0x00058098u,0xe158c3e5u,0x00007156u,0x00000015u,0x00000078u,0x00000077u,0x00000000u,0x005b7a28u};
     uint32_t q[]={0x00000001u,0x00000000u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000001u,0x00000343u,0x01800111u,0x00f43b9eu,0x00f53cabu,0x03b19d9du,0x00000001u,0x0000010du,0x0000010du,0x00027678u,0x3f615365u,0x00000000u,0xe158c3e5u,0x00000000u,0x00000001u,0x00000142u,0x00f63f04u,0x00000002u};
@@ -110,6 +213,7 @@ int main(void) {
         .size=(frame.height<<16)|frame.width,.status=0x01800111};
     assert(c790_audit_latch(&frame,&e,&l));
     test_stage(&frame,&e,&l);
+    test_live(&frame,&e,l);
     ++l.debug;assert(!c790_audit_latch(&frame,&e,&l));--l.debug;
     ++l.lo;assert(!c790_audit_latch(&frame,&e,&l));--l.lo;
     l.ctrl=1;assert(!c790_audit_latch(&frame,&e,&l));l.ctrl=0;

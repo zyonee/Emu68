@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in one guest-time frame after the isolated boot restart pair. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-runtime-restart = <1>;
+            };
+        };
+    };
+};
