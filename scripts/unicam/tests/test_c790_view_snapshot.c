@@ -12,6 +12,16 @@ static uint32_t hash(const uint8_t *p,size_t n)
     return h;
 }
 
+static unsigned paint_calls,paint_result,paint_pixels;
+static const uint8_t *paint_expected;
+static int mock_paint(const uint8_t *rgb,uint32_t *plotted)
+{
+    assert(rgb==paint_expected && *plotted==0);
+    ++paint_calls;
+    *plotted=paint_pixels;
+    return paint_result;
+}
+
 int main(void)
 {
     const unsigned modes[][2]={{720,576},{720,577},{800,600},{800,601}};
@@ -55,6 +65,19 @@ int main(void)
         assert(c790_view_convert_bgr(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
         assert(!memcmp(rgb,dst,size+2));
         assert(c790_view_rgb_matches(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
+        uint32_t plotted=99;
+        paint_calls=0;paint_expected=rgb+1;paint_result=1;paint_pixels=w*h;
+        assert(!c790_view_paint_checked(rgb+1,size-1,w,h,mock_paint,&plotted));
+        assert(!c790_view_paint_checked(rgb+1,size,w+1,h,mock_paint,&plotted));
+        assert(!c790_view_paint_checked(rgb+1,size,w,h,NULL,&plotted));
+        assert(!paint_calls);
+        assert(c790_view_paint_checked(rgb+1,size,w,h,mock_paint,&plotted));
+        assert(paint_calls==1 && plotted==w*h);
+        --paint_pixels;
+        assert(!c790_view_paint_checked(rgb+1,size,w,h,mock_paint,&plotted));
+        paint_pixels=w*h;paint_result=0;
+        assert(!c790_view_paint_checked(rgb+1,size,w,h,mock_paint,&plotted));
+        assert(paint_calls==3);
         rgb[size]^=1;
         assert(!c790_view_rgb_matches(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
         assert(hash(src,C790_FRAME_SLOT_LEN)==expected);
@@ -145,6 +168,7 @@ int main(void)
     assert(!c790_view_slot_index(2,1,120,1,NULL));
     free(src);
     puts("CM5-U13E: fused conversion equivalence, row/tail/hash failures, bounds and rolling slot indexing passed");
+    puts("CM5-U14E: private painter, full pixel count, short draw, cancellation and bounds passed");
     puts("CM5-U14D: packed RGB conversion, independent stopped comparison, bounds and overlap passed");
     puts("CM5-U13A: four geometries, BGR to RGB, source isolation, bounds and full-slot hash rejection passed");
     puts("CM5-U13C: private snapshot row, tail, hash and bounds checks passed");

@@ -17,7 +17,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8 || mode==9)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8 || mode==9 || mode==10)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -349,7 +349,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
-    const int early=pair==6,stream=pair>=7 && pair<=9,streamcopy=pair==8 || pair==9,streamrgb=pair==9;
+    const int early=pair==6,stream=pair>=7 && pair<=10,streamcopy=pair>=8 && pair<=10,streamrgb=pair==9 || pair==10;
     const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
@@ -513,7 +513,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
             }
             if(streamrgb && i>=2) {
                 /* The next descriptor is already queued (except on the
-                 * last active frame). Conversion touches private buffers
+                 * last active frame). Conversion/presentation uses private pixels
                  * only. Completion may occur, but must remain observable. */
                 r.result=C790_LIVE_DRAW;
                 if(r.drained!=i-1u || r.drawn!=i-2u) goto stop;

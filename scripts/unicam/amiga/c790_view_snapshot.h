@@ -35,6 +35,16 @@ static inline int c790_view_convert_bgr(uint8_t *rgb,size_t capacity,
     }
     return 1;
 }
+/* A painter must accept the full private image, not just return success
+ * after a clipped or incomplete update. The caller owns the RGB buffer. */
+static inline int c790_view_paint_checked(const uint8_t *rgb,size_t capacity,
+    unsigned w,unsigned h,int (*paint)(const uint8_t *,uint32_t *),uint32_t *plotted)
+{
+    const size_t size=c790_view_size(w,h);
+    if(!rgb || !size || capacity<size || !paint || !plotted) return 0;
+    *plotted=0;
+    return paint(rgb,plotted) && *plotted==w*h;
+}
 /* Independent stopped verification of the private conversion. */
 static inline int c790_view_rgb_matches(const uint8_t *rgb,size_t capacity,
     const uint8_t *raw,size_t length,unsigned w,unsigned h)

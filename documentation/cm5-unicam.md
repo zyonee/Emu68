@@ -3015,3 +3015,34 @@ CM5-U14D.txt. Require 120 captures, 119 queues, copies, checked snapshots
 and conversions, 118 conversion overlaps, no live paint, both raw and
 RGB stopped matches, and valid EClock timings. ACK during private
 conversion is allowed; ACK during the pre-requeue copy is not.
+
+### CM5-U14E: present private RGB frames after early requeue
+
+U14D hardware passed 120 captures, 119 copies and conversions, 118
+overlaps and both raw/RGB final matches. Mean conversion was 0.93 ms,
+maximum 1.67 ms; mean ACK gap remained 19.58 ms (51.08 frames/s).
+
+RESTARTEARLYVIEW uses the same early stream and ownership gates as
+RESTARTEARLYRGB, with a pre-opened background RTG Workbench window.
+After private conversion, submit only its packed RGB allocation to
+the existing CyberGraphX painter. Require successful full-pixel
+submission; cancellation or short draw stops the bounded run. Retain
+the exact ACK, slot and progress gates around the combined callback.
+No display access to a DMA slot. Count and time conversion and paint
+separately. After both stopped raw/RGB comparisons and guard checks
+pass, bring the final private frame to the front for inspection.
+Presentation submissions are not a measurement of actual scanout.
+
+Same boot config, overlays and kernel as U14D, Paula/PPC disabled.
+Install C790Probe, cold power-cycle, run from RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEARLYVIEW >RAM:CM5-U14E.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final RTG preview opens. Close the
+preview before exporting the RAM log to RetroNFS:CM5-U14E.txt.
+If no preview opens, wait 45 seconds, manually quit MultiView and
+export the failure log; cold power-cycle before retrying.
+Expect 120 captures, 119 copies, conversions and full-size paint
+submissions, 118 overlapping callbacks, clean stop and both matches.

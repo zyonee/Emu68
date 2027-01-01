@@ -1010,6 +1010,7 @@ static void test_live(const struct c790_frame_report *f,
     stream_case=0;pipe_mapping_fail=0;
     puts("CM5-U14C: 118 in-flight exclusive copies plus final copy, both geometries, no reuse after late EOF, callback/mapping/pointer/stride/error and final faults passed");
 
+    for(unsigned stream_mode=9;stream_mode<=10;++stream_mode)
     for(stream_rgb_case=1;stream_rgb_case<=10;++stream_rgb_case) {
         stream_case=1;stream_copy_case=1;lm=stream_rgb_case==2?30:29;
         pipe_case=pipe_mapping_fail=micro_case=0;
@@ -1019,7 +1020,7 @@ static void test_live(const struct c790_frame_report *f,
         micro_starts=micro_sleeps=micro_finishes=quick_queues=0;
         const struct c790_rt_report geometry={.width=lm==30?800:720,.height=lm==30?601:577};
         const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,10,0,0,0,0};
-        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,9,
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,stream_mode,
             0,stream_rgb_case==9?0:live_stream_copy,stream_rgb_case==10?0:live_stream_rgb,
             &stream_copy_calls,&policy);
         if(stream_rgb_case>=9) assert(r.result==C790_LIVE_GATE && !writes && !memcalls);
@@ -1041,6 +1042,7 @@ static void test_live(const struct c790_frame_report *f,
         assert(!draw_calls && !quick_queues);
     }
     stream_case=0;pipe_mapping_fail=0;
+    puts("CM5-U14E: early queued presentation mode also exercises all conversion/ACK, cancellation and stop gates");
     puts("CM5-U14D: private conversion after requeue, both geometries, ACK during conversion, final conversion and fault cleanup passed");
 
     pipe_case=pipe_mapping_fail=0;
