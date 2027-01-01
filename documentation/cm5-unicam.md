@@ -3213,3 +3213,16 @@ or failed verification. Fault 120 is an in-stream copy or ownership
 failure, 121 post-copy deadline/status/mapping, 122 final copy.
 Cold power-cycle for testing. If halted photograph the HDMI trace and
 disable the copy overlay on the SD card before recovery.
+
+### CM5-U15C stopped snapshot presentation
+
+Replace c790-boot-native-copy with the single c790-boot-native-view overlay.
+After the same 120-frame trial, require PCIe restoration and both private
+hash checks. Draw each final snapshot to the verified RGB565 splash and
+read it back before drawing the next. Hold the last verified image for
+three seconds. Display work is outside capture. No guest launch is needed.
+DMAAUDIT reports Native view result=0 drawn=2 verified=2 on success.
+Results 1 through 4 indicate missing prerequisites, draw failure, readback
+failure and timing failure respectively. Draw includes source verification
+and the store barrier. Readback is timed separately. If halted, photograph
+the trace and disable the view overlay before a cold power-cycle.

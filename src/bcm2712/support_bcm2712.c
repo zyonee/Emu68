@@ -1899,6 +1899,8 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
+    const bool native_view=c790_iso_marker(node,"c790-boot-native-view");
+    struct c790_view_report view={.version=1,.result=1};
     c790_private_requested=c790_iso_marker(node,"c790-boot-native-copy");
     c790_private=(struct c790_private_report){.version=1,.result=1};
     c790_native_early=c790_iso_marker(node,"c790-boot-native-early");
@@ -1934,7 +1936,8 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_private_requested && !c790_native_early) ||
+    if((native_view && !c790_private_requested) ||
+       (c790_private_requested && !c790_native_early) ||
        (c790_native_early && (!path || !c790_frame_requested || live ||
             c790_restart_requested || c790_sweep_requested ||
             dt_find_property(node,"c790-boot-preview") ||
@@ -2001,8 +2004,14 @@ static void c790_iso_boot(void)
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
         if(c790_early_logo) bcm2712_boot_trace_start(true);
-        if(c790_private_requested) kprintf("[C790] U15B: 120 private snapshots\n");
+        if(native_view) kprintf("[C790] U15C: stopped snapshot view\n");
+        else if(c790_private_requested) kprintf("[C790] U15B: 120 private snapshots\n");
         else kprintf("[C790] U15A.4: 1200-frame native trial\n");
+    }
+#else
+    if(native_view && c790_path_layout(node)) {
+        bcm2712_display_logo(true);
+        c790_early_logo=c790_fb_verified();
     }
 #endif
     if(c790_private_requested) {
@@ -2090,9 +2099,21 @@ report:
            c790_iso_equal(r.before,r.after) &&
            c790_private_verify(c790_private_data,&c790_frame_report,&c790_private))
             c790_private.result=0;
+        if(native_view && !c790_private.result && c790_early_logo && c790_fb_verified()) {
+            struct c790_preview_report screen={.version=1,.width=fb_width,
+                .height=fb_height,.pitch=pitch,.bytes=c790_fb_bytes};
+            if(c790_view_pair(c790_private_data,&c790_frame_report,&c790_private,
+                (volatile uint8_t *)framebuffer,screen,c790_frame_ticks,
+                c790_frame_frequency(),c790_path_barrier,&view))
+                bcm2712_udelay(3000000u);
+        }
         tlsf_free(tlsf,c790_private_data);
         c790_private_data=0;
     }
+    while((p=dt_find_property(node,"c790-native-view-result"))!=0)
+        dt_rem_property(node,p);
+    if(native_view)
+        dt_add_property(node,"c790-native-view-result",&view,sizeof view);
     while((p=dt_find_property(node,"c790-native-copy-result"))!=0)
         dt_rem_property(node,p);
     if(c790_private_requested)
