@@ -104,6 +104,7 @@ static uint8_t private_data[C790_FULL_CAP*2u];
 static uint8_t display[640u*240u];
 static uint64_t view_ticks(void){static uint64_t t;return t+=123;}
 static void corrupt_view(void){display[0]^=1;}
+static uint64_t slow_ticks(void){static uint64_t t;return t+=6000;}
 static void verify_pair(struct c790_frame_report *r)
 {
     struct c790_private_report v={.version=1,.count=120,.max_us=100};
@@ -170,6 +171,32 @@ static void verify_pair(struct c790_frame_report *r)
     ++h.drawn;
     assert(c790_half_verify(private_data,r,&half,&h) && half.verified==2);
 #undef STEP
+    struct c790_full_report full={.version=1,.width=320,.height=240};
+    struct c790_private_report pair={.version=1};
+#define FULL(clock) c790_full_step(input,r,private_data,&pair,display,screen,clock,1000000,fence,&full)
+    assert(sizeof full==40 && !FULL(view_ticks));
+    r->run_completed=1;
+    input[sizeof input-1]^=1;
+    assert(!FULL(view_ticks) && !pair.count);
+    input[sizeof input-1]^=1;
+    assert(FULL(slow_ticks) && full.skipped==1 && !full.drawn && pair.count==1);
+    full=(struct c790_full_report){.version=1,.width=320,.height=240};
+    pair=(struct c790_private_report){.version=1};
+    for(unsigned n=1;n<=120;++n) {
+        r->run_completed=n;
+        if(n==1 || n>=119)
+            for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n==120));
+        assert(FULL(view_ticks) && full.drawn==n && pair.count==n);
+        assert(!FULL(view_ticks));
+        if(n==1 || n>=119)
+            assert(full.last_hash==c790_preview_hash(display,640,240,640));
+    }
+    assert(full.max_draw_us==123 && full.max_total_us==246 && full.changes==1);
+    assert(!c790_full_complete(&full,&pair));
+    assert(c790_private_verify(private_data,r,&pair) && c790_full_complete(&full,&pair));
+    full.skipped=1;
+    assert(!c790_full_complete(&full,&pair));
+#undef FULL
     v.verified=0;private_data[C790_FULL_CAP+1]^=1;
     assert(!c790_private_verify(private_data,r,&v) && v.verified==1);
     private_data[C790_FULL_CAP+1]^=1;v.verified=0;r->hash^=1;
@@ -206,6 +233,7 @@ static void compare_group(void)
 int main(void)
 {
     compare_group();
+    puts("CM5-U15F: full-rate 120 copies and draws, hashes, order, late-copy skip, tail and final pair passed");
     puts("CM5-U15E: four grouped-copy geometries, hash, tail, bounds, fallback and timing passed");
     struct c790_iso_ops iso={.read=rd_iso,.command=get_cmd,.set_command=set_cmd,
         .quiet=quiet,.delay=delay};

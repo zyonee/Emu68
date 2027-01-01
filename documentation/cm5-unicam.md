@@ -3258,3 +3258,24 @@ Expect 30 samples per path, zero fallbacks, 59 draws and two verified
 private buffers. An unaligned grouped request uses the reference path
 and is counted there. Compare averages and maxima on the CM5. No change
 to the capture deadline, frame count, ownership or draw algorithm.
+
+### CM5-U15F full-rate boot trial
+
+Replace c790-boot-native-half with c790-boot-native-full alone. Keep PPC
+off. Cold boot with the U15E PAL source and watch HDMI during capture.
+Each of 120 completed frames goes through grouped reads into the matching
+private buffer, then source verification and RGB565 drawing. The final
+frame runs after BME is off. No framebuffer readback. The trial ends
+before guest startup. On halt photograph the trace and remove the full
+overlay before a cold power-cycle.
+
+For in-flight copies taking at least 6000 us, skip drawing that frame
+to leave room for requeue. This experimental threshold is based on the
+observed 19573 us minimum interval and 9040 us maximum half-rate draw.
+It does not guarantee a deadline. Existing ownership, status, guard and
+restoration checks remain in effect. DMAAUDIT reports peak draw and
+combined copy-through-draw times including store barriers, excluding CSI
+polling and descriptor programming. Native full result 1 means missing
+prerequisites, 2 incomplete capture or verification, 3 incomplete display.
+Require result 0, drawn=120, skipped=0 and both private copies verified.
+The draw count measures CPU writes, not HDMI scanout or vertical sync.

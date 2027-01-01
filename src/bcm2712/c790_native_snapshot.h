@@ -144,6 +144,54 @@ static inline int c790_half_verify(const uint8_t *data,
         f->run_completed==C790_NATIVE_MEDIUM_FRAMES &&
         c790_private_check(data,f,p,h->drawn);
 }
+/* U15F: grouped copies only. Never read the framebuffer during DMA.
+ * A late copy forfeits presentation, without skipping any slot checks.
+ * Only the last completion runs with BME off. */
+struct c790_full_report {
+    uint32_t version,result,drawn,skipped,max_draw_us,max_total_us,
+             changes,last_hash,width,height;
+};
+static inline int c790_full_step(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *data,struct c790_private_report *p,
+    volatile uint8_t *dst,struct c790_preview_report screen,
+    uint64_t (*ticks)(void),uint32_t freq,void (*barrier)(void),
+    struct c790_full_report *h)
+{
+    if(!data || !dst || !freq || p->count>=C790_NATIVE_MEDIUM_FRAMES ||
+       f->run_completed!=p->count+1u || h->drawn+h->skipped!=p->count ||
+       h->width!=screen.width || h->height!=screen.height) return 0;
+    unsigned n=p->count&1u;
+    uint8_t *out=data+n*C790_FULL_CAP;
+    uint64_t start=ticks();
+    if(!c790_group_copy(src,f,out,&p->hash[n])) return 0;
+    barrier();
+    uint64_t copied=ticks();
+    uint32_t us=c790_run_us(copied-start,freq);
+    if(!us) return 0;
+    ++p->count;
+    if(us>p->max_us) p->max_us=us;
+    if(p->count<C790_NATIVE_MEDIUM_FRAMES && us>=6000u) {
+        ++h->skipped;
+        return 1;
+    }
+    if(!c790_live_draw(out,f->width,f->height,p->hash[n],dst,&screen)) return 0;
+    barrier();
+    uint64_t end=ticks();
+    uint32_t draw=c790_run_us(end-copied,freq),total=c790_run_us(end-start,freq);
+    if(!draw || !total) return 0;
+    if(draw>h->max_draw_us) h->max_draw_us=draw;
+    if(total>h->max_total_us) h->max_total_us=total;
+    if(h->drawn && h->last_hash!=screen.dst_hash) ++h->changes;
+    h->last_hash=screen.dst_hash;
+    ++h->drawn;
+    return 1;
+}
+static inline int c790_full_complete(const struct c790_full_report *h,
+    const struct c790_private_report *p)
+{
+    return !p->result && p->verified==2 && p->count==C790_NATIVE_MEDIUM_FRAMES &&
+        h->drawn==p->count && !h->skipped && h->max_draw_us && h->max_total_us;
+}
 /* Only called after isolation restoration and stopped-slot verification. */
 struct c790_view_report {
     uint32_t version,result,drawn,verified,max_draw_us,max_verify_us,width,height;
