@@ -100,10 +100,19 @@ static unsigned compact_fault,compact_maps,compact_reads;
 static unsigned early_case,early_progress,early_static;
 static unsigned stream_case,stream_phase,stream_static,stream_clears;
 static unsigned stream_target=120,stream_fault_frame=95;
+static unsigned edge_debug_reads;
+static void stream_next_line(void)
+{
+    hw.status|=1u;
+    hw.lo=(lframes&1u?0x03b28000u:0x03b10000u)+hw.stride-1u;
+    ++hw.debug;
+}
 static void live_delay(unsigned d);
 static uint32_t live_rd(uint32_t a)
 {
     ++compact_reads;
+    if(stream_case==17 && lframes==37 && (hw.status&C790_FE_ACK) &&
+       a==C790_CSI+0x38u && ++edge_debug_reads==2) stream_next_line();
     if(pipe_case==3 && a==C790_CSI+0x28u && lq>=2 && lframes==lq &&
        ++pipe_queue_samples==2) live_delay(1);
     if(a==C790_CSI+0x24) return 1;
@@ -123,6 +132,7 @@ static void live_wr(uint32_t a,uint32_t v)
                 assert(v==(C790_FE_ACK|0x10u) && stream_phase==2);
                 if(stream_case==9 && lframes==95) return;
                 stream_phase=0;
+                if(stream_case==15 && lframes==37) stream_phase=1;
                 if(stream_case==14) {
                     /* Next FS arrives before prior ACK is cleared. */
                     stream_phase=1;
@@ -238,11 +248,13 @@ static void live_delay(unsigned d)
         unsigned lines=lframes?(lm==30?601u:577u):273u;
         hw.status|=0x110u; /* FS is independently W1C */
         if(stream_case==12 && lframes==stream_fault_frame) hw.status|=C790_ERRORS;
-        hw.debug=((hw.debug+0x10000u)&0xffff0000u)|((hw.debug+lines)&0xffffu);
+        hw.debug=((hw.debug+0x10000u)&0xffff0000u)|
+            ((hw.debug+lines-(stream_case==15 && lframes==37))&0xffffu);
         if(stream_case==13 && lframes==stream_fault_frame) hw.debug+=0x10000u;
         hw.lo=addr+lines*hw.stride-1u;
         if(stream_case==8 && lframes==stream_fault_frame) ++hw.lo;
         ++lframes;stream_phase=2;
+        if(stream_case==16 && lframes==37) stream_next_line();
         return;
     }
     if(early_case && hw.ctrl==C790_CH_ACTIVE && lconf==0xe27) {
@@ -431,6 +443,7 @@ static int micro_finish(void *context)
 {
     assert(context==&micro_case && (hw.status&C790_FE_ACK));
     ++micro_finishes;
+    if(stream_case==15 && lframes==37) stream_next_line();
     return micro_case!=3 || lframes!=96;
 }
 static unsigned quick_queues,quick_fail,edge_seen;
@@ -1083,6 +1096,31 @@ static void test_live(const struct c790_frame_report *f,
         }
         assert(!draw_calls && !quick_queues);
     }
+    /* U14F hardware: ACK still asserted, next slot already one line
+     * advanced. Accept only if the exact terminal was saved BEFORE
+     * that advance; never reconstruct the missed terminal. */
+    for(stream_case=15;stream_case<=17;++stream_case) {
+        stream_copy_case=stream_rgb_case=1;lm=29;
+        pipe_case=pipe_mapping_fail=micro_case=edge_debug_reads=0;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
+        stream_phase=stream_static=stream_clears=stream_copy_calls=stream_rgb_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,10,0,0,0,0};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,11,
+            0,live_stream_copy,live_stream_rgb,&stream_copy_calls,&policy);
+        assert(r.stopped && r.muted && !hw.ctrl);
+        if(stream_case==15) {
+            assert(!r.result && r.frames==1200 && r.drawn==1199 &&
+                r.ack_samples==1200 && !r.ack_unstable);
+        } else {
+            assert(r.result==C790_LIVE_SECOND_EVIDENCE && r.frames==36 &&
+                r.queued==37 && r.drawn==35 && r.drained==35 &&
+                r.ack_samples==37 && r.ack_unstable==(stream_case==17));
+        }
+    }
+    puts("CM5-U14F.1: exact ACK edge before callbacks, observed frame 37 late pointer and torn DEBUG rejection passed");
     stream_target=120;stream_fault_frame=95;stream_case=0;pipe_mapping_fail=0;
     puts("CM5-U14F: 1200-frame constant-buffer stream, repeated line wraps, trace ring, both geometries and late fault cleanup passed");
 

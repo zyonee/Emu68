@@ -1470,6 +1470,7 @@ static int restart_live(const struct c790_restart_evidence *e,
         (unsigned long)r.early_before.status,(unsigned long)r.early_before.debug,
         (unsigned long)r.early_after.hi,(unsigned long)r.early_after.lo,
         (unsigned long)r.early_after.status,(unsigned long)r.early_after.debug);
+    if(pair==11) printf("ACK_EDGE samples=%u unstable=%u\n",r.ack_samples,r.ack_unstable);
     if(pair>=7) printf("EARLY_STREAM clears=%u fs_poll_sum=%u fs_poll_max=%u\n",
         r.early_clears,r.early_poll_sum,r.early_poll_max);
     if(copy_only) printf("EARLY_COPY attempts=%u complete=%u ack_during=%u checked=%u before=%08lx:%08lx status=%08lx after=%08lx:%08lx status=%08lx\n",
@@ -2307,7 +2308,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U14F");
+    puts("C790Probe CM5-U14F.1");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

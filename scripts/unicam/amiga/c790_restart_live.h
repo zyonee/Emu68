@@ -37,6 +37,7 @@ struct c790_live_report {
     unsigned handoff_ack_during,handoff_poll_sum,handoff_poll_max;
     struct c790_rt_latch handoff_before,handoff_after;
     unsigned early_polls,early_attempt,early_clears,early_poll_sum,early_poll_max;
+    unsigned ack_samples,ack_unstable;
     struct c790_rt_latch early_before,early_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
@@ -132,6 +133,47 @@ static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
                 if(!policy->sample(policy->context,last,addr,height,stride,
                     debug,((uint64_t)hi<<32)|lo)) return 0;
             }
+        }
+    }
+    return 0;
+}
+/* Sustained stream: preserve the narrow terminal observation immediately
+ * after seeing ACK, before the relatively expensive mapping and clock
+ * callbacks. Never infer a missed terminal from next-slot progress.
+ * The two DEBUG samples must agree, ACK/FE must remain asserted, and
+ * the ordinary exact address/counter/descriptor gates still apply.
+ * Return 2 for incoherent evidence (not a timeout).
+ */
+static inline int c790_live_wait_edge(const struct c790_rt_ops *o,
+    unsigned *polls,const struct c790_live_poller *policy,
+    struct c790_rt_latch *done,struct c790_live_report *r)
+{
+    const struct c790_phy_ops *p=o->phy;
+    const uint32_t b=C790_CSI;
+    if(!policy || !policy->step || !policy->finish ||
+       !c790_live_poll_valid(policy)) return 0;
+    for(*polls=1;*polls<=c790_live_poll_limit(policy);++*polls) {
+        if(!policy->step(policy->context,*polls) || !o->mapping()) return 0;
+        for(unsigned j=0;j<16;++j) {
+            const uint32_t status=p->read(b);
+            if(status&C790_ERRORS) return 0;
+            if(!(status&C790_FE_ACK)) continue;
+            const uint32_t debug=p->read(b+0x38u);
+            const uint32_t lo=p->read(b+0x2cu),hi=p->read(b+0x3cu);
+            const uint32_t debug2=p->read(b+0x38u);
+            const uint32_t status2=p->read(b);
+            ++r->ack_samples;
+            c790_rt_snapshot(p,done);
+            const uint32_t status3=done->status;
+            done->debug=debug;done->lo=lo;done->hi=hi;done->status=status;
+            const uint32_t required=C790_FE_ACK|0x10u;
+            if(debug!=debug2 || (status&required)!=required ||
+               (status2&required)!=required || (status3&required)!=required ||
+               ((status|status2|status3)&C790_ERRORS)) {
+                ++r->ack_unstable;
+                return 2;
+            }
+            return o->mapping() && policy->finish(policy->context)?1:0;
         }
     }
     return 0;
@@ -549,15 +591,17 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
             unsigned *polls=i?&step->polls:&r.polls;
             struct c790_rt_latch *done=i?&step->complete:&r.complete;
             r.result=i?C790_LIVE_SECOND_ACK:C790_LIVE_ACK;
-            if(!c790_live_wait_policy(o,polls,policy,0,0,0,0)) goto stop;
+            const int edge=pair==11?c790_live_wait_edge(o,polls,policy,done,&r):
+                c790_live_wait_policy(o,polls,policy,0,0,0,0);
+            if(!edge) goto stop;
             r.result=i?C790_LIVE_SECOND_EVIDENCE:C790_LIVE_EVIDENCE;
-            c790_rt_snapshot(p,done);
+            if(pair!=11) c790_rt_snapshot(p,done);
             const unsigned lines=(done->debug-previous_debug)&0xffffu;
             if(i) step->lines=lines; else r.lines=lines;
             if(i==1) {
                 r.second=*done;r.second_lines=lines;r.second_polls=*polls;
             }
-            if(!(done->status&ack) || !(done->status&fe) || done->status&C790_ERRORS ||
+            if(edge!=1 || !(done->status&ack) || !(done->status&fe) || done->status&C790_ERRORS ||
                done->ctrl!=C790_CH_ACTIVE || !c790_rt_latch_fields(done,&c) ||
                !c790_rt_channels(p) || !o->mapping() ||
                !lines || lines>c.height || (i && lines!=c.height) ||

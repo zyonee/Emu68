@@ -3078,3 +3078,24 @@ the log; power-cycle before retrying. Require 1200 frames,
 1199 queues/copies/conversions/paints, 1198 overlaps, 600 captures
 per slot, clean stop, both raw and RGB matches, valid timing and
 multiple counter wraps. No raw export.
+
+### CM5-U14F.1: preserve terminal evidence at the ACK edge
+
+U14F hardware stopped at frame 37: 36 validated frames, 35 copied and
+painted, 578 lines at ADDR 00000001:03b28086 instead of the expected
+577-line slot0 terminal 00000001:03b23046. The pointer was one line
+into slot1; final stop/mute and both memory guards were clean.
+
+For RESTARTEARLYSTRESS only, sample DEBUG, ADDR and DEBUG again as
+soon as ACK is observed, before mapping revalidation and EClock
+callbacks. Require matching DEBUG samples and asserted ACK/FE
+without errors throughout observation. Retain the original exact
+terminal, geometry, mapping and counter validation, including
+the final stopped comparisons. If the terminal was already missed,
+stop rather than reconstruct it from subsequent pointer progress.
+No scheduling guarantees; a guest-side polling delay can still
+miss the edge. ACK_EDGE reports samples and incoherent observations.
+
+Same kernel, overlays and config. Repeat the 1200-frame hardware
+test with the updated C790Probe. Require ACK_EDGE samples=1200
+unstable=0 in addition to U14F's original success checks.
