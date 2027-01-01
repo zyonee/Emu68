@@ -3312,3 +3312,19 @@ transition or hold failure, and close failure, respectively. Unknown
 front screens never count as PAL. This tests Intuition screen order
 only. The CM5 HDMI output may stay on RTG throughout. The test does
 not detect games taking over the chipset or switch the HDMI source.
+
+### CM5-U16B passive observation of a separate application
+
+Run C790Probe SCREENWATCH from foreground RTG Workbench in the background.
+After two seconds open SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN,
+keep the screen in front for about five seconds and quit MultiView manually.
+Allow up to 1500 single-tick delays for the observer to finish. No kernel
+or overlay change, screen manipulation, capture, or device access is needed.
+
+The observer locks the Workbench public screen. Under LockIBase it compares
+FirstScreen with that known pointer and copies only scalar screen geometry,
+flags and ViewPort.Modes. Five identical samples confirm a stable state.
+The raw modes field is not a display ID. Other screens may be native or RTG.
+Result 0 requires Workbench, a distinct non-null front screen, then Workbench.
+Failures 1 through 6 indicate libraries, RTG Workbench setup, initial baseline,
+no stable other screen, no stable return, and event overflow respectively.
