@@ -140,10 +140,10 @@ static inline int c790_live_drain_gate(const struct c790_rt_ops *o,
 }
 static inline int c790_live_drain(const struct c790_rt_ops *o,
     const struct c790_capture *c,const struct c790_rt_latch *last,
-    struct c790_live_report *r,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context)
+    struct c790_live_report *r,unsigned count,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context)
 {
     const unsigned frame=r->frames, slot=(frame-1u)&1u;
-    if(frame<2 || frame>C790_LIVE_RUN_FRAMES || r->drained!=frame-2u)
+    if(frame<2 || frame>count || count>C790_LIVE_LONG_FRAMES || r->drained!=frame-2u)
         return 0;
     c790_rt_snapshot(o->phy,&r->drain_before);
     if(!c790_live_drain_gate(o,c,&r->drain_before,last)) return 0;
@@ -177,7 +177,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || ((copy || drain) && pair!=2) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (copy && pair!=2) || (drain && pair!=2 && !(pair==3 && draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -266,7 +266,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
          * passed exact full-height completion proof. */
         if(drain && i>=2) {
             r.result=C790_LIVE_DRAIN;
-            if(!c790_live_drain(o,&c,last,&r,drain,draw,context)) goto stop;
+            if(!c790_live_drain(o,&c,last,&r,count,drain,draw,context)) goto stop;
         }
         r.result=C790_LIVE_QUEUE;
         if(!c790_live_range(f,end,c.length) ||
@@ -330,7 +330,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
     }
     if(drain) {
         r.result=C790_LIVE_DRAIN;
-        if(!c790_live_drain(o,&c,last,&r,drain,draw,context)) goto stop;
+        if(!c790_live_drain(o,&c,last,&r,count,drain,draw,context)) goto stop;
     }
     r.result=C790_LIVE_PASS;
 stop:

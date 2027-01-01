@@ -59,19 +59,52 @@ int main(void)
         struct c790_view_check check;
         assert(c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.rows==h && !check.tail && check.hash==hash(src,C790_FRAME_SLOT_LEN));
+        uint8_t *fused=malloc(size+2);
+        assert(fused);
+        memset(fused,0xcc,size+2);
+        struct c790_view_check check2;
+        assert(c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,check.hash));
+        assert(c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN,w,h,fill,&check2));
+        assert(!memcmp(fused,dst,size+2) && check2.hash==check.hash &&
+               check2.rows==check.rows && check2.tail==check.tail);
+        assert(!c790_view_prepare(fused+1,size-1,src,C790_FRAME_SLOT_LEN,w,h,fill,&check2));
+        assert(!c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN-1,w,h,fill,&check2));
+        assert(!c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN,w+1,h,fill,&check2));
         src[0]^=1;
+        assert(!c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN,w,h,fill,&check2));
+        assert(check2.rows==h-1);
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.rows==h-1);
         src[0]^=1;src[C790_FRAME_SLOT_LEN-1]^=1;
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.tail==1);
+        assert(!c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN,w,h,fill,&check2));
+        assert(check2.tail==1 && check2.hash==check.hash);
+        assert(fused[0]==0xcc && fused[size+1]==0xcc);
+        free(fused);
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN-1,w,h,fill,&check));
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w+1,h,fill,&check));
         free(dst);
     }
     assert(!c790_view_size(0,0));
     assert(!c790_view_size(65535,65535));
+    unsigned index,slots[2]={0};
+    for(unsigned frame=2;frame<=120;++frame) {
+        unsigned slot=(frame-1u)&1u;
+        assert(c790_view_slot_index(frame,slot,120,1,&index) && index==slot);
+        ++slots[index];
+        assert(!c790_view_slot_index(frame,slot^1u,120,1,&index));
+        if(frame<=8) assert(c790_view_slot_index(frame,slot,8,0,&index) && index==frame-2);
+    }
+    assert(slots[0]==59 && slots[1]==60);
+    assert(!c790_view_slot_index(1,0,120,1,&index));
+    assert(!c790_view_slot_index(121,0,120,1,&index));
+    assert(!c790_view_slot_index(2,1,120,0,&index));
+    assert(!c790_view_slot_index(2,1,8,1,&index));
+    assert(!c790_view_slot_index(2,1,7,0,&index));
+    assert(!c790_view_slot_index(2,1,120,1,NULL));
     free(src);
+    puts("CM5-U13E: fused conversion equivalence, row/tail/hash failures, bounds and rolling slot indexing passed");
     puts("CM5-U13A: four geometries, BGR to RGB, source isolation, bounds and full-slot hash rejection passed");
     puts("CM5-U13C: private snapshot row, tail, hash and bounds checks passed");
     return 0;

@@ -9,6 +9,7 @@
 #include <exec/ports.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+#include <dos/dos.h>
 #include <stdio.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -986,27 +987,60 @@ static int restart_drain_slot(void *context,unsigned frame,unsigned slot)
 }
 struct restart_draw_context {
     uint8_t *raw,*rgb;
-    unsigned width,height;
+    unsigned width,height,count,rolling,timing_valid;
     size_t rgb_size;
-    uint32_t plotted[7],hash[7];
+    uint32_t plotted[C790_LIVE_LONG_FRAMES-1u],hash[C790_LIVE_LONG_FRAMES-1u];
+    uint32_t capture_ticks,copy_ticks,draw_ticks;
 };
+/* AmigaDOS wall clock, 50 ticks/s. Unsigned subtraction tolerates
+ * normal wrap; large jumps are reported as invalid, not frame pacing. */
+static uint32_t restart_ticks(void)
+{
+    struct DateStamp ds;
+    DateStamp(&ds);
+    return (uint32_t)ds.ds_Days*4320000u+(uint32_t)ds.ds_Minute*3000u+(uint32_t)ds.ds_Tick;
+}
+static void restart_elapsed(struct restart_draw_context *d,uint32_t start,uint32_t *sum)
+{
+    if(!d->rolling || !d->timing_valid) return;
+    uint32_t delta=restart_ticks()-start;
+    if(delta>30000u || *sum>30000u-delta) d->timing_valid=0;
+    else *sum+=delta;
+}
 static int restart_draw_copy(void *context,unsigned frame,unsigned slot)
 {
     struct restart_draw_context *d=context;
-    return restart_drain_slot(d->raw,frame,slot);
+    unsigned index;
+    if(!d || !d->raw || !c790_view_slot_index(frame,slot,d->count,d->rolling,&index))
+        return 0;
+    uint32_t start=d->rolling?restart_ticks():0;
+    uint8_t *raw=d->raw+index*C790_FRAME_SLOT_LEN;
+    const volatile uint8_t *source=(const volatile uint8_t *)(uintptr_t)
+        (rt_base+(slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
+    for(size_t i=0;i<C790_FRAME_SLOT_LEN;++i) raw[i]=source[i];
+    restart_elapsed(d,start,&d->copy_ticks);
+    return 1;
 }
 static int restart_draw_frame(void *context,unsigned frame,unsigned slot)
 {
     struct restart_draw_context *d=context;
-    if(frame<2 || frame>C790_LIVE_RUN_FRAMES || slot!=((frame-1u)&1u)) return 0;
+    unsigned index;
+    if(!d || !d->raw || !d->rgb ||
+       !c790_view_slot_index(frame,slot,d->count,d->rolling,&index)) return 0;
     const unsigned i=frame-2u;
-    const uint8_t *raw=d->raw+i*C790_FRAME_SLOT_LEN;
+    const uint8_t *raw=d->raw+index*C790_FRAME_SLOT_LEN;
     struct c790_view_check check;
-    if(!c790_view_check_full(raw,C790_FRAME_SLOT_LEN,d->width,d->height,C790_CAP_FILL,&check) ||
+    uint32_t start=d->rolling?restart_ticks():0;
+    if(d->rolling) {
+        if(!c790_view_prepare(d->rgb,d->rgb_size,raw,C790_FRAME_SLOT_LEN,
+            d->width,d->height,C790_CAP_FILL,&check)) return 0;
+    } else if(!c790_view_check_full(raw,C790_FRAME_SLOT_LEN,d->width,d->height,C790_CAP_FILL,&check) ||
        !c790_view_copy(d->rgb,d->rgb_size,raw,C790_FRAME_SLOT_LEN,d->width,d->height,check.hash))
         return 0;
     d->hash[i]=check.hash;
-    return c790_view_update(d->rgb,&d->plotted[i]);
+    int ok=c790_view_update(d->rgb,&d->plotted[i]);
+    restart_elapsed(d,start,&d->draw_ticks);
+    return ok;
 }
 static int restart_live(const struct c790_restart_evidence *e,
     const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,unsigned view,uint8_t *raw,unsigned drain,struct restart_draw_context *draw)
@@ -1019,19 +1053,31 @@ static int restart_live(const struct c790_restart_evidence *e,
         pair?"Opt-in shared-aperture experiment: two frames maximum; no PCIe changes.":
         "Opt-in shared-aperture experiment: one frame only; no PCIe changes.");
     fflush(stdout);
+    uint32_t start_tick=draw && draw->rolling?restart_ticks():0;
     struct c790_live_report r=c790_live_run_mode_draw(&o,&rt_boot,e,prior,g,pair,
         raw && !drain?restart_copy_slot0:NULL,
         draw?restart_draw_copy:drain?restart_drain_slot:NULL,
         draw?restart_draw_frame:NULL,draw?(void *)draw:raw);
+    if(draw && draw->rolling) restart_elapsed(draw,start_tick,&draw->capture_ticks);
     if(draw) {
         printf("DRAW attempts=%u complete=%u after=%08lx:%08lx status=%08lx debug=%08lx\n",
             r.draw_attempts,r.drawn,(unsigned long)r.draw_after.hi,
             (unsigned long)r.draw_after.lo,(unsigned long)r.draw_after.status,
             (unsigned long)r.draw_after.debug);
-        for(unsigned i=0;i<r.draw_attempts && i<7;++i)
+        for(unsigned i=0;i<r.draw_attempts && i<draw->count-1u;++i)
             printf("DRAW_FRAME index=%u hash=%08lx pixels=%lu expected=%lu\n",
                 i+2,(unsigned long)draw->hash[i],(unsigned long)draw->plotted[i],
                 (unsigned long)(g->width*g->height));
+        if(draw->rolling) {
+            unsigned changes=0,full=0;
+            for(unsigned i=0;i<r.drawn && i<draw->count-1u;++i) {
+                if(i && draw->hash[i]!=draw->hash[i-1]) ++changes;
+                if(draw->plotted[i]==g->width*g->height) ++full;
+            }
+            printf("LIVE_DRAW_STATS adjacent_changes=%u full_pixel_updates=%u timing_valid=%u capture_ticks=%lu copy_ticks=%lu draw_ticks=%lu ticks_per_second=50\n",
+                changes,full,draw->timing_valid,(unsigned long)draw->capture_ticks,
+                (unsigned long)draw->copy_ticks,(unsigned long)draw->draw_ticks);
+        }
     }
     if(drain) {
         printf("DRAIN attempts=%u complete=%u slot0=%u slot1=%u before=%08lx:%08lx status=%08lx debug=%08lx after=%08lx:%08lx status=%08lx debug=%08lx\n",
@@ -1119,13 +1165,18 @@ static int restart_live(const struct c790_restart_evidence *e,
         puts("No export; cold power-cycle before any further tests.");return 20;
     }
     if(drain) {
-        if((draw && (r.drawn!=7 || r.draw_attempts!=7)) ||
-           r.drained!=7 || r.drain_attempts!=7 ||
-           r.drain_slots[0]!=3 || r.drain_slots[1]!=4) return 20;
+        const unsigned count=c790_live_count(pair);
+        const int rolling=draw && draw->rolling;
+        if((draw && (r.drawn!=count-1u || r.draw_attempts!=count-1u)) ||
+           r.drained!=count-1u || r.drain_attempts!=count-1u ||
+           r.drain_slots[0]!=count/2u-1u || r.drain_slots[1]!=count/2u) return 20;
         int valid=1;
-        for(unsigned i=0;i<7;++i) {
+        /* Rolling mode validates every frame before drawing and retains
+         * only the last two for the independent post-stop comparison. */
+        for(unsigned i=rolling?count-3u:0u;i<count-1u;++i) {
             struct c790_view_check check;
-            int ok=c790_view_check_full(raw+i*C790_FRAME_SLOT_LEN,
+            const unsigned index=rolling?((i+1u)&1u):i;
+            int ok=c790_view_check_full(raw+index*C790_FRAME_SLOT_LEN,
                 C790_FRAME_SLOT_LEN,g->width,g->height,C790_CAP_FILL,&check);
             printf("DRAIN_FRAME index=%u slot=%u rows=%u tail_bytes=%u hash=%08lx valid=%u\n",
                 i+2,(i+1)&1u,check.rows,check.tail,(unsigned long)check.hash,ok);
@@ -1137,7 +1188,7 @@ static int restart_live(const struct c790_restart_evidence *e,
         for(unsigned j=0;j<2;++j) {
             const volatile uint8_t *source=(const volatile uint8_t *)(uintptr_t)
                 (rt_base+(j?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
-            const uint8_t *saved=raw+(5u+j)*C790_FRAME_SLOT_LEN;
+            const uint8_t *saved=raw+(rolling?j:count-3u+j)*C790_FRAME_SLOT_LEN;
             for(size_t i=0;i<C790_FRAME_SLOT_LEN;++i)
                 if(saved[i]!=source[i]) {match[j]=0;break;}
         }
@@ -1167,7 +1218,7 @@ static int restart_live(const struct c790_restart_evidence *e,
                 if(raw[i]!=slot[i]) {matched=0;break;}
             printf("OVERLAP_SNAPSHOT in_flight=%u byte_match=%u\n",r.copy_ok,matched);
         }
-        const volatile uint8_t *snapshot=drain?raw+6u*C790_FRAME_SLOT_LEN:raw?raw:slot;
+        const volatile uint8_t *snapshot=drain?raw+((draw && draw->rolling)?1u:6u)*C790_FRAME_SLOT_LEN:raw?raw:slot;
         const int copied=matched && c790_view_copy(rgb,size,snapshot,
             C790_FRAME_SLOT_LEN,g->width,g->height,expected);
         c790_rt_snapshot(&p,&final);
@@ -1280,21 +1331,27 @@ static int restart_audit(int stage)
     const struct c790_rt_report geom={.width=cap.width,.height=cap.height,
         .vi=s[1].bridge[5]};
     if(stage>=2) {
-        uint8_t *raw=stage>=7?malloc((stage>=8?7u:1u)*C790_FRAME_SLOT_LEN):NULL;
+        const unsigned rolling=stage==10;
+        uint8_t *raw=stage>=7?malloc((rolling?2u:stage>=8?7u:1u)*C790_FRAME_SLOT_LEN):NULL;
         if(stage>=7 && !raw) {puts("Snapshot allocation failed.");return 20;}
-        struct restart_draw_context d={.raw=raw,.width=geom.width,.height=geom.height};
-        if(stage==9) {
-            d.rgb_size=c790_view_size(geom.width,geom.height);
-            d.rgb=d.rgb_size?malloc(d.rgb_size):NULL;
-            if(!d.rgb || !c790_view_open(geom.width,geom.height,1)) {
+        struct restart_draw_context *d=NULL;
+        if(stage>=9) {
+            d=calloc(1,sizeof *d);
+            if(!d) {free(raw);return 20;}
+            d->raw=raw;d->width=geom.width;d->height=geom.height;
+            d->rolling=rolling;d->count=rolling?C790_LIVE_LONG_FRAMES:C790_LIVE_RUN_FRAMES;
+            d->timing_valid=rolling;
+            d->rgb_size=c790_view_size(geom.width,geom.height);
+            d->rgb=d->rgb_size?malloc(d->rgb_size):NULL;
+            if(!d->rgb || !c790_view_open(geom.width,geom.height,1)) {
                 puts("DRAW: preview setup failed before capture.");
-                free(d.rgb);free(raw);return 20;
+                free(d->rgb);free(d);free(raw);return 20;
             }
         }
-        int rc=restart_live(&e,&l[2],&geom,stage>=6?2u:(unsigned)(stage-2),
-            stage>=6,raw,stage>=8,stage==9?&d:NULL);
-        if(stage==9) c790_view_close();
-        free(d.rgb);free(raw);
+        int rc=restart_live(&e,&l[2],&geom,rolling?3u:stage>=6?2u:(unsigned)(stage-2),
+            stage>=6,raw,stage>=8,d);
+        if(d) {c790_view_close();free(d->rgb);free(d);}
+        free(raw);
         return rc;
     }
     struct c790_stage_report sr=c790_stage_run(&ops,&rt_boot,&e,&l[2],&geom,stage_memory_ok);
@@ -1616,7 +1673,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode>=9 && mode<=18) return restart_audit(mode-9);
+    if (mode>=9 && mode<=19) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1704,6 +1761,7 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartlive = argc == 2 && c790_cli_match(argv[1], "RESTARTLIVE");
     int restartdraw = argc == 2 && c790_cli_match(argv[1], "RESTARTDRAW");
     int restartdrain = argc == 2 && c790_cli_match(argv[1], "RESTARTDRAIN");
     int restartoverlap = argc == 2 && c790_cli_match(argv[1], "RESTARTOVERLAP");
@@ -1717,11 +1775,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE]");
         return 20;
     }
-    puts("C790Probe CM5-U13D");
+    puts("C790Probe CM5-U13E");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1754,7 +1812,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw) {
+    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1763,7 +1821,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

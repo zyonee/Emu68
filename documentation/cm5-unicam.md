@@ -2399,3 +2399,46 @@ procedure as U13C, with PPC and Paula disabled.
 Expect eight frames, seven completed copies, seven completed draw
 callbacks, valid snapshots and both final byte matches. Do not retry
 after failure or attempt additional captures in the same boot.
+
+### CM5-U13E: Sustained bounded RTG updates
+
+U13D hardware completed eight captures and seven private copies and
+RTG updates, each reporting all 415440 pixels at 720x577. Both final
+slots matched their snapshots and all guards and tails were intact.
+
+RESTARTLIVE uses the same ownership checks for 120 single-shot
+captures and 119 full-frame updates, skipping the initial partial
+frame. Two reusable private CPU slots replace the seven-frame
+archive; no new descriptor is queued until the preceding copy and
+draw finish and ownership is revalidated. Validate every private
+snapshot's changed rows and untouched tail while converting BGR to
+RGB and computing its full-slot hash in one pass. Preserve all 119
+hashes and draw counts; compare the two final stopped slots against
+their independently retained snapshots.
+
+LIVE_DRAW_STATS reports adjacent frame hash changes, full pixel
+updates, and coarse AmigaDOS wall-clock timing (50 ticks/second).
+Capture time includes setup and stop but not final memory validation
+or the interactive window lifetime. Copy and draw timing are subsets
+of that interval; draw timing includes conversion and validation.
+Clock jumps can invalidate timing. The resulting throughput is
+the bounded diagnostic's update rate, not the incoming video rate:
+source frames can be skipped while no descriptor is queued.
+A successful public RTG update does not establish visible scanout
+when the Workbench is obscured. No automatic screen switching while
+capturing or concurrent DMA/CPU access is introduced.
+
+Keep the same kernel, configuration and native PAL colour pattern
+as U13D, with Paula and PPC disabled. Cold power-cycle before the
+test. Move the native pointer during capture, if visible, to test
+changing images without changing the source mode.
+
+    C:C790Probe RESTARTLIVE > RAM:CM5-U13E.txt
+    Copy RAM:CM5-U13E.txt RetroNFS:CM5-U13E.txt
+
+Expect 120 captures, 119 completed copies and draws, drain slot
+counts 59/60, valid final snapshots, zero guard/tail changes, both
+final byte matches, and a stopped/muted channel. Adjacent hash
+changes establish observed motion; zero changes leave motion
+unverified. Do not retry after failure without a cold boot.
+No raw export or PCIe configuration writes.

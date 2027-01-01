@@ -64,6 +64,60 @@ static inline int c790_view_check_full(const uint8_t *raw,size_t length,
     }
     return out->rows==h && !out->tail;
 }
+/* Long preview uses two private CPU slots, indexed by the completed
+ * DMA slot. Short diagnostics retain each full frame independently. */
+static inline int c790_view_slot_index(unsigned frame,unsigned slot,
+    unsigned count,int rolling,unsigned *index)
+{
+    if(!index || (count!=8u && count!=120u) || frame<2 ||
+       frame>count || slot!=((frame-1u)&1u) || ((count==120u)!=!!rolling))
+        return 0;
+    *index=rolling?slot:frame-2u;
+    return 1;
+}
+/* Convert and validate the private copy in one pass. Each active row
+ * must differ from the fill pattern, and the unused tail must not.
+ * Like c790_view_check_full, this is presence, not pixel freshness. */
+static inline int c790_view_prepare(uint8_t *rgb,size_t capacity,
+    const uint8_t *raw,size_t length,unsigned w,unsigned h,uint32_t fill,
+    struct c790_view_check *out)
+{
+    if(!out) return 0;
+    *out=(struct c790_view_check){.hash=2166136261u};
+    const size_t size=c790_view_size(w,h);
+    if(!rgb || !raw || !size || capacity<size || length!=C790_FRAME_SLOT_LEN)
+        return 0;
+    const unsigned stride=(w*3u+15u)&~15u;
+    const size_t active=(size_t)stride*h;
+    if(active>length) return 0;
+    uint32_t hash=2166136261u;
+    size_t i=0,dest=0;
+    for(unsigned y=0;y<h;++y) {
+        unsigned changed=0;
+        for(unsigned x=0;x<w;++x) {
+            uint8_t b=raw[i],g=raw[i+1],r=raw[i+2];
+            changed|=b!=(uint8_t)(fill>>((i&3u)*8u));
+            changed|=g!=(uint8_t)(fill>>(((i+1u)&3u)*8u));
+            changed|=r!=(uint8_t)(fill>>(((i+2u)&3u)*8u));
+            hash=(hash^b)*16777619u;hash=(hash^g)*16777619u;hash=(hash^r)*16777619u;
+            rgb[dest++]=r;rgb[dest++]=g;rgb[dest++]=b;
+            i+=3;
+        }
+        for(unsigned x=w*3u;x<stride;++x,++i) {
+            uint8_t v=raw[i];
+            changed|=v!=(uint8_t)(fill>>((i&3u)*8u));
+            hash=(hash^v)*16777619u;
+        }
+        out->rows+=!!changed;
+    }
+    for(;i<length;++i) {
+        uint8_t v=raw[i];
+        out->tail+=v!=(uint8_t)(fill>>((i&3u)*8u));
+        hash=(hash^v)*16777619u;
+    }
+    out->hash=hash;
+    return out->rows==h && !out->tail;
+}
 /* One preview session per probe process. Open without activation for
  * the bounded between-descriptor drawing experiment. */
 int c790_view_open(unsigned w,unsigned h,int background);

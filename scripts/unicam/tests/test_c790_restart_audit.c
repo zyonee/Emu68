@@ -201,8 +201,9 @@ static int live_drain(void *context,unsigned frame,unsigned slot)
     assert(context==&drain_calls && frame==drain_calls+2 &&
            lframes==frame && lq==frame-1 && slot==((frame-1)&1u));
     assert(hw.ctrl==C790_CH_ACTIVE && !ls && (hw.status&C790_FE_ACK));
-    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+577u*hw.stride-1u);
+    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+(hw.size>>16)*hw.stride-1u);
     ++drain_calls;
+    if(frame==96 && drain_case==8) return 0;
     /* Discards from the still-running source can change without a
      * new descriptor; completion identity must not change. */
     hw.discard[1]++;
@@ -223,7 +224,7 @@ static int live_draw(void *context,unsigned frame,unsigned slot)
            lframes==frame && lq==frame-1 && drain_calls==draw_calls+1 &&
            slot==((frame-1)&1u));
     assert(hw.ctrl==C790_CH_ACTIVE && !ls && (hw.status&C790_FE_ACK));
-    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+577u*hw.stride-1u);
+    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+(hw.size>>16)*hw.stride-1u);
     ++draw_calls;
     hw.discard[1]++;
     if(frame==4) {
@@ -232,7 +233,8 @@ static int live_draw(void *context,unsigned frame,unsigned slot)
         if(draw_case==3) hw.status&=~C790_FE_ACK;
         if(draw_case==4) ++hw.debug;
     }
-    if(frame==8 && draw_case==6) return 0;
+    if((frame==8 && draw_case==6) || (frame==96 && draw_case==8) ||
+       (frame==120 && draw_case==9)) return 0;
     return 1;
 }
 static void test_live(const struct c790_frame_report *f,
@@ -381,8 +383,42 @@ static void test_live(const struct c790_frame_report *f,
         }
     }
     puts("CM5-U13D: seven ordered copy/draw updates, retained/exact queues, copy and draw failure, final-frame failure and no premature requeue passed");
+    for(unsigned scenario=0;scenario<6;++scenario) {
+        lm=scenario==0?28:scenario==2?30:29;
+        const struct c790_rt_report g={.width=lm==30?800:720,.height=lm==30?601:577};
+        drain_case=scenario==3?8:0;
+        draw_case=scenario==4?8:scenario==5?9:0;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode_draw(&o,f,e,&l,&g,3,
+            0,live_drain,live_draw,&drain_calls);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(scenario<3) {
+            assert(!r.result && r.frames==120 && r.queued==119);
+            assert(r.slot_frames[0]==60 && r.slot_frames[1]==60 && r.line_wraps==1);
+            assert(r.exact==(lm==28?119:0) && r.retained==(lm==28?0:119));
+            assert(r.drained==119 && r.drawn==119 && r.draw_attempts==119);
+            assert(r.drain_slots[0]==59 && r.drain_slots[1]==60);
+            assert(drain_calls==119 && draw_calls==119);
+        } else if(scenario==3) {
+            assert(r.result==C790_LIVE_DRAIN && r.frames==96 && r.queued==95);
+            assert(r.drained==94 && r.drawn==94 && drain_calls==95 && draw_calls==94);
+        } else if(scenario==4) {
+            assert(r.result==C790_LIVE_DRAW && r.frames==96 && r.queued==95);
+            assert(r.drained==95 && r.drawn==94 && draw_calls==95);
+        } else {
+            assert(r.result==C790_LIVE_DRAW && r.frames==120 && r.queued==119);
+            assert(r.drained==119 && r.drawn==118 && draw_calls==119);
+        }
+        assert(lq==r.queued);
+    }
+    puts("CM5-U13E: 120 captures, 119 ordered draws, both geometries, retained/exact, late copy/draw failure and final-frame containment passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
+    assert(c790_live_run_mode_consume(&o,f,e,&l,&g,3,0,live_drain,&drain_calls).result==
+        C790_LIVE_GATE && !writes && !memcalls);
+    assert(c790_live_run_mode_copy(&o,f,e,&l,&g,3,live_copy,&copy_calls).result==
+        C790_LIVE_GATE && !writes && !memcalls);
     assert(c790_live_run_mode(&o,f,e,&l,&g,4).result==C790_LIVE_GATE && !writes && !memcalls);
     assert(c790_live_run_mode_draw(&o,f,e,&l,&g,2,0,0,live_draw,&drain_calls).result==
         C790_LIVE_GATE && !writes && !memcalls);
