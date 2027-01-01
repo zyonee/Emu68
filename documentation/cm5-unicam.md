@@ -2964,3 +2964,36 @@ A pass requires 120 captures, 119 early queues and FS clears,
 60 completions per slot, and clean post-stop guards and tails.
 Use the ACK gap distribution to assess sustained cadence, not merely
 successful completion. This remains a capture-only qualification.
+
+### CM5-U14C: copy completed frames before early reuse
+
+U14B captured 120 frames with 119 queues and FS clears, 60 frames
+per slot, clean memory, and an average 19.58 ms ACK interval.
+RESTARTEARLYCOPY extends this bounded stream with 118 concurrent
+copies of frames 2 through 119, plus a final copy of frame 120
+after its ACK. Ignore the initial partial frame. Before copying
+a completed slot, require the other slot to have fresh FS, an
+in-range advancing pointer, and no completion/error. No following
+descriptor has yet been queued, so the completed slot cannot be
+reused by DMA during the copy. Revalidate after the callback;
+if the active frame completed or state changed unexpectedly,
+stop without submitting another descriptor.
+
+Use two aligned private rolling snapshots, longword copy and a
+private word-based row presence/tail check. These checks do not
+prove fresh pixels in every frame; independently compare the
+last two snapshots byte-for-byte to the stopped DMA slots.
+Report copy and verification timings separately. No conversion,
+preview, rendering, raw file, PCIe/BME, kernel or overlay changes.
+
+Keep U14B config.txt, install C790Probe, cold power-cycle.
+From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEARLYCOPY >RAM:CM5-U14C.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U14C.txt. Require 120 captures, 119 queues and
+FS clears, 118 in-flight copies, 119 checked snapshots and two
+stopped-slot matches. Check ACK spacing independently.

@@ -82,6 +82,29 @@ static inline int c790_view_copy_words(uint8_t *raw,size_t capacity,
     for(size_t i=0;i<length/4u;++i) dst[i]=src[i];
     return 1;
 }
+/* Fast presence and tail check on a private aligned copy only.
+ * A row passes if any word differs from the original fill. This is
+ * not a freshness proof or hash; the final two copies are compared
+ * byte-for-byte to the stopped DMA slots separately. */
+static inline int c790_view_check_words(const uint8_t *raw,size_t length,
+    unsigned w,unsigned h,uint32_t fill)
+{
+    if(!raw || ((uintptr_t)raw&3u) || length!=C790_FRAME_SLOT_LEN ||
+       !c790_view_size(w,h)) return 0;
+    const unsigned stride=((w*3u+15u)&~15u)/4u;
+    const size_t active=(size_t)stride*h;
+    if(active>length/4u) return 0;
+    uint32_t native;
+    for(unsigned b=0;b<4;++b) ((uint8_t *)&native)[b]=(uint8_t)(fill>>(8u*b));
+    const c790_copy_word *words=(const c790_copy_word *)raw;
+    for(unsigned y=0;y<h;++y) {
+        unsigned x=0;
+        while(x<stride && words[(size_t)y*stride+x]==native) ++x;
+        if(x==stride) return 0;
+    }
+    for(size_t i=active;i<length/4u;++i) if(words[i]!=native) return 0;
+    return 1;
+}
 /* Long preview uses two private CPU slots, indexed by the completed
  * DMA slot. Short diagnostics retain each full frame independently. */
 static inline int c790_view_slot_index(unsigned frame,unsigned slot,

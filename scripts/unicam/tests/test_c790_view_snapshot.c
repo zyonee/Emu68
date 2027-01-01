@@ -59,6 +59,9 @@ int main(void)
         struct c790_view_check check;
         assert(c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.rows==h && !check.tail && check.hash==hash(src,C790_FRAME_SLOT_LEN));
+        assert(c790_view_check_words(src,C790_FRAME_SLOT_LEN,w,h,fill));
+        assert(!c790_view_check_words(src+1,C790_FRAME_SLOT_LEN,w,h,fill));
+        assert(!c790_view_check_words(src,C790_FRAME_SLOT_LEN-4,w,h,fill));
         uint8_t *fused=malloc(size+2);
         assert(fused);
         memset(fused,0xcc,size+2);
@@ -75,9 +78,11 @@ int main(void)
         assert(check2.rows==h-1);
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.rows==h-1);
+        assert(!c790_view_check_words(src,C790_FRAME_SLOT_LEN,w,h,fill));
         src[0]^=1;src[C790_FRAME_SLOT_LEN-1]^=1;
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
         assert(check.tail==1);
+        assert(!c790_view_check_words(src,C790_FRAME_SLOT_LEN,w,h,fill));
         assert(!c790_view_prepare(fused+1,size,src,C790_FRAME_SLOT_LEN,w,h,fill,&check2));
         assert(check2.tail==1 && check2.hash==check.hash);
         assert(fused[0]==0xcc && fused[size+1]==0xcc);

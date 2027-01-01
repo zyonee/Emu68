@@ -17,7 +17,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4 || mode==5 || mode==7)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -349,15 +349,15 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
-    const int early=pair==6,stream=pair==7;
+    const int early=pair==6,stream=pair==7 || pair==8,streamcopy=pair==8;
     const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
     if(!count || (policy && policy->low_only>2) ||
-       (compact && policy->sample) || ((pair==5 || early || stream) && (!policy || copy || drain || draw || handoff)) ||
+       (compact && policy->sample) || ((pair==5 || early || stream) && (!policy || copy || draw || handoff || (!!drain!=streamcopy))) ||
        ((early || stream) && (policy->queued || policy->observed || policy->low_only || policy->sample)) ||
-       (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5 && !early && !stream) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+       (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5 && !early && !stream) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !streamcopy && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -429,7 +429,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
             const unsigned slot=i&1u;
             const uint64_t addr=base[slot],next=base[slot^1u];
             const uint64_t limit=addr+(uint64_t)c.height*(c.stride>>4)-1u;
-            if(i+1u<count) {
+            if(i+1u<count || (streamcopy && i>=2)) {
                 r.result=C790_LIVE_EARLY_FS;
                 for(r.early_polls=1;r.early_polls<=c790_live_poll_limit(policy);++r.early_polls) {
                     if(!policy->step(policy->context,r.early_polls) || !o->mapping()) goto stop;
@@ -446,6 +446,40 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
                 if(r.early_polls>c790_live_poll_limit(policy)) goto stop;
                 r.early_poll_sum+=r.early_polls;
                 if(r.early_polls>r.early_poll_max) r.early_poll_max=r.early_polls;
+                if(streamcopy && i>=2) {
+                    /* The old slot is fully completed, and no descriptor
+                     * referring to it is pending. Copy only before reuse. */
+                    r.result=C790_LIVE_HANDOFF;
+                    if(r.queued!=i || r.frames!=i || r.drained!=i-2u ||
+                       previous_end!=next+(uint64_t)c.height*(c.stride>>4)-1u ||
+                       !c790_live_range(f,next,c.length)) goto stop;
+                    c790_rt_snapshot(p,&r.handoff_before);
+                    const struct c790_rt_latch *before=&r.handoff_before;
+                    const uint64_t bp=((uint64_t)before->hi<<32)|before->lo;
+                    if(bp<=addr || bp>=limit ||
+                       !(before->status&fs) || before->status&(ack|fe|C790_ERRORS) ||
+                       ((before->debug-previous_debug)&0xffffu)>c.height ||
+                       (((before->debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
+                       !c790_live_draw_pending_gate(o,&c,before,previous_end,addr)) goto stop;
+                    ++r.handoff_attempts;++r.drain_attempts;++r.handoff_pending;
+                    const int copied=drain(context,i,slot^1u);
+                    c790_rt_snapshot(p,&r.handoff_after);
+                    const struct c790_rt_latch *after=&r.handoff_after;
+                    const uint64_t ap=((uint64_t)after->hi<<32)|after->lo;
+                    if(after->status&ack) ++r.handoff_ack_during;
+                    /* If the frame finishes during copy, do not queue
+                     * late or retry. Stop; neither slot is reused. */
+                    if(!copied || ap<bp || ap>=limit ||
+                       !(after->status&fs) || after->status&(ack|fe|C790_ERRORS) ||
+                       ((after->debug-previous_debug)&0xffffu)>c.height ||
+                       ((after->debug-previous_debug)&0xffffu)<((before->debug-previous_debug)&0xffffu) ||
+                       (((after->debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
+                       !c790_live_draw_pending_gate(o,&c,after,previous_end,addr)) goto stop;
+                    ++r.handoff_done;++r.drained;++r.drain_slots[slot^1u];
+                    r.early_before=*after;
+                }
+            }
+            if(i+1u<count) {
                 r.result=C790_LIVE_EARLY_QUEUE;
                 if(!o->mapping() || !c790_live_range(f,next,c.length) ||
                    r.queued!=i || r.frames!=i) goto stop;
@@ -517,6 +551,11 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
             following->kind=(((uint64_t)l.hi<<32)|l.lo)==previous_end?2u:1u;
             if(!i) r.second_kind=following->kind;
             if(following->kind==1) ++r.exact; else ++r.retained;
+        }
+        if(streamcopy) {
+            /* Final ACK, no following descriptor: idle completed slot. */
+            r.result=C790_LIVE_DRAIN;
+            if(!c790_live_drain(o,&c,last,&r,count,drain,0,context)) goto stop;
         }
         r.result=C790_LIVE_PASS;
         goto stop;
