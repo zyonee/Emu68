@@ -213,6 +213,8 @@ struct c790_present_io;
 struct c790_present_image;
 int c790_screen_present(const struct c790_present_io *io,
     const struct c790_present_image *im,unsigned *safe);
+int c790_screen_capture(const struct c790_present_io *io,
+    int (*capture)(void *),void *context);
 int c790_screen_test(void);
 int c790_screen_watch(void);
 int c790_screen_watch_link(c790_link_sample_fn link);

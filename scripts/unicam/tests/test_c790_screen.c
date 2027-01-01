@@ -174,6 +174,40 @@ static void test_present(void)
     assert(!c790_present_begin(&io,&state,&invalid) && !state.touched && !present_writes);
     puts("CM5-U17A: BGR pattern, exact D0/RTG gates, dormant list publication, frame advances, partial rollback, ownership drift and retained-buffer containment passed");
 }
+/* Exercise the source excursion separately from the HVS publication.
+ * A failed callback, blank-list mismatch or failed RTG drain cannot
+ * authorize the later presentation. No HVS writes are allowed here. */
+static unsigned fresh_calls,fresh_fail;
+static int capture_mock(void *context)
+{
+    assert(context==&fresh_calls && ib.FirstScreen==&pal && !held &&
+           !forbidden && opened && delays-switched>=150u);
+    ++fresh_calls;
+    return fresh_fail?20:0;
+}
+static void test_fresh_source(void)
+{
+    const struct c790_present_io io={present_read,present_write,0x3c000000u,0x01000000u};
+    for(unsigned test=0;test<10u;++test) {
+        scenario=fault=delays=present_seen=present_valid=present_writes=0;
+        fresh_calls=fresh_fail=present_fault=0;
+        ib.FirstScreen=&wb;
+        for(unsigned i=0;i<9;++i) present_saved[i]=present_list[i]=i?0xabc00000u+i:C790_PRESENT_END;
+        if(test==1) fault=3; /* no native screen */
+        if(test==2) fault=5; /* no PAL activation */
+        if(test==3) present_fault=7; /* driver not switched to blank */
+        if(test==4) fresh_fail=1;
+        if(test==5) present_fault=8; /* failed RTG return */
+        if(test==6) present_fault=9; /* no frame counter advance */
+        if(test==7) present_fault=10; /* failed return drain */
+        if(test==8) present_list[0]=0x480cc007u; /* unexpected ownership */
+        if(test==9) fault=6; /* close rejected */
+        assert(c790_screen_capture(&io,capture_mock,&fresh_calls)==(test?20:0));
+        assert(fresh_calls==(test==0 || test==4 || test==5 || test==7 || test==9));
+        assert(!present_writes && !held && !forbidden && !refs && !locks && !opened);
+    }
+    puts("CM5-U17C: native source settle, single bounded callback, rejection and RTG drain; zero HVS writes before stopped proof passed");
+}
 /* Separate mock address space for stopped-slot copy. No reads/writes may
  * escape the source or the exact active scratch extent. */
 static uint32_t copy_src[C790_FRAME_SLOT_LEN/4u],copy_dst[C790_PRESENT_MAX_BYTES/4u];
@@ -624,6 +658,7 @@ int main(void)
     test_follow_integration();
     test_present();
     test_present_copy();
+    test_fresh_source();
     puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");

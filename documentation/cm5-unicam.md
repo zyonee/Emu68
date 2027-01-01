@@ -3658,3 +3658,58 @@ Do not mistake pointer immobility for a capture failure. This remains
 a diagnostic borrowing the driver-private blank list; no runtime
 CSI DMA, production screen-switch synchronization, or scaling.
 The original DISPLAYTEST is still available.
+
+### CM5-U17C: fresh stopped runtime frame presentation
+
+U17B hardware passed: a 720x577 BGR888 frame, pitch 2160,
+1,246,320 active bytes, matching active/destination hash, zero
+tail/mismatch errors, 249 HVS advances, four drain advances, exact
+list restoration, unchanged source hashes and guard/mapping proof.
+
+DISPLAYFRESH is an opt-in single-use composition of the earlier
+U12A guest restart pair and U17B stopped HVS presentation. Replace
+the native-long overlay with c790-runtime-present (it contains the
+earlier U10D full-resolution isolated boot/restart-pair markers and
+runtime-restart authorization). Do not combine with other c790
+overlays, legacy Unicam, Paula HDMI or PPC. The new overlay uses the
+existing kernel code: no kernel rebuild. Cold power-cycle once to
+establish the different boot provenance; do not assume an
+Emu68Reboot provides an identical fresh boot proof.
+
+On foreground 1920x1080 32-bit VideoCore Workbench, repeat the
+complete read-only restart audit before touching display state.
+Open a private native PAL Hires screen with eight bars, require
+VideoCore.card to select its END-only blank head, wait 150 DOS
+ticks with the expected front screen and head, and repeat the
+whole boot/mapping/geometry/stopped-memory audit. Capture only
+two frames with the existing shared-aperture restart implementation
+(no PCIe register writes, no more than one requeue). Slot0 may be
+partial, slot1 must be full height with exact terminal and fresh
+completion, all rows written, clean tail and guards, stopped
+receiver and muted bridge. No raw export; keep the existing
+consumption marker so a second invocation cannot reuse the proof.
+Capture failure does not authorize any HVS list writes.
+
+Return to Workbench, close the source screen and require four
+RTG frame advances. Revalidate the stopped latch, mapping, both
+new full-slot hashes, guards and RTG plane before copying the
+full second frame to upper scratch. Verify the copy exactly as in
+U17B and again prove stopped ownership before publishing the
+dormant blank list. Show the freshly acquired bars for five
+seconds during a second private PAL excursion; restore RTG and
+all saved words, then restore scratch guard fill only after
+verified ownership. The original boot hashes deliberately no
+longer describe the consumed slots. Final memory verification
+uses the fresh hashes and consumption marker.
+
+Expected: FRESH_PAIR verified=1 frames=2, FRESH_SOURCE result=0
+settle_ticks=150 drained=4, DISPLAYFRESH copy result=0,
+DISPLAYFRAME result=0 selected=1 restored=1 safe=1, and
+DISPLAYFRESH final memory=1 mapping=1 result=0. The HDMI image
+should show the eight native colour bars (white yellow cyan green
+magenta red blue black), rather than the old Kickstart screen.
+Both captures are stopped before presentation; this is not yet
+continuous native video. No other applications or screen switches
+during the diagnostic; do not interrupt it. Cold boot before
+another capture; on failure or unproven restoration cold
+power-cycle, removing the experimental overlay if necessary.

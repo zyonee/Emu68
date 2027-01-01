@@ -103,3 +103,77 @@ out:
            c790_present_frame_layout(im)?"DISPLAYFRAME":"DISPLAYTEST",stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
     return stage?20:0;
 }
+
+/* Private native source, no HVS writes. Wait through a mode change
+ * before invoking the existing bounded runtime capture under the
+ * calling probe's diagnostic lock. Never present on capture failure. */
+int c790_screen_capture(const struct c790_present_io *io,
+    int (*capture)(void *),void *context)
+{
+    struct Screen *wb=NULL,*pal=NULL;
+    unsigned stage=1,held=0,drained=0,close_ok=1;
+    if(!io || !io->read || !capture) return 20;
+    IntuitionBase=(struct IntuitionBase *)OpenLibrary("intuition.library",39);
+    GfxBase=(struct GfxBase *)OpenLibrary("graphics.library",39);
+    cgx=OpenLibrary("cybergraphics.library",41);
+    if(!IntuitionBase || !GfxBase || !cgx) goto out;
+    stage=2;
+    wb=LockPubScreen("Workbench");
+    if(!wb || !wb->RastPort.BitMap || front_sample(wb,NULL)!=FRONT_WB ||
+       !cgx_attr(wb->RastPort.BitMap,0x80000008u) ||
+       wb->Width!=1920 || wb->Height!=1080 || !c790_present_rtg(io) ||
+       io->read(C790_PRESENT_BLANK)!=C790_PRESENT_END) goto out;
+    stage=3;
+    pal=OpenScreenTags(NULL,SA_Type,CUSTOMSCREEN,SA_Behind,TRUE,
+        SA_DisplayID,(ULONG)(PAL_MONITOR_ID|HIRES_KEY),SA_Width,640,
+        SA_Height,256,SA_Depth,3,SA_Quiet,TRUE,SA_ShowTitle,FALSE,TAG_DONE);
+    if(!pal || GetVPModeID(&pal->ViewPort)!=(PAL_MONITOR_ID|HIRES_KEY) ||
+       !pal->RastPort.BitMap || cgx_attr(pal->RastPort.BitMap,0x80000008u)) goto out;
+    /* A deliberate nonblack native source, distinct from boot data. */
+    for(unsigned i=0;i<8;++i) {
+        SetRGB4(&pal->ViewPort,i,(i&2)?0:15,(i&4)?0:15,(i&1)?0:15);
+        SetAPen(&pal->RastPort,i);
+        RectFill(&pal->RastPort,80*i,0,80*i+79,255);
+    }
+    WaitBlit();
+    if(!present_drain(wb,pal,io)) goto out;
+    stage=4;
+    ScreenToFront(pal);
+    for(unsigned n=0;n<100u;++n) {
+        if(front_sample(wb,pal)==FRONT_PAL && c790_present_mode(io) &&
+           io->read(C790_PRESENT_HEAD)==C790_HVS_BLANK_HEAD &&
+           io->read(C790_PRESENT_BLANK)==C790_PRESENT_END) break;
+        if(n==99u) goto out;
+        Delay(1);
+    }
+    for(;held<150u;++held) {
+        if(front_sample(wb,pal)!=FRONT_PAL || !c790_present_mode(io) ||
+           io->read(C790_PRESENT_HEAD)!=C790_HVS_BLANK_HEAD ||
+           io->read(C790_PRESENT_BLANK)!=C790_PRESENT_END) goto out;
+        Delay(1);
+    }
+    stage=5;
+    if(front_sample(wb,pal)!=FRONT_PAL || !c790_present_mode(io) ||
+       io->read(C790_PRESENT_HEAD)!=C790_HVS_BLANK_HEAD ||
+       io->read(C790_PRESENT_BLANK)!=C790_PRESENT_END || capture(context)) goto out;
+    if(front_sample(wb,pal)!=FRONT_PAL ||
+       io->read(C790_PRESENT_HEAD)!=C790_HVS_BLANK_HEAD ||
+       io->read(C790_PRESENT_BLANK)!=C790_PRESENT_END) goto out;
+    stage=0;
+out:
+    if(pal) {
+        if(front_sample(wb,pal)==FRONT_PAL) ScreenToFront(wb);
+        close_ok=CloseScreen(pal);
+        if(!close_ok) stage=6;
+        drained=present_drain(wb,NULL,io);
+        if(!drained) stage=7;
+    }
+    if(wb) UnlockPubScreen("Workbench",wb);
+    if(cgx) CloseLibrary(cgx);
+    if(GfxBase) CloseLibrary((struct Library *)GfxBase);
+    if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    cgx=NULL;GfxBase=NULL;IntuitionBase=NULL;
+    printf("FRESH_SOURCE result=%u settle_ticks=%u drained=%u closed=%u\n",
+        stage,held,drained,close_ok);
+    return stage?20:0;
+}

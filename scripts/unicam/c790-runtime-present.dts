@@ -1,0 +1,30 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in U17C. Exact U10D full-resolution isolated restart pair proof,
+ * followed by one bounded guest restart pair and stopped scanout. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                unicam-mem = <0 0x00800000>;
+                c790-dma-test = <1>;
+                c790-isolation-test = <1>;
+                c790-dma-path-test = <1>;
+                c790-boot-preflight = <1>;
+                c790-aperture-negative = <1>;
+                c790-boot-frame = <1>;
+                c790-boot-preview = <1>;
+                c790-boot-live = <1>;
+                c790-boot-pipeline = <1>;
+                c790-boot-endurance = <1>;
+                c790-boot-fullres = <1>;
+                c790-boot-restart = <1>;
+                c790-boot-restart-capture = <1>;
+                c790-boot-restart-pair = <1>;
+                c790-runtime-restart = <1>;
+                c790-runtime-present = <1>;
+            };
+        };
+    };
+};

@@ -1375,8 +1375,15 @@ static int restart_draw_frame(void *context,unsigned frame,unsigned slot)
     restart_elapsed(d,start,&d->draw_ticks);
     return ok;
 }
+struct c790_fresh_frame {
+    struct c790_present_image image;
+    struct c790_rt_latch latch;
+    uint32_t hash0,hash1;
+    unsigned valid;
+};
+
 static int restart_live(const struct c790_restart_evidence *e,
-    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,unsigned view,uint8_t *raw,unsigned drain,struct restart_draw_context *draw)
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,unsigned view,uint8_t *raw,unsigned drain,struct restart_draw_context *draw,struct c790_fresh_frame *fresh)
 {
     const struct c790_phy_ops p={read_le32,write_le32,bridge_value,
         bridge_set_value,bridge_delay};
@@ -1618,6 +1625,18 @@ static int restart_live(const struct c790_restart_evidence *e,
        !c790_rt_same_latch(&final,&r.final) || !c790_rt_quiet(&p)) {
         puts("No export; cold power-cycle before any further tests.");return 20;
     }
+    if(fresh) {
+        /* Only the qualified full second frame of a bounded pair may
+         * become a presentation source. Keep the consumed marker. */
+        const struct c790_present_image im={g->width,g->height,stride};
+        if(pair!=1 || r.frames!=2 || r.queued!=1 ||
+           r.slot_frames[0]!=1 || r.slot_frames[1]!=1 ||
+           !c790_present_frame_layout(&im)) return 20;
+        *fresh=(struct c790_fresh_frame){im,r.final,hash,other,1};
+        printf("FRESH_PAIR verified=1 frames=2 slot0=%08lx slot1=%08lx\n",
+            (unsigned long)hash,(unsigned long)other);
+        return 0;
+    }
     if(copy_only) {
         const unsigned count=c790_live_count(pair);
         if(!draw || !draw->clock_valid || !raw || r.early_clears!=count-1u ||
@@ -1760,7 +1779,7 @@ static int restart_live(const struct c790_restart_evidence *e,
 /* U11A: read-only audit; U11B optionally rehearses disabled descriptors.
  * I2C reads use the
  * bounded temporary controller configuration and restore it afterwards. */
-static int restart_audit(int stage)
+static int restart_audit(int stage,struct c790_fresh_frame *fresh)
 {
     const struct c790_phy_ops p={read_le32,0,bridge_value,0,bridge_delay};
     const uint32_t marker[]={1};
@@ -1771,6 +1790,7 @@ static int restart_audit(int stage)
     int ok=match_cells(key,"c790-boot-restart-pair",marker,1) &&
         !property(key,"enable-ppc",&n) && !property(key,"c790-runtime-capture",&n);
     if(stage>=2) ok=ok && match_cells(key,"c790-runtime-restart",marker,1);
+    if(fresh) ok=ok && stage==29 && match_cells(key,"c790-runtime-present",marker,1);
     const unsigned char *v=property(key,"c790-boot-restart-capture-result",&n);
     ok=ok && c790_audit_cells(v,n,q,25);
     v=property(key,"c790-boot-restart-pair-result",&n);
@@ -1843,6 +1863,14 @@ static int restart_audit(int stage)
     const struct c790_rt_ops ops={&sp,rt_mapping_ok,0};
     const struct c790_rt_report geom={.width=cap.width,.height=cap.height,
         .vi=s[1].bridge[5]};
+    if(fresh) {
+        const struct c790_present_image im={geom.width,geom.height,(geom.width*3u+15u)&~15u};
+        if(!c790_present_frame_layout(&im)) {
+            puts("DISPLAYFRESH: unsupported source geometry; no DMA.");
+            return 20;
+        }
+        return restart_live(&e,&l[2],&geom,1,0,NULL,0,NULL,fresh);
+    }
     if(stage>=19 && stage<=28) {
         /* Stage 27 previews; stage 28 repeats with constant memory. */
         struct restart_draw_context *d=calloc(1,sizeof *d);
@@ -1878,7 +1906,7 @@ static int restart_audit(int stage)
         if(d->clock_valid) {
             if(d->edge_poll) puts("SOURCE_BEFORE");
             if(!d->edge_poll || !bridge_status()) {
-                rc=restart_live(&e,&l[2],&geom,stage==28?11u:stage==27?10u:stage==26?9u:stage==25?8u:stage==24?7u:stage==23?6u:5u,0,d->raw,stage>=25,d);
+                rc=restart_live(&e,&l[2],&geom,stage==28?11u:stage==27?10u:stage==26?9u:stage==25?8u:stage==24?7u:stage==23?6u:5u,0,d->raw,stage>=25,d,NULL);
                 if(d->edge_poll && !rc) {
                     puts("SOURCE_AFTER");
                     rc=bridge_status();
@@ -1924,7 +1952,7 @@ static int restart_audit(int stage)
             restart_clock_close(d);c790_view_close();free(d->rgb);free(d);free(raw);return 20;
         }
         int rc=restart_live(&e,&l[2],&geom,stage>=11?4u:rolling?3u:stage>=6?2u:(unsigned)(stage-2),
-            stage>=6,raw,stage>=8,d);
+            stage>=6,raw,stage>=8,d,NULL);
         if(d) {restart_clock_close(d);c790_view_close();free(d->rgb);free(d);}
         free(raw);
         return rc;
@@ -2229,25 +2257,62 @@ static int native_boot_proof(struct c790_frame_report *report)
     return ok;
 }
 
-static int display_test(int frame)
+static int fresh_capture(void *context)
 {
-    const char *name=frame?"DISPLAYFRAME":"DISPLAYTEST";
+    return restart_audit(29,context);
+}
+
+static int fresh_memory_ok(const struct c790_fresh_frame *f,unsigned scratch)
+{
+    const struct c790_phy_ops p={read_le32,0,bridge_value,0,bridge_delay};
+    struct c790_rt_latch l;
+    if(!f->valid || !rt_mapping_ok() || !c790_rt_quiet(&p) ||
+       (p.read(C790_CSI+0x28u)&1u)) return 0;
+    c790_rt_snapshot(&p,&l);
+    if(!c790_rt_same_latch(&l,&f->latch)) return 0;
+    const uint32_t h0=rt_hash(C790_CAP_OFF),h1=rt_hash(C790_FRAME_SLOT2_OFF);
+    const unsigned guards=rt_guards_except(1,scratch);
+    c790_rt_snapshot(&p,&l);
+    const int ok=h0==f->hash0 && h1==f->hash1 && !guards &&
+        rt_mapping_ok() && c790_rt_same_latch(&l,&f->latch) && c790_rt_quiet(&p);
+    printf("FRESH_MEMORY slot0=%08lx slot1=%08lx guards=%u scratch_bytes=%u stopped=%u\n",
+        (unsigned long)h0,(unsigned long)h1,guards,scratch,(unsigned)ok);
+    return ok;
+}
+
+static int fresh_boot_proof(void)
+{
+    const uint32_t one[]={1};
+    ULONG n;
+    APTR key=open_key("/emu68");
+    const int ok=match_cells(key,"c790-runtime-present",one,1) &&
+        match_cells(key,"c790-runtime-restart",one,1) &&
+        match_cells(key,"c790-boot-restart-pair",one,1) &&
+        !property(key,"c790-runtime-capture",&n) &&
+        !property(key,"enable-ppc",&n) &&
+        !property(key,"c790-boot-native-full",&n);
+    close_key(key);
+    return ok && validated_boot_frame(&rt_base,&rt_boot) && rt_boot.version==7;
+}
+
+static int display_test(int frame,int fresh)
+{
+    const char *name=fresh?"DISPLAYFRESH":frame?"DISPLAYFRAME":"DISPLAYTEST";
     ULONG n=0;
-    if(!native_boot_proof(&rt_boot) || dma_info(&rt_base) ||
+    if(!(fresh?fresh_boot_proof():native_boot_proof(&rt_boot)) || dma_info(&rt_base) ||
        rt_base!=0x3b000000u || rt_boot.base!=rt_base ||
        rt_boot.length!=C790_FRAME_SLOT_LEN || !screen_hvs_preflight() ||
        hvs_version!=C790_PRESENT_VERSION) {
-        printf("%s: missing exact native boot/layout/D0 proof; no writes.\n",name);
+        printf("%s: missing exact qualified boot/layout/D0 proof; no writes.\n",name);
         return 20;
     }
-    const struct c790_present_image im=frame?
+    struct c790_present_image im=frame?
         (struct c790_present_image){rt_boot.width,rt_boot.height,rt_boot.stride}:
         (struct c790_present_image){C790_PRESENT_W,C790_PRESENT_H,C790_PRESENT_PITCH};
     if(!c790_present_layout(&im) || (frame && !c790_present_frame_layout(&im))) {
         printf("%s: unsupported packed frame geometry; no writes.\n",name);
         return 20;
     }
-    const unsigned bytes=im.pitch*im.height;
     APTR key=open_key("/emu68");
     const unsigned char *p=property(key,"vc4-mem",&n);
     const struct c790_present_io io={read_le32,write_le32,
@@ -2264,23 +2329,36 @@ static int display_test(int frame)
            (unsigned long)io.read(C790_PRESENT_RTG),(unsigned long)io.read(C790_PRESENT_RTG+24u),
            (unsigned long)io.read(C790_PRESENT_RTG+28u),(unsigned long)io.vcbase,(unsigned long)io.vcsize);
     if(!rt_mapping_ok() || !c790_present_rtg(&io) ||
-       io.read(C790_PRESENT_BLANK)!=C790_PRESENT_END || !stage_memory_ok()) {
+       io.read(C790_PRESENT_BLANK)!=C790_PRESENT_END ||
+       (fresh?restart_audit(0,NULL)!=0:!stage_memory_ok())) {
         printf("%s: live mapping, RTG plane or stopped memory mismatch; no writes.\n",name);
         return 20;
     }
+    struct c790_fresh_frame f={0};
+    if(fresh) {
+        if(c790_screen_capture(&io,fresh_capture,&f) ||
+           !fresh_memory_ok(&f,0) || !c790_present_rtg(&io) ||
+           io.read(C790_PRESENT_BLANK)!=C790_PRESENT_END) {
+            puts("DISPLAYFRESH: fresh stopped proof or RTG return failed; no list publication. Cold boot before retry.");
+            return 20;
+        }
+        im=f.image;
+    }
+    const unsigned bytes=im.pitch*im.height;
+    const uint32_t expected=fresh?f.hash1:rt_boot.hash;
     unsigned prepared=0;
     if(frame) {
         struct c790_present_copy r;
-        const unsigned status=c790_present_copy_frame(&io,&im,rt_boot.hash,&r);
-        printf("DISPLAYFRAME copy result=%u source=%08lx dest=%08lx width=%u height=%u pitch=%u bytes=%u "
+        const unsigned status=c790_present_copy_frame(&io,&im,expected,&r);
+        printf("%s copy result=%u source=%08lx dest=%08lx width=%u height=%u pitch=%u bytes=%u "
                "slot_hash=%08lx expected=%08lx active_hash=%08lx dest_hash=%08lx nonzero_words=%u tail_errors=%u mismatch=%u touched=%u\n",
-               status,(unsigned long)C790_PRESENT_SOURCE,(unsigned long)C790_PRESENT_ADDR,
-               im.width,im.height,im.pitch,bytes,(unsigned long)r.slot_hash,(unsigned long)rt_boot.hash,
+               name,status,(unsigned long)C790_PRESENT_SOURCE,(unsigned long)C790_PRESENT_ADDR,
+               im.width,im.height,im.pitch,bytes,(unsigned long)r.slot_hash,(unsigned long)expected,
                (unsigned long)r.active_hash,(unsigned long)r.dest_hash,r.nonzero_words,r.tail_errors,r.mismatch,r.touched);
         if(!r.touched) {
             puts(status==C790_PRESENT_COPY_BLACK?
-                 "DISPLAYFRAME: retained boot image is entirely black; no display or memory writes. Cold boot for visible source.":
-                 "DISPLAYFRAME: source verification rejected; no display or memory writes.");
+                 "Presentation source is entirely black; no scratch or list writes. Cold boot before retry.":
+                 "Presentation source verification rejected; no scratch or list writes.");
             return 20;
         }
         prepared=status==C790_PRESENT_COPY_OK;
@@ -2298,17 +2376,21 @@ static int display_test(int frame)
     int rc=20;
     /* Check every guard outside the exact scratch extent and verify both
      * full original slots again before publishing a GPU reference. */
-    if(prepared && rt_mapping_ok() && stage_memory_except(bytes))
+    if(prepared && rt_mapping_ok() && (fresh?fresh_memory_ok(&f,bytes):stage_memory_except(bytes)))
         rc=c790_screen_present(&io,&im,&safe);
     if(!safe) {
         printf("%s FATAL: display-list restoration unproven; image retained; cold power-cycle required.\n",name);
+        return 20;
+    }
+    if(fresh && !fresh_memory_ok(&f,bytes)) {
+        puts("DISPLAYFRESH: stopped ownership or guard proof changed; scratch retained. Cold power-cycle.");
         return 20;
     }
     /* No hardware reference was installed, or the exact saved list was
      * restored following confirmed RTG scanout advances. */
     for(unsigned i=0;i<bytes;i+=4u)
         write_le32(C790_PRESENT_ADDR+i,C790_CAP_FILL);
-    const int guards_ok=stage_memory_ok();
+    const int guards_ok=fresh?fresh_memory_ok(&f,0):stage_memory_ok();
     const int mapping_ok=rt_mapping_ok();
     printf("%s final memory=%u mapping=%u result=%u\n",
            name,(unsigned)guards_ok,(unsigned)mapping_ok,!rc && guards_ok && mapping_ok?0u:1u);
@@ -2348,14 +2430,15 @@ static int screen_link(int settle,int policy,int owner,int follow)
 
 static int register_preflight(int mode)
 {
-    const int displayframe=mode==44;
+    const int displayfresh=mode==45;
+    const int displayframe=mode==44 || displayfresh;
     const int display=mode==43 || displayframe;
     const int follow=mode==42;
     const int owner=mode==41;
     const int policy=mode==40;
     const int settle=mode==39;
     const int link=mode==38 || settle || policy || owner || follow || display;
-    if(link) mode=3;
+    if(link) mode=displayfresh?5:3;
     static const uint32_t mapping[] = {
         0x1f, 0, 0xf3000000u, 0x00400000u
     };
@@ -2432,10 +2515,10 @@ static int register_preflight(int mode)
         }
     }
 
-    if (display) return display_test(displayframe);
+    if (display) return display_test(displayframe,displayfresh);
     if (mode==2) return bridge_init();
     if (mode==3) return link?screen_link(settle,policy,owner,follow):bridge_status();
-    if (mode>=9 && mode<=37) return restart_audit(mode-9);
+    if (mode>=9 && mode<=37) return restart_audit(mode-9,NULL);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -2501,11 +2584,11 @@ static int register_preflight(int mode)
 int main(int argc, char **argv)
 {
     if(argc==2 && c790_cli_match(argv[1],"SCREENWATCH")) {
-        puts("C790Probe CM5-U17B");
+        puts("C790Probe CM5-U17C");
         return c790_screen_watch();
     }
     if(argc==2 && c790_cli_match(argv[1],"SCREENTEST")) {
-        puts("C790Probe CM5-U17B");
+        puts("C790Probe CM5-U17C");
         return c790_screen_test();
     }
     static const char *const syms[] = {
@@ -2521,13 +2604,14 @@ int main(int argc, char **argv)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
+    int displayfresh = argc == 2 && c790_cli_match(argv[1], "DISPLAYFRESH");
     int displayframe = argc == 2 && c790_cli_match(argv[1], "DISPLAYFRAME");
     int displaytest = argc == 2 && c790_cli_match(argv[1], "DISPLAYTEST");
     int screenfollow = argc == 2 && c790_cli_match(argv[1], "SCREENFOLLOW");
     int screenowner = argc == 2 && c790_cli_match(argv[1], "SCREENOWNER");
     int screenpolicy = argc == 2 && c790_cli_match(argv[1], "SCREENPOLICY");
     int screensettle = argc == 2 && c790_cli_match(argv[1], "SCREENSETTLE");
-    int screenlink = displayframe || displaytest || screenfollow || screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
+    int screenlink = displayfresh || displayframe || displaytest || screenfollow || screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
     int mmio_requested = argc == 2 && c790_cli_match(argv[1], "MMIO");
     int read_id = argc == 2 && c790_cli_match(argv[1], "READID");
     int init = argc == 2 && c790_cli_match(argv[1], "INIT");
@@ -2571,10 +2655,10 @@ int main(int argc, char **argv)
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
     if (argc != 1 && !screenlink && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin && !restartcadence && !restartedge && !restartphase && !restartrearm && !restartearly && !restartearlylong && !restartearlycopy && !restartearlyrgb && !restartearlyview && !restartearlystress) {
-        puts("Usage: C790Probe [DISPLAYFRAME|DISPLAYTEST|SCREENFOLLOW|SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
+        puts("Usage: C790Probe [DISPLAYFRESH|DISPLAYFRAME|DISPLAYTEST|SCREENFOLLOW|SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U17B");
+    puts("C790Probe CM5-U17C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -2605,7 +2689,7 @@ int main(int argc, char **argv)
         return 20;
     }
 
-    if(screenlink || read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested) {
+    if(!displayfresh && (screenlink || read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested)) {
         const uint32_t marker[]={1};
         APTR key=open_key("/emu68");
         int runtime=match_cells(key,"c790-runtime-capture",marker,1) ||
@@ -2624,7 +2708,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(displayframe?44:displaytest?43:screenfollow?42:screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
+        int rc=register_preflight(displayfresh?45:displayframe?44:displaytest?43:screenfollow?42:screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }
