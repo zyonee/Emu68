@@ -86,6 +86,28 @@ int main(void)
         assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w+1,h,fill,&check));
         free(dst);
     }
+    /* Aligned slot copy preserves every byte, including the tail. */
+    const size_t n=C790_FRAME_SLOT_LEN;
+    uint8_t *dst=malloc(n+8);
+    assert(dst);
+    memset(dst,0xcc,n+8);
+    for(size_t i=0;i<n;++i) src[i]=(uint8_t)((i*37u)^(i>>8));
+    uint32_t source_hash=hash(src,n);
+    assert(!c790_view_copy_words(dst+4,n-1,src,n));
+    assert(!c790_view_copy_words(dst+4,n,src,n-4));
+    assert(!c790_view_copy_words(dst+1,n,src,n));
+    assert(!c790_view_copy_words(dst+4,n,src+1,n));
+    assert(!c790_view_copy_words(src,n,src,n));
+    assert(!c790_view_copy_words(src+4,n,src,n));
+    assert(!c790_view_copy_words(NULL,n,src,n));
+    assert(!c790_view_copy_words(dst+4,n,NULL,n));
+    for(size_t i=0;i<n+8;++i) assert(dst[i]==0xcc);
+    assert(c790_view_copy_words(dst+4,n,src,n));
+    assert(!memcmp(dst+4,src,n) && hash(dst+4,n)==source_hash);
+    assert(hash(src,n)==source_hash);
+    for(size_t i=0;i<4;++i) assert(dst[i]==0xcc && dst[n+4+i]==0xcc);
+    free(dst);
+    puts("CM5-U13G: aligned native-endian word copy, whole-slot equivalence, guards, overlap and invalid lengths passed");
     assert(!c790_view_size(0,0));
     assert(!c790_view_size(65535,65535));
     unsigned index,slots[2]={0};

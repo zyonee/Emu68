@@ -64,6 +64,24 @@ static inline int c790_view_check_full(const uint8_t *raw,size_t length,
     }
     return out->rows==h && !out->tail;
 }
+/* Copy an exclusively completed DMA slot with aligned longword reads.
+ * Both load and store use native byte order, so the byte stream is
+ * unchanged on either big- or little-endian hosts. GCC may_alias allows
+ * viewing the existing byte storage as words without aliasing UB.
+ * No 64-bit/burst MMIO assumption and no access outside the slot. */
+typedef uint32_t c790_copy_word __attribute__((__may_alias__));
+static inline int c790_view_copy_words(uint8_t *raw,size_t capacity,
+    const volatile uint8_t *slot,size_t length)
+{
+    const uintptr_t d=(uintptr_t)raw,s=(uintptr_t)slot;
+    if(!raw || !slot || ((d|s)&3u) || length!=C790_FRAME_SLOT_LEN ||
+       capacity<length || (length&3u) ||
+       (d>=s?d-s:s-d)<length) return 0;
+    c790_copy_word *dst=(c790_copy_word *)raw;
+    const volatile c790_copy_word *src=(const volatile c790_copy_word *)slot;
+    for(size_t i=0;i<length/4u;++i) dst[i]=src[i];
+    return 1;
+}
 /* Long preview uses two private CPU slots, indexed by the completed
  * DMA slot. Short diagnostics retain each full frame independently. */
 static inline int c790_view_slot_index(unsigned frame,unsigned slot,

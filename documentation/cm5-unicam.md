@@ -2486,3 +2486,47 @@ and copy RAM:CM5-U13F.txt to RetroNFS:CM5-U13F.txt. Expect 120 frames,
 119 copies/draws, 118 pipeline callbacks, motion, both byte matches,
 zero tail/guard changes and stopped/muted state. Any failure requires
 a cold boot before further experiments. No raw export expected.
+
+### CM5-U13G: Aligned 32-bit private snapshot copies
+
+U13F hardware completed 120 captures, 119 draws and 118 pipeline
+callbacks at 720x577. Every intermediate draw began with a capture
+pending and none observed FE_ACK during the draw. All 118 adjacent
+hashes changed. Final stopped slots and snapshots matched, and guards
+and tails were intact. Capture interval was 412 ticks at 50 Hz
+(8.24 s, 14.44 updates/s); copy time was 119 ticks and draw time 109
+ticks. This is approximately 15.8% higher throughput than U13E.
+
+RESTARTFAST shares RESTARTPIPE's exact DMA sequencing, error checks,
+memory bounds and rendering. Change only the completed-slot copy
+from volatile byte reads to aligned volatile 32-bit reads and
+native-order 32-bit stores into the independent CPU allocation.
+No endian swap is performed: the old and new copies must produce
+the same byte sequence on the same host. Reject misaligned,
+overlapping or incorrect-length copies; check alignment before arming.
+Do not read outside the entire reserved slot, including its sentinel
+tail. The existing final byte-wise comparisons remain independent
+of the word copy implementation, and all per-frame validations
+and hashes are retained. The older byte-copy command RESTARTPIPE
+remains available as the reference. WORD_COPY reports completed
+slot copies, bytes per slot and the load width.
+
+The test does not change the source geometry, deinterlace, alter
+hardware registers or switch the foreground while capturing.
+Any observed alternating-line pointer displacement may be due to
+source field timing; do not conclude that it is DMA tearing on the
+basis of that artifact alone.
+
+Keep the U13F boot configuration and kernel, Paula and PPC disabled.
+Cold power-cycle, run from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTFAST >RAM:CM5-U13G.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final RTG preview opens. Close it
+and copy RAM:CM5-U13G.txt to RetroNFS:CM5-U13G.txt. Expect 119 word
+copies, 118 pipeline callbacks, 120 captures, 119 draws, both final
+byte matches, zero tail/guard changes and stopped/muted state.
+Compare copy and total capture time against U13F. No raw export.
