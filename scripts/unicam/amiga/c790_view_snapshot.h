@@ -64,5 +64,11 @@ static inline int c790_view_check_full(const uint8_t *raw,size_t length,
     }
     return out->rows==h && !out->tail;
 }
+/* One preview session per probe process. Open without activation for
+ * the bounded between-descriptor drawing experiment. */
+int c790_view_open(unsigned w,unsigned h,int background);
+int c790_view_update(const uint8_t *rgb,uint32_t *plotted);
+int c790_view_finish(const uint8_t *rgb);
+void c790_view_close(void);
 int c790_view_present(const uint8_t *rgb,unsigned w,unsigned h);
 #endif

@@ -2362,3 +2362,40 @@ U13B. Keep PPC and Paula disabled; cold power-cycle before the test.
 Expect eight captures, seven completed-frame copies (slot0=3,
 slot1=4), seven valid snapshots and both final byte matches.
 No raw export or PCIe configuration writes.
+
+### CM5-U13D: Bounded RTG updates between descriptors
+
+U13C hardware completed all seven private frame copies with identical
+static-pattern hashes, no guard/tail changes and byte-identical final
+slots. RESTARTDRAW extends the same eight-frame bounded experiment
+with seven CPU snapshot conversions and RTG update calls. Allocate
+the raw and RGB buffers and open the Workbench window before arming.
+Do not explicitly activate the window or bring the screen to the
+front until the final stopped-state and memory checks have passed.
+
+For each full frame, validate completed single-shot ownership, copy
+the private snapshot, and revalidate the descriptor. Convert only
+the private snapshot and invoke the public CyberGraphX API. No new
+DMA descriptor is pending during this operation. Recheck the same
+completed descriptor, channel ownership and mapping after drawing.
+Only then may the next descriptor be submitted. A close request,
+Ctrl-C, conversion failure or ownership failure stops and mutes
+capture before closing the window. No file writes during capture.
+
+Record seven draw attempts, successful callbacks and diagnostic
+WritePixelArray pixel counts. A background or obscured window may
+return a clipped count; this is not proof of visible scanout.
+After capture stops, retain U13C's per-frame hashes, final two
+byte comparisons and guard checks. Bring the validated final
+snapshot to the front and allow normal refresh/close handling.
+This is not yet a continuous or full-frame-rate preview.
+
+Use the same kernel, configuration, colour pattern and cold boot
+procedure as U13C, with PPC and Paula disabled.
+
+    C:C790Probe RESTARTDRAW > RAM:CM5-U13D.txt
+    Copy RAM:CM5-U13D.txt RetroNFS:CM5-U13D.txt
+
+Expect eight frames, seven completed copies, seven completed draw
+callbacks, valid snapshots and both final byte matches. Do not retry
+after failure or attempt additional captures in the same boot.

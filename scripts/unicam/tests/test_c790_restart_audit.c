@@ -216,6 +216,25 @@ static int live_drain(void *context,unsigned frame,unsigned slot)
     }
     return 1;
 }
+static unsigned draw_case,draw_calls;
+static int live_draw(void *context,unsigned frame,unsigned slot)
+{
+    assert(context==&drain_calls && frame==draw_calls+2 &&
+           lframes==frame && lq==frame-1 && drain_calls==draw_calls+1 &&
+           slot==((frame-1)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls && (hw.status&C790_FE_ACK));
+    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+577u*hw.stride-1u);
+    ++draw_calls;
+    hw.discard[1]++;
+    if(frame==4) {
+        if(draw_case==1) return 0;
+        if(draw_case==2) ++hw.lo;
+        if(draw_case==3) hw.status&=~C790_FE_ACK;
+        if(draw_case==4) ++hw.debug;
+    }
+    if(frame==8 && draw_case==6) return 0;
+    return 1;
+}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -338,9 +357,35 @@ static void test_live(const struct c790_frame_report *f,
         }
     }
     puts("CM5-U13C: seven completed-slot consumers, exact/retained queues, discard drift and callback/pointer/debug/ACK/error/stride fault containment passed");
+    for(draw_case=0;draw_case<=7;++draw_case) {
+        const struct c790_rt_report g={.width=720,.height=577};
+        lm=draw_case==7?17:18;
+        drain_case=draw_case==5?2:0;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode_draw(&o,f,e,&l,&g,2,
+            0,live_drain,live_draw,&drain_calls);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(draw_case==0 || draw_case==7) {
+            assert(!r.result && r.frames==8 && r.queued==7);
+            assert(r.drained==7 && r.drawn==7 && r.draw_attempts==7 && draw_calls==7);
+        } else if(draw_case==5) {
+            assert(r.result==C790_LIVE_DRAIN && r.frames==4 && r.queued==3);
+            assert(r.drained==2 && r.drawn==2 && draw_calls==2);
+        } else if(draw_case==6) {
+            assert(r.result==C790_LIVE_DRAW && r.frames==8 && r.queued==7);
+            assert(r.drained==7 && r.drawn==6 && draw_calls==7);
+        } else {
+            assert(r.result==C790_LIVE_DRAW && r.frames==4 && r.queued==3);
+            assert(r.drained==3 && r.drawn==2 && draw_calls==3);
+        }
+    }
+    puts("CM5-U13D: seven ordered copy/draw updates, retained/exact queues, copy and draw failure, final-frame failure and no premature requeue passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode(&o,f,e,&l,&g,4).result==C790_LIVE_GATE && !writes && !memcalls);
+    assert(c790_live_run_mode_draw(&o,f,e,&l,&g,2,0,0,live_draw,&drain_calls).result==
+        C790_LIVE_GATE && !writes && !memcalls);
     lp=0;
     puts("CM5-U12C: 120 frames, both geometries, counter wrap, bounded trace, slot totals and late failures passed");
     puts("CM5-U12B: eight alternating slots, both geometries, retained/exact latch and late partial/ACK/error/count/address/mapping/clear faults passed");

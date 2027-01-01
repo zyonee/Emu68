@@ -46,75 +46,122 @@ static ULONG cgx_draw(struct Window *win,const uint8_t *rgb,unsigned w,unsigned 
     return d0;
 }
 
-int c790_view_present(const uint8_t *rgb,unsigned w,unsigned h)
+static struct Screen *view_screen;
+static struct Window *view_win;
+static unsigned view_w,view_h;
+static ULONG view_depth;
+
+void c790_view_close(void)
 {
-    struct Screen *screen=NULL;
-    struct Window *win=NULL;
-    int rc=20,done=0;
-    if(!rgb || !c790_view_size(w,h)) return rc;
+    if(view_win) CloseWindow(view_win);
+    if(view_screen) UnlockPubScreen("Workbench",view_screen);
+    if(cgx) CloseLibrary(cgx);
+    if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    view_win=NULL;view_screen=NULL;cgx=NULL;IntuitionBase=NULL;
+    view_w=view_h=0;view_depth=0;
+}
+
+int c790_view_open(unsigned w,unsigned h,int background)
+{
+    if(view_win || view_screen || cgx || IntuitionBase || !c790_view_size(w,h))
+        return 0;
     IntuitionBase=(struct IntuitionBase *)OpenLibrary("intuition.library",39);
     cgx=OpenLibrary("cybergraphics.library",41);
     if(!IntuitionBase || !cgx) {
         puts("VIEW: Intuition v39 and cybergraphics.library v41 required.");
         goto cleanup;
     }
-    screen=LockPubScreen("Workbench");
-    if(!screen || !screen->RastPort.BitMap) {
+    view_screen=LockPubScreen("Workbench");
+    if(!view_screen || !view_screen->RastPort.BitMap) {
         puts("VIEW: no Workbench public screen.");goto cleanup;
     }
-    if(!cgx_attr(screen->RastPort.BitMap,0x80000008u)) {
+    if(!cgx_attr(view_screen->RastPort.BitMap,0x80000008u)) {
         puts("VIEW: Workbench must use a true-colour RTG mode.");goto cleanup;
     }
-    ULONG depth=cgx_attr(screen->RastPort.BitMap,0x80000007u);
-    if(depth!=15 && depth!=16 && depth!=24 && depth!=32) {
+    view_depth=cgx_attr(view_screen->RastPort.BitMap,0x80000007u);
+    if(view_depth!=15 && view_depth!=16 && view_depth!=24 && view_depth!=32) {
         puts("VIEW: unsupported RTG screen depth.");goto cleanup;
     }
-    if(!screen->Font ||
-       (unsigned)screen->Width<w+screen->WBorLeft+screen->WBorRight ||
-       (unsigned)screen->Height<h+screen->WBorTop+screen->WBorBottom+
-                                      screen->Font->ta_YSize+1u) {
+    if(!view_screen->Font ||
+       (unsigned)view_screen->Width<w+view_screen->WBorLeft+view_screen->WBorRight ||
+       (unsigned)view_screen->Height<h+view_screen->WBorTop+view_screen->WBorBottom+
+                                      view_screen->Font->ta_YSize+1u) {
         puts("VIEW: Workbench too small; use at least 1024x768 RTG.");goto cleanup;
     }
-    win=OpenWindowTags(NULL,WA_PubScreen,(ULONG)screen,
-        WA_Title,(ULONG)"C790 - verified stopped frame",
+    view_win=OpenWindowTags(NULL,WA_PubScreen,(ULONG)view_screen,
+        WA_Title,(ULONG)(background?"C790 - bounded frame updates":"C790 - verified stopped frame"),
         WA_Left,0,WA_Top,0,WA_InnerWidth,w,WA_InnerHeight,h,
         WA_CloseGadget,TRUE,WA_DragBar,TRUE,WA_DepthGadget,TRUE,
-        WA_Activate,TRUE,WA_AutoAdjust,TRUE,WA_SimpleRefresh,TRUE,
+        WA_Activate,background?FALSE:TRUE,WA_AutoAdjust,TRUE,WA_SimpleRefresh,TRUE,
         WA_IDCMP,IDCMP_CLOSEWINDOW|IDCMP_REFRESHWINDOW,TAG_DONE);
-    if(!win || !win->RPort || !win->UserPort ||
-       win->Width-win->BorderLeft-win->BorderRight<(int)w ||
-       win->Height-win->BorderTop-win->BorderBottom<(int)h) {
+    if(!view_win || !view_win->RPort || !view_win->UserPort ||
+       view_win->Width-view_win->BorderLeft-view_win->BorderRight<(int)w ||
+       view_win->Height-view_win->BorderTop-view_win->BorderBottom<(int)h) {
         puts("VIEW: cannot open full-size preview window.");goto cleanup;
     }
-    ScreenToFront(screen);
-    WindowToFront(win);
-    ActivateWindow(win);
-    ULONG plotted=cgx_draw(win,rgb,w,h);
-    /* Older CGX implementations may return inaccurate pixel counts;
-     * report for diagnosis, require visual confirmation on hardware. */
+    view_w=w;view_h=h;
+    return 1;
+cleanup:
+    c790_view_close();
+    return 0;
+}
+
+/* Nonblocking, bounded IDCMP handling. A close or Ctrl-C requests
+ * stop; caller must stop/mute capture before releasing this window. */
+int c790_view_update(const uint8_t *rgb,uint32_t *plotted)
+{
+    if(!rgb || !plotted || !view_win || !view_w || !view_h) return 0;
+    if(SetSignal(0,SIGBREAKF_CTRL_C)&SIGBREAKF_CTRL_C) return 0;
+    for(unsigned i=0;i<32;++i) {
+        struct IntuiMessage *msg=(struct IntuiMessage *)GetMsg(view_win->UserPort);
+        if(!msg) break;
+        ULONG cls=msg->Class;
+        ReplyMsg((struct Message *)msg);
+        if(cls==IDCMP_CLOSEWINDOW) return 0;
+        if(cls==IDCMP_REFRESHWINDOW) {
+            BeginRefresh(view_win);
+            (void)cgx_draw(view_win,rgb,view_w,view_h);
+            EndRefresh(view_win,TRUE);
+        }
+    }
+    *plotted=cgx_draw(view_win,rgb,view_w,view_h);
+    return 1;
+}
+
+int c790_view_finish(const uint8_t *rgb)
+{
+    if(!rgb || !view_win || !view_screen) return 20;
+    ScreenToFront(view_screen);
+    WindowToFront(view_win);
+    ActivateWindow(view_win);
+    ULONG plotted=cgx_draw(view_win,rgb,view_w,view_h);
     printf("VIEW: %ux%u RGB888 depth=%lu WritePixelArray=%lu; close window to finish.\n",
-           w,h,(unsigned long)depth,(unsigned long)plotted);
+           view_w,view_h,(unsigned long)view_depth,(unsigned long)plotted);
     fflush(stdout);
+    int done=0;
     while(!done) {
-        ULONG sig=Wait((1UL<<win->UserPort->mp_SigBit)|SIGBREAKF_CTRL_C);
+        ULONG sig=Wait((1UL<<view_win->UserPort->mp_SigBit)|SIGBREAKF_CTRL_C);
         if(sig&SIGBREAKF_CTRL_C) break;
         struct IntuiMessage *msg;
-        while(!done && (msg=(struct IntuiMessage *)GetMsg(win->UserPort))) {
+        while(!done && (msg=(struct IntuiMessage *)GetMsg(view_win->UserPort))) {
             ULONG cls=msg->Class;
             ReplyMsg((struct Message *)msg);
             if(cls==IDCMP_CLOSEWINDOW) done=1;
             else if(cls==IDCMP_REFRESHWINDOW) {
-                BeginRefresh(win);
-                (void)cgx_draw(win,rgb,w,h);
-                EndRefresh(win,TRUE);
+                BeginRefresh(view_win);
+                (void)cgx_draw(view_win,rgb,view_w,view_h);
+                EndRefresh(view_win,TRUE);
             }
         }
     }
-    puts("VIEW: closed normally.");rc=0;
-cleanup:
-    if(win) CloseWindow(win);
-    if(screen) UnlockPubScreen("Workbench",screen);
-    if(cgx) CloseLibrary(cgx);
-    if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    puts("VIEW: closed normally.");
+    return 0;
+}
+
+int c790_view_present(const uint8_t *rgb,unsigned w,unsigned h)
+{
+    if(!rgb || !c790_view_open(w,h,0)) return 20;
+    int rc=c790_view_finish(rgb);
+    c790_view_close();
     return rc;
 }
