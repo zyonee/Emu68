@@ -3226,3 +3226,22 @@ Results 1 through 4 indicate missing prerequisites, draw failure, readback
 failure and timing failure respectively. Draw includes source verification
 and the store barrier. Readback is timed separately. If halted, photograph
 the trace and disable the view overlay before a cold power-cycle.
+
+### CM5-U15D alternating boot presentation
+
+Replace c790-boot-native-view with c790-boot-native-half alone. Keep PPC
+off. Cold boot and watch HDMI during the 120-frame trial. Completions
+1,3,...,119 copy slot 0 into private storage. Completions 2,4,...,118
+check slot 1's unused tail and draw the preceding private image. The
+last completion copies slot 1 after bus mastering stops. Verify both
+final copies against the stopped scan after isolation restoration.
+No framebuffer readback or hold delay during this trial. The boot trace
+may overwrite the last image. On halt photograph the trace and remove
+the half overlay before cycling power.
+
+DMAAUDIT expects Native half result=0 drawn=59 and Native copy result=0
+copies=61 verified=2. Half result 1 means prerequisites missing, 2 means
+incomplete or failed verification. max_draw_us includes the slot tail
+scan and store barrier. changes counts consecutive output hash changes.
+A static source can give zero changes. Draw hashes describe CPU output,
+not physical scanout. The test ends before guest startup.

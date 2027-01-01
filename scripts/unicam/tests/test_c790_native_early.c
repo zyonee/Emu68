@@ -135,6 +135,38 @@ static void verify_pair(struct c790_frame_report *r)
     assert(!VIEW(fence) && view.result==1 && !view.drawn);
     r->stopped=1;
 #undef VIEW
+    static uint8_t input[C790_FRAME_SLOT_LEN];
+    struct c790_half_report h={.version=1};
+    struct c790_private_report half={.version=1};
+    const unsigned bytes=r->height*r->stride;
+    for(unsigned i=bytes;i<sizeof input;++i)
+        input[i]=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)));
+#define STEP() c790_half_step(input,r,private_data,&half,display,screen,view_ticks,1000000,fence,&h)
+    r->run_completed=2;
+    assert(!STEP());
+    for(unsigned n=1;n<=120;++n) {
+        r->run_completed=n;
+        if((n&1) || n==120)
+            for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n>=119?n-119:n));
+        if(n==2) {
+            input[sizeof input-1]^=1;
+            assert(!STEP() && !h.drawn);
+            input[sizeof input-1]^=1;
+            private_data[0]^=1;
+            assert(!STEP() && !h.drawn);
+            private_data[0]^=1;
+        }
+        assert(STEP());
+        assert(!STEP());
+        if(!(n&1) && n<120)
+            assert(h.last_hash==c790_preview_hash(display,640,240,640));
+    }
+    assert(h.drawn==59 && h.changes && half.count==61 && h.max_draw_us==123);
+    --h.drawn;
+    assert(!c790_half_verify(private_data,r,&half,&h));
+    ++h.drawn;
+    assert(c790_half_verify(private_data,r,&half,&h) && half.verified==2);
+#undef STEP
     v.verified=0;private_data[C790_FULL_CAP+1]^=1;
     assert(!c790_private_verify(private_data,r,&v) && v.verified==1);
     private_data[C790_FULL_CAP+1]^=1;v.verified=0;r->hash^=1;
@@ -202,6 +234,7 @@ int main(void)
             assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?110u:5u));
         }
     }
+    puts("CM5-U15D: 120 completions, 61 copies, 59 draws, order, tail, source and final pair passed");
     puts("CM5-U15C: stopped pair presentation, timing, source and readback corruption rejection passed");
     puts("CM5-U15B: 120 alternating copies, final BME off, late ACK, failed copy, private and stopped hash mismatch passed");
     puts("CM5-U15A.4: FS rejection evidence at frame 384, 8, 120 and 1200 native early-queued frames, both geometries and initial counter seeds, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");

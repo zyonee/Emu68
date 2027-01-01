@@ -1,0 +1,23 @@
+/dts-v1/;
+/plugin/;
+/* Opt-in native boot-only capture with the existing isolated aperture.
+ * No runtime CSI owner, half-rate boot display, no shared-aperture DMA. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                unicam-mem = <0 0x00800000>;
+                c790-dma-test = <1>;
+                c790-isolation-test = <1>;
+                c790-dma-path-test = <1>;
+                c790-boot-preflight = <1>;
+                c790-aperture-negative = <1>;
+                c790-boot-frame = <1>;
+                c790-boot-native-early = <1>;
+                c790-boot-native-copy = <1>;
+                c790-boot-native-half = <1>;
+            };
+        };
+    };
+};

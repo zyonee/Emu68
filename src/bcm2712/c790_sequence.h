@@ -15,15 +15,14 @@ struct c790_sequence_report {
     uint32_t version,result,captured,shown,width,height,distinct;
     uint32_t max_copy_us,max_blit_us,first_hash,last_hash;
 };
-static inline int c790_snapshot_copy(const volatile uint8_t *src,
-    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash,unsigned full)
+static inline int c790_snapshot_tail(const volatile uint8_t *src,
+    const struct c790_frame_report *f)
 {
-    if(!src || !dst || !hash || !f || f->length!=C790_FRAME_SLOT_LEN ||
+    if(!src || !f || f->length!=C790_FRAME_SLOT_LEN ||
        !((f->width==720u && (f->height==576u||f->height==577u)) ||
          (f->width==800u && (f->height==600u||f->height==601u))) ||
        f->stride!=((f->width*3u+15u)&~15u) ||
        (uint64_t)f->stride*f->height>f->length) return 0;
-    unsigned w=f->width/2u,h=(f->height+1u)/2u;
     /* The unused slot tail must retain the original fill pattern.
      * Aligned Normal-memory reads, in the same endian-independent order
      * as the byte path. Never read beyond the slot or across a row. */
@@ -36,6 +35,13 @@ static inline int c790_snapshot_copy(const volatile uint8_t *src,
     }
     for(;i<f->length;++i)
         if(src[i]!=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)))) return 0;
+    return 1;
+}
+static inline int c790_snapshot_copy(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash,unsigned full)
+{
+    if(!dst || !hash || !c790_snapshot_tail(src,f)) return 0;
+    unsigned w=f->width/2u,h=(f->height+1u)/2u;
     uint32_t v=2166136261u;
     if(full) {
         /* Both qualified widths have no row padding. Copy full BGR888

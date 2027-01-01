@@ -7,13 +7,14 @@
 struct c790_private_report {
     uint32_t version,result,count,max_us,hash[2],verified;
 };
-static inline int c790_private_verify(const uint8_t *data,
-    const struct c790_frame_report *f,struct c790_private_report *p)
+static inline int c790_private_check(const uint8_t *data,
+    const struct c790_frame_report *f,struct c790_private_report *p,unsigned draws)
 {
     if(!data || f->version!=10 || f->result!=C790_FRAME_PASS ||
        !f->muted || !f->stopped || f->guards || f->first_tail_changed ||
        f->second_tail_changed || !c790_run_export_ok(f) ||
-       f->length!=C790_FRAME_SLOT_LEN || p->count!=f->run_completed ||
+       f->length!=C790_FRAME_SLOT_LEN || draws>f->run_completed ||
+       p->count!=f->run_completed-draws ||
        !p->max_us || p->verified || f->stride!=f->width*3u ||
        (f->width!=720 && f->width!=800)) return 0;
     unsigned bytes=f->stride*f->height;
@@ -29,6 +30,57 @@ static inline int c790_private_verify(const uint8_t *data,
         ++p->verified;
     }
     return 1;
+}
+static inline int c790_private_verify(const uint8_t *data,
+    const struct c790_frame_report *f,struct c790_private_report *p)
+{
+    return c790_private_check(data,f,p,0);
+}
+
+/* Odd completions copy slot 0. Even completions validate the slot 1
+ * tail and draw the previous private image. Copy both final slots for
+ * comparison against the stopped scan. No framebuffer reads in flight. */
+struct c790_half_report {
+    uint32_t version,result,drawn,max_draw_us,changes,last_hash,width,height;
+};
+static inline int c790_half_step(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *data,struct c790_private_report *p,
+    volatile uint8_t *dst,struct c790_preview_report screen,
+    uint64_t (*ticks)(void),uint32_t freq,void (*barrier)(void),
+    struct c790_half_report *h)
+{
+    const unsigned i=f->run_completed;
+    if(!i || i>C790_NATIVE_MEDIUM_FRAMES || !data || !dst || !freq ||
+       p->count!=(i>>1) || h->drawn!=(i-1u)/2u) return 0;
+    uint64_t start=ticks();
+    if((i&1u) || i==C790_NATIVE_MEDIUM_FRAMES) {
+        unsigned n=!(i&1u);
+        if(!c790_snapshot_copy(src,f,data+n*C790_FULL_CAP,&p->hash[n],1)) return 0;
+        barrier();
+        uint32_t us=c790_run_us(ticks()-start,freq);
+        if(!us) return 0;
+        if(us>p->max_us) p->max_us=us;
+        ++p->count;
+    } else {
+        if(!c790_snapshot_tail(src,f) ||
+           !c790_live_draw(data,f->width,f->height,p->hash[0],dst,&screen)) return 0;
+        barrier();
+        uint32_t us=c790_run_us(ticks()-start,freq);
+        if(!us) return 0;
+        if(us>h->max_draw_us) h->max_draw_us=us;
+        if(h->drawn && h->last_hash!=screen.dst_hash) ++h->changes;
+        h->last_hash=screen.dst_hash;
+        ++h->drawn;
+    }
+    return 1;
+}
+static inline int c790_half_verify(const uint8_t *data,
+    const struct c790_frame_report *f,struct c790_private_report *p,
+    const struct c790_half_report *h)
+{
+    return h->drawn==C790_NATIVE_MEDIUM_FRAMES/2u-1u && h->max_draw_us &&
+        f->run_completed==C790_NATIVE_MEDIUM_FRAMES &&
+        c790_private_check(data,f,p,h->drawn);
 }
 /* Only called after isolation restoration and stopped-slot verification. */
 struct c790_view_report {
