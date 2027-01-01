@@ -3546,3 +3546,65 @@ switch, CSI capture or display-list writes are made by the probe.
 This cannot qualify games that do not use normal Intuition screen
 management. It also cannot prove that the selected HVS list has
 latched for scanout or that the buffer or receiver is safe to use.
+
+### CM5-U17A: bounded D0 HVS static presentation
+
+U16G passed a real MultiView native screen excursion and return to
+RTG (505 polls, 102 samples, one ready/revoke edge, no unknown HVS
+owners; final ready=0 and fresh Workbench baseline armed).
+
+DISPLAYTEST is the first actual guest HVS presentation experiment,
+not a new capture mode. No kernel or overlay change is required.
+Start on the foreground 1920x1080 32-bit VideoCore Workbench after
+the validated native full-rate boot. No PPC, runtime capture or
+legacy Unicam. Do not start other applications, switch screens,
+reset, or interrupt this diagnostic while active. No INIT is needed.
+
+After validating the existing reservation, PCIe mapping, stopped
+boot report, both slot hashes and every guard, the probe prepares
+a static 640x480 BGR888 pattern (white, yellow, cyan, green,
+magenta, red, blue, black) at 0x3b410000 in the upper, excluded
+portion of the eight MiB boot reservation. No capture slot is
+modified. Each pattern word is checked before list publication.
+The tested layout is D0 version 0x2454, HDMI0 HVS CH0 1920x1080,
+the known 0x200 RTG unity plane (0x480cc007, 32-bit BGR ordering,
+origin zero and framebuffer inside vc4-mem) and the separate
+0x280 END-only list. This does not support arbitrary card builds
+or modes.
+
+The probe owns a temporary PAL screen, opened behind Workbench.
+With RTG selected and the original blank words saved, it writes
+only nine words in the driver's dormant blank-list reservation
+(first END retained until the complete body and terminal END
+have passed readback). It uses the same unity-plane layout and
+UPM slot as the mutually exclusive RTG plane, with BGR888 format
+and no scaling or cursor plane. It never writes the HVS head,
+channel control, RTG list, HDMI clocks/timings, RP1 or PCIe
+configuration. Normal Intuition ScreenToFront causes
+VideoCore.card to select the blank list. For 250 DOS ticks
+(about five seconds) verify the selected list and advancing HVS
+frame counter. A photograph/visual observation is still required:
+the frame counter and programmed list are not proof of actual
+pixels on the monitor.
+
+Return to Workbench, close the private PAL screen and require
+the expected RTG list across four sampled frame-counter advances.
+Then invalidate the experimental list (END first), restore all
+saved words and verify readback. The HVS context word may be
+changed by hardware during scanout. A dropped write before
+publication can be rolled back if the inactive list is still
+identifiable. Uncertain restoration preserves the reserved
+pattern and rejects the test: cold power-cycle instead of
+reusing potentially referenced storage. After successful list
+restoration (or if no list write occurred), replace the pattern
+with the original guard fill and recheck all guards, both
+capture hashes and PCIe mapping. No reboot is needed following
+a fully successful test.
+
+This manually bounded diagnostic temporarily borrows a known
+driver-private list, without synchronization with a cooperating
+RTG driver API. It is not safe to treat as a production ownership
+interface or abandon mid-run. It tests unity geometry, scanout
+of the reserved physical address, BGR order and RTG restoration;
+it does not yet show live native Amiga video or implement
+arbitrary screen following.

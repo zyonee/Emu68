@@ -72,6 +72,97 @@ static int CloseScreen(struct Screen *s){assert(!held && opened && s==&pal);open
 #include "../amiga/c790_settle.inc"
 #include "../amiga/c790_policy.inc"
 #include "../amiga/c790_follow.inc"
+static unsigned forbidden;
+static void Forbid(void){assert(!forbidden && !held);forbidden=1;}
+static void Permit(void){assert(forbidden);forbidden=0;}
+#include "../amiga/c790_present.inc"
+
+static unsigned present_fault,present_writes,present_valid,present_seen;
+static uint32_t present_saved[9],present_list[9];
+static uint32_t present_read(uint32_t addr)
+{
+    if(addr==C790_HVS_BASE) return present_fault==1?0x2453u:0x2454u;
+    if(addr==C790_PRESENT_CTRL) return present_fault==2?0:((1919u<<16)|1079u);
+    if(addr==C790_PRESENT_HEAD) {
+        if(present_fault==3) return 0x300u;
+        if(ib.FirstScreen==&pal && present_fault!=7) {
+            present_seen=1;
+            return C790_HVS_BLANK_HEAD;
+        }
+        if(present_seen && present_fault==8) return C790_HVS_BLANK_HEAD;
+        return C790_HVS_RTG_HEAD;
+    }
+    if(addr==C790_PRESENT_STATUS)
+        return (present_fault==9 || (present_seen && present_fault==10))?0:(delays&63u)<<16;
+    if(addr>=C790_PRESENT_BLANK && addr<C790_PRESENT_BLANK+36u) {
+        unsigned i=(addr-C790_PRESENT_BLANK)/4u;
+        if(i==4 && present_seen && present_valid) present_list[i]=0x1234u;
+        if(i==6 && present_seen && present_fault==11) present_list[i]=0x9876u;
+        return present_list[i];
+    }
+    switch(addr-C790_PRESENT_RTG) {
+        case 0:return present_fault==4?0x480cc005u:0x480cc007u;
+        case 4:return 0;
+        case 12:return (1079u<<16)|1919u;
+        case 20:return 0;
+        case 24:return present_fault==5?0x3b410000u:0x3c000000u;
+        case 28:return 7680u;
+    }
+    assert(!"unapproved register read");return 0;
+}
+static void present_write(uint32_t addr,uint32_t value)
+{
+    assert(forbidden && addr>=C790_PRESENT_BLANK && addr<C790_PRESENT_BLANK+36u &&
+           !(addr&3u) && present_read(C790_PRESENT_HEAD)==C790_HVS_RTG_HEAD);
+    unsigned i=(addr-C790_PRESENT_BLANK)/4u;
+    ++present_writes;
+    if(present_fault==6 && present_writes==3) return;
+    if(!i && value==C790_PRESENT_CTL) {
+        assert(present_writes==9 && present_list[8]==C790_PRESENT_END &&
+               present_list[6]==C790_PRESENT_ADDR && present_list[7]==1920u &&
+               present_list[1]==((300u<<16)|640u));
+        present_valid=1;
+    } else {
+        if(!i) {assert(value==C790_PRESENT_END);present_valid=0;}
+        else assert(present_list[0]==C790_PRESENT_END);
+    }
+    if(present_fault==12 && present_writes==10) return;
+    present_list[i]=value;
+}
+static void test_present(void)
+{
+    const struct c790_present_io io={present_read,present_write,0x3c000000u,0x01000000u};
+    static const unsigned rgb[]={7,6,3,2,5,4,1,0};
+    for(unsigned i=0;i<C790_PRESENT_BYTES;i+=4u) {
+        uint32_t v=c790_present_word(i);
+        for(unsigned b=0;b<4;++b) {
+            unsigned p=i+b;
+            unsigned want=(rgb[(p%1920u)/240u]&(1u<<(p%3u)))?255u:0;
+            assert(((v>>(8u*b))&255u)==want);
+        }
+    }
+    for(present_fault=0;present_fault<=13;++present_fault) {
+        unsigned safe=0;
+        scenario=fault=delays=present_seen=present_valid=present_writes=0;
+        ib.FirstScreen=&wb;
+        for(unsigned i=0;i<9;++i) present_saved[i]=present_list[i]=i?0xabc00000u+i:C790_PRESENT_END;
+        if(present_fault==13) present_saved[0]=present_list[0]=0x480cc007u;
+        assert(c790_screen_present(&io,&safe)==(present_fault?20:0));
+        assert(!held && !forbidden && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(delays<500);
+        const int retained=present_fault==8 || present_fault==10 || present_fault==11 || present_fault==12;
+        assert(safe==!retained);
+        if(safe) {
+            assert(!present_valid);
+            for(unsigned i=0;i<9;++i) assert(present_list[i]==present_saved[i]);
+        }
+        if((present_fault>=1 && present_fault<=5) || present_fault==9 || present_fault==13)
+            assert(!present_writes);
+        if(!present_fault) assert(present_writes==18 && present_seen);
+    }
+    present_fault=0;
+    puts("CM5-U17A: BGR pattern, exact D0/RTG gates, dormant list publication, frame advances, partial rollback, ownership drift and retained-buffer containment passed");
+}
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
 {
@@ -439,6 +530,7 @@ int main(void)
     test_owner_integration();
     test_follow_policy();
     test_follow_integration();
+    test_present();
     puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");

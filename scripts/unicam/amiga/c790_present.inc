@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: MIT
+ * AI-generated with OpenAI ChatGPT under the direction of Bjorn Hutmacher.
+ * One private PAL excursion; VideoCore.card alone selects the HVS head.
+ */
+#include "c790_hvs_present.h"
+static unsigned present_counter(const struct c790_present_io *io)
+{
+    return (io->read(C790_PRESENT_STATUS)>>16)&63u;
+}
+static unsigned present_drain(struct Screen *wb,struct Screen *pal,
+    const struct c790_present_io *io)
+{
+    unsigned count=0,last=0;
+    for(unsigned n=0;n<100u;++n) {
+        if(front_sample(wb,pal)==FRONT_WB && c790_present_rtg(io)) {
+            const unsigned v=present_counter(io);
+            if(count==0 || v!=last) ++count;
+            last=v;
+            if(count>=5u) return count-1u; /* four observed advances */
+        } else count=0;
+        Delay(1);
+    }
+    return 0;
+}
+int c790_screen_present(const struct c790_present_io *io,unsigned *safe)
+{
+    struct Screen *wb=NULL,*pal=NULL;
+    struct c790_present_state s={0};
+    unsigned stage=1,selected=0,held=0,advances=0,drained=0,restored=0;
+    if(!safe) return 20;
+    *safe=1; /* no list write yet */
+    if(!io || !io->read || !io->write) return 20;
+    IntuitionBase=(struct IntuitionBase *)OpenLibrary("intuition.library",39);
+    GfxBase=(struct GfxBase *)OpenLibrary("graphics.library",39);
+    cgx=OpenLibrary("cybergraphics.library",41);
+    if(!IntuitionBase || !GfxBase || !cgx) goto out;
+    stage=2;
+    wb=LockPubScreen("Workbench");
+    if(!wb || !wb->RastPort.BitMap || front_sample(wb,NULL)!=FRONT_WB ||
+       !cgx_attr(wb->RastPort.BitMap,0x80000008u) ||
+       wb->Width!=1920 || wb->Height!=1080 || !c790_present_rtg(io)) goto out;
+    stage=3;
+    pal=OpenScreenTags(NULL,SA_Type,CUSTOMSCREEN,SA_Behind,TRUE,
+        SA_DisplayID,(ULONG)(PAL_MONITOR_ID|HIRES_KEY),SA_Width,640,
+        SA_Height,256,SA_Depth,3,SA_Quiet,TRUE,SA_ShowTitle,FALSE,TAG_DONE);
+    if(!pal || GetVPModeID(&pal->ViewPort)!=(PAL_MONITOR_ID|HIRES_KEY) ||
+       !pal->RastPort.BitMap || cgx_attr(pal->RastPort.BitMap,0x80000008u)) goto out;
+    /* Native output itself is blue, distinct from the injected bars. */
+    SetRGB4(&pal->ViewPort,0,0,0,15);
+    if(!present_drain(wb,pal,io)) goto out;
+    stage=4;
+    if(front_sample(wb,pal)!=FRONT_WB) goto out;
+    Forbid();
+    const int begun=c790_present_begin(io,&s);
+    Permit();
+    if(s.touched) *safe=0;
+    if(!begun) goto out;
+    stage=5;
+    ScreenToFront(pal);
+    for(unsigned n=0;n<100u;++n) {
+        if(front_sample(wb,pal)==FRONT_PAL && c790_present_selected(io,&s)) {
+            selected=1;break;
+        }
+        Delay(1);
+    }
+    if(!selected) goto out;
+    stage=6;
+    unsigned prev=present_counter(io);
+    for(;held<250u;++held) {
+        if(front_sample(wb,pal)!=FRONT_PAL || !c790_present_selected(io,&s))
+            goto out;
+        const unsigned f=present_counter(io);
+        if(f!=prev) ++advances;
+        prev=f;
+        Delay(1);
+    }
+    if(advances<4u || front_sample(wb,pal)!=FRONT_PAL ||
+       !c790_present_selected(io,&s)) goto out;
+    stage=0;
+out:
+    if(pal && front_sample(wb,pal)==FRONT_PAL) ScreenToFront(wb);
+    if(pal) {
+        if(!CloseScreen(pal)) stage=7;
+        pal=NULL;
+    }
+    if(s.touched) {
+        drained=present_drain(wb,NULL,io);
+        if(drained && front_sample(wb,NULL)==FRONT_WB) {
+            Forbid();
+            restored=c790_present_restore(io,&s,drained);
+            Permit();
+        }
+        *safe=restored;
+        if(!restored) stage=8;
+    }
+    if(wb) UnlockPubScreen("Workbench",wb);
+    if(cgx) CloseLibrary(cgx);
+    if(GfxBase) CloseLibrary((struct Library *)GfxBase);
+    if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
+    cgx=NULL;GfxBase=NULL;IntuitionBase=NULL;
+    printf("DISPLAYTEST result=%u touched=%03x published=%u selected=%u hold_ticks=%u frame_advances=%u drained=%u restored=%u safe=%u\n",
+           stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
+    return stage?20:0;
+}

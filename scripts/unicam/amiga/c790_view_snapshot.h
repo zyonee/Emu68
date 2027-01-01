@@ -209,6 +209,8 @@ static inline int c790_view_prepare(uint8_t *rgb,size_t capacity,
 }
 /* One preview session per probe process. Open without activation for
  * the bounded between-descriptor drawing experiment. */
+struct c790_present_io;
+int c790_screen_present(const struct c790_present_io *io,unsigned *safe);
 int c790_screen_test(void);
 int c790_screen_watch(void);
 int c790_screen_watch_link(c790_link_sample_fn link);
