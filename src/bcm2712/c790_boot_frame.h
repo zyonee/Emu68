@@ -51,7 +51,7 @@ struct c790_frame_mem {
     unsigned concurrent_copy; /* isolated boot trial, completed disjoint slot only */
     unsigned endurance; /* explicit 240-frame trial, requires pipeline */
     struct c790_rearm_sweep *sweep; /* optional isolated timing experiment */
-    unsigned native_early; /* isolated native capture-only endurance */
+    unsigned native_early; /* 1 capture only, 2 private snapshots */
     void (*native_note)(const char *,const struct c790_frame_report *,
                         const struct c790_fs_reject *);
 };
@@ -475,6 +475,7 @@ static inline int c790_native_early_run(const struct c790_phy_ops *o,
     const struct c790_frame_mem *m=c->mem;
     const uint32_t b=C790_CSI,fs=1u,fe=0x10u,ack=C790_FE_ACK;
     const unsigned target=c790_run_target(r->version);
+    if(m->native_early==2 && (r->version!=10 || !m->snapshot || !m->barrier)) return 0;
     if(r->version!=8u && r->version!=9u && r->version!=10u) return 0;
     const uint64_t base[2]={(0x1000000000ULL+cap->base+C790_CAP_OFF)>>4,
         (0x1000000000ULL+cap->base+C790_FRAME_SLOT2_OFF)>>4};
@@ -600,10 +601,27 @@ static inline int c790_native_early_run(const struct c790_phy_ops *o,
         if(o->read(b)&(ack|fe|C790_ERRORS)) return 0;
         const uint64_t after=c790_native_pointer(o);
         if(after!=end && (after<next || after>=next+span)) return 0;
+        /* Only the opposite slot is armed. No descriptor for this
+         * completed slot can be submitted until the copy returns. */
+        if(m->native_early==2) {
+            r->run_fault=120;
+            if(r->run_attempt!=r->run_completed+1 || !c790_frame_mapping(c,1))
+                return 0;
+            m->barrier();
+            if(!m->snapshot((i&1u)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF,r)) return 0;
+            r->run_fault=121;
+            if(!c790_frame_mapping(c,1) || o->read(b)&(ack|fe|C790_ERRORS) ||
+               !c790_native_deadline(m,freq,start,now)) return 0;
+        }
     }
     r->run_fault=8;
     if(!c790_run_idle(c) || !c790_run_pointer(o,previous_end) ||
        o->read(b+0x38u)!=previous_debug || !c790_burst_quiesce(c)) return 0;
+    if(m->native_early==2) {
+        r->run_fault=122;
+        m->barrier();
+        if(!m->snapshot(C790_FRAME_SLOT2_OFF,r) || !c790_frame_window(c,0)) return 0;
+    }
     r->run_fault=0;
     return 1;
 }
@@ -618,9 +636,11 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->concurrent_copy && (!c->mem->present || !c->mem->snapshot ||
                                    c->mem->snapshot_period!=1u)) return 0;
     if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
-    if(c->mem->native_early && (c->mem->snapshot || c->mem->present ||
+    if(c->mem->native_early && (c->mem->native_early>2 ||
+       (c->mem->native_early==2 ? (!c->mem->snapshot || c->mem->snapshot_period!=1)
+                                : !!c->mem->snapshot) || c->mem->present ||
        c->mem->concurrent_copy || c->mem->endurance || c->mem->sweep)) return 0;
-    r->version=c->mem->native_early?8u:c->mem->endurance?7u:6u;
+    r->version=c->mem->native_early==2?10u:c->mem->native_early?8u:c->mem->endurance?7u:6u;
     const unsigned target=c790_run_target(r->version);
     struct c790_rearm_sweep *sweep=c->mem->sweep;
     if(sweep) {
@@ -811,7 +831,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=m->native_early?8u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=m->native_early==2?10u:m->native_early?8u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;

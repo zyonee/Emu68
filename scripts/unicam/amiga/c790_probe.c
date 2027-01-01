@@ -639,6 +639,15 @@ static int dma_audit(void)
         }
     }
     dump_prop(key,"c790-boot-native-early",0);
+    {
+        ULONG n=0;
+        const unsigned char *v=property(key,"c790-native-copy-result",&n);
+        if(v && n==28 && c790_dma_be32(v)==1)
+            printf("Native copy result=%lu copies=%lu max_us=%lu hash=%08lx/%08lx verified=%lu\n",
+                (unsigned long)c790_dma_be32(v+4),(unsigned long)c790_dma_be32(v+8),
+                (unsigned long)c790_dma_be32(v+12),(unsigned long)c790_dma_be32(v+16),
+                (unsigned long)c790_dma_be32(v+20),(unsigned long)c790_dma_be32(v+24));
+    }
     dump_prop(key,"c790-boot-frame",0);
     {
         ULONG n;
@@ -2309,7 +2318,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U15A.4");
+    puts("C790Probe CM5-U15B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

@@ -3193,3 +3193,23 @@ FE/ACK, 113 line delta, 114 frame delta, 115 pointer range,
 No extra CSI reads in the loop. Preserve the 1200-frame target,
 stop/mute, aperture checks and fatal halt. Photograph the CM5 trace
 if halted and disable the overlay before recovery.
+
+### CM5-U15B — native private snapshots
+
+The U15A.4 hardware run completed 1200 frames with 1199 intervals
+of 19574–19583 us. The earlier frame-start rejection remains
+unexplained. Keep its diagnostics and independent capture-only mode.
+For the new experiment replace c790-boot-native-early with the single
+combined c790-boot-native-copy overlay. No display or guest restart.
+Report 10 plus Native copy result=0 copies=120 verified=2 expected.
+
+Copy completed full BGR888 pixels into two alternating kernel buffers
+before requeue. The first 119 copies overlap only with the opposite
+armed slot. The final copy follows BME disable. Verify each tail
+during copy, then rehash the last pair against the private copy hashes
+and stopped full-slot scans after PCIe restoration. Free before guest
+startup. Copy result 1 means not ready, 2 allocation failure, 3 incomplete
+or failed verification. Fault 120 is an in-stream copy or ownership
+failure, 121 post-copy deadline/status/mapping, 122 final copy.
+Cold power-cycle for testing. If halted photograph the HDMI trace and
+disable the copy overlay on the SD card before recovery.

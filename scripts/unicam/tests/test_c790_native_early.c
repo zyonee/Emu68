@@ -87,6 +87,42 @@ static void write_csi(uint32_t a,uint32_t v)
     assert((a==C790_CSI+0x34 && v==C790_FRAME_SLOT_LEN>>4) ||
            (a==C790_CSI+0x30 && v==stride) || (a==C790_CSI+0x3c && v==1u));
 }
+#include "../../../src/bcm2712/c790_native_snapshot.h"
+static unsigned copies,inject;
+static void fence(void){}
+static int copy_slot(unsigned slot,const struct c790_frame_report *r)
+{
+    assert(slot==((copies&1u)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF));
+    ++copies;
+    assert(completed==copies && r->run_completed==copies);
+    if(copies==target) assert(!(cmd&4u) && queued==copies);
+    else assert((cmd&4u) && queued==copies+1 && !(status&C790_FE_ACK));
+    if(inject==2 && copies==32) status|=C790_FE_ACK;
+    return !(inject==1 && copies==32) && !(inject==3 && copies==target);
+}
+static uint8_t private_data[C790_FULL_CAP*2u];
+static void verify_pair(struct c790_frame_report *r)
+{
+    struct c790_private_report v={.version=1,.count=120,.max_us=100};
+    r->stopped=r->muted=1;
+    for(unsigned n=0;n<2;++n) {
+        uint32_t h=2166136261u;
+        unsigned i=0;
+        for(;i<r->stride*r->height;++i) {
+            uint8_t b=(uint8_t)(i+n);
+            private_data[n*C790_FULL_CAP+i]=b;
+            h=(h^b)*16777619u;
+        }
+        v.hash[n]=h;
+        for(;i<r->length;i+=4) h=c790_frame_hash_word(h,C790_CAP_FILL);
+        if(n) r->hash=h; else r->run_slot0_hash=h;
+    }
+    assert(c790_private_verify(private_data,r,&v) && v.verified==2);
+    v.verified=0;private_data[C790_FULL_CAP+1]^=1;
+    assert(!c790_private_verify(private_data,r,&v) && v.verified==1);
+    private_data[C790_FULL_CAP+1]^=1;v.verified=0;r->hash^=1;
+    assert(!c790_private_verify(private_data,r,&v));
+}
 int main(void)
 {
     struct c790_iso_ops iso={.read=rd_iso,.command=get_cmd,.set_command=set_cmd,
@@ -121,6 +157,21 @@ int main(void)
             if(version==10 && seed) assert((r.run_last_debug&0xffffu)<(uint32_t)(target*height) &&
                 (r.run_last_debug>>16)==124u);
             r.result=C790_FRAME_PASS;assert(!c790_frame_export_ok(&r));
+            if(version==10) {
+                verify_pair(&r);
+                struct c790_frame_mem m=mem;
+                m.native_early=2;m.snapshot=copy_slot;m.barrier=fence;m.snapshot_period=1;
+                c.mem=&m;
+                for(inject=0;inject<4;++inject) {
+                    copies=queued=completed=phase=0;clock_us=0;cmd=0x142;
+                    lo=end(1);status=C790_FE_ACK|0x10u;
+                    c.capture.debug=debug;c.capture.status=status;
+                    r=(struct c790_frame_report){.version=10,.run_prepared=1};
+                    assert(c790_native_early_run(&phy,&c,freq())==!inject);
+                    assert(copies==((inject==1 || inject==2)?32u:120u));
+                    assert(r.run_fault==(inject?119u+inject:0u));
+                }
+            }
         } else if(fault>=7) {
             assert(r.run_fault==104u+fault && r.run_completed==fault_frame &&
                    queued==fault_frame+1u && c.reject.poll==2 &&
@@ -134,5 +185,6 @@ int main(void)
             assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?110u:5u));
         }
     }
+    puts("CM5-U15B: 120 alternating copies, final BME off, late ACK, failed copy, private and stopped hash mismatch passed");
     puts("CM5-U15A.4: FS rejection evidence at frame 384, 8, 120 and 1200 native early-queued frames, both geometries and initial counter seeds, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");
 }

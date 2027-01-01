@@ -1495,6 +1495,7 @@ extern void mmu_unmap(uintptr_t virt, uintptr_t length);
 #include "c790_boot_restart.h"
 #include "c790_preview.h"
 #include "c790_sequence.h"
+#include "c790_native_snapshot.h"
 #include "c790_live_preview.h"
 extern void dt_rem_property(of_node_t *,of_property_t *);
 
@@ -1767,6 +1768,27 @@ static void c790_latch_delay(unsigned ticks)
     /* Existing diagnostic delays use full 50 Hz DOS ticks. */
     while(ticks--) bcm2712_udelay(20000u);
 }
+static bool c790_private_requested;
+static uint8_t *c790_private_data;
+static struct c790_private_report c790_private;
+static int c790_private_copy(unsigned slot,const struct c790_frame_report *f)
+{
+    const unsigned n=c790_private.count&1u;
+    if(!c790_private_data || c790_private.count>=C790_NATIVE_MEDIUM_FRAMES ||
+       f->run_completed!=c790_private.count+1 ||
+       slot!=(n?C790_FRAME_SLOT2_OFF:C790_CAP_OFF)) return 0;
+    const volatile uint8_t *src=(const volatile uint8_t *)(uintptr_t)
+        BCM2712_PA_TO_UNCACHED_KVA(C790_PATH_BASE+slot);
+    uint64_t start=bcm2712_cntpct();
+    if(!c790_snapshot_copy(src,f,c790_private_data+n*C790_FULL_CAP,
+                           &c790_private.hash[n],1)) return 0;
+    dsb();
+    uint32_t us=c790_run_us(bcm2712_cntpct()-start,bcm2712_cntfrq());
+    if(!us) return 0;
+    if(us>c790_private.max_us) c790_private.max_us=us;
+    ++c790_private.count;
+    return 1;
+}
 static void c790_native_note(const char *phase,const struct c790_frame_report *r,
                              const struct c790_fs_reject *f)
 {
@@ -1815,13 +1837,13 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
     if(c790_frame_requested) {
         const struct c790_frame_mem m={c790_frame_read,c790_frame_write,c790_path_barrier,
             c790_frame_ticks,c790_frame_frequency,
-            c790_live_data?c790_live_snapshot:
+            c790_private_requested?c790_private_copy:c790_live_data?c790_live_snapshot:
                 (c790_sequence_data?c790_sequence_snapshot:0),
-            c790_live_data?1u:5u,
+            (c790_private_requested || c790_live_data)?1u:5u,
             c790_live_data?c790_live_present:0,
             c790_live_data && c790_pipeline,
             c790_live_data && c790_endurance,
-            c790_sweep_requested?&c790_sweep:0,c790_native_early,
+            c790_sweep_requested?&c790_sweep:0,c790_private_requested?2u:c790_native_early,
             c790_native_early?c790_native_note:0};
         if(c790_native_early) kprintf("[C790] Native: bridge, PHY and four-frame burst\n");
         if(!c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) ||
@@ -1877,6 +1899,8 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
+    c790_private_requested=c790_iso_marker(node,"c790-boot-native-copy");
+    c790_private=(struct c790_private_report){.version=1,.result=1};
     c790_native_early=c790_iso_marker(node,"c790-boot-native-early");
     c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
     c790_endurance=c790_pipeline && c790_iso_marker(node,"c790-boot-endurance");
@@ -1892,7 +1916,7 @@ static void c790_iso_boot(void)
     c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
-    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?8u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_private_requested?10u:c790_native_early?8u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1910,7 +1934,8 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_native_early && (!path || !c790_frame_requested || live ||
+    if((c790_private_requested && !c790_native_early) ||
+       (c790_native_early && (!path || !c790_frame_requested || live ||
             c790_restart_requested || c790_sweep_requested ||
             dt_find_property(node,"c790-boot-preview") ||
             dt_find_property(node,"c790-boot-sequence") ||
@@ -1976,9 +2001,17 @@ static void c790_iso_boot(void)
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
         if(c790_early_logo) bcm2712_boot_trace_start(true);
-        kprintf("[C790] U15A.4: 1200-frame native trial\n");
+        if(c790_private_requested) kprintf("[C790] U15B: 120 private snapshots\n");
+        else kprintf("[C790] U15A.4: 1200-frame native trial\n");
     }
 #endif
+    if(c790_private_requested) {
+        if(!c790_path_layout(node)) goto report;
+        c790_private.result=2;
+        c790_private_data=tlsf_malloc(tlsf,2u*C790_FULL_CAP);
+        if(!c790_private_data) goto report;
+        c790_private.result=3;
+    }
     {
         const uint32_t selector=c790_iso_mmio_read(PCIE_EXT_CFG_INDEX);
         c790_iso_ep=pcie2_map_conf(1,0,0);
@@ -2052,6 +2085,18 @@ report:
             kprintf("[C790] FATAL: PCIe restore unverified. Power off.\n");
         for(;;) __asm__ volatile("wfe");
     }
+    if(c790_private_data) {
+        if(r.result==C790_ISO_PASS && r.command_before==r.command_after &&
+           c790_iso_equal(r.before,r.after) &&
+           c790_private_verify(c790_private_data,&c790_frame_report,&c790_private))
+            c790_private.result=0;
+        tlsf_free(tlsf,c790_private_data);
+        c790_private_data=0;
+    }
+    while((p=dt_find_property(node,"c790-native-copy-result"))!=0)
+        dt_rem_property(node,p);
+    if(c790_private_requested)
+        dt_add_property(node,"c790-native-copy-result",&c790_private,sizeof c790_private);
     c790_preview_ready=r.result==C790_ISO_PASS &&
         r.command_before==r.command_after && c790_iso_equal(r.before,r.after) &&
         c790_path_report.result==C790_PATH_PASS &&
