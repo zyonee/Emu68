@@ -3245,3 +3245,16 @@ incomplete or failed verification. max_draw_us includes the slot tail
 scan and store barrier. changes counts consecutive output hash changes.
 A static source can give zero changes. Draw hashes describe CPU output,
 not physical scanout. The test ends before guest startup.
+
+### CM5-U15E same-boot copy comparison
+
+Keep the native-half overlay and U15D display schedule. The 60 in-flight
+copies from slot 0 alternate the reference routine with grouped 64-bit
+loads. Both check the tail and hash the same payload in byte order.
+Slot 1's final copy runs after BME is off and is excluded from both sets.
+The version 2 half report appends reference and grouped count, sum and
+maximum in microseconds followed by fallback count and final copy time.
+Expect 30 samples per path, zero fallbacks, 59 draws and two verified
+private buffers. An unaligned grouped request uses the reference path
+and is counted there. Compare averages and maxima on the CM5. No change
+to the capture deadline, frame count, ownership or draw algorithm.

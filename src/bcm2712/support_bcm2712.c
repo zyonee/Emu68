@@ -1912,7 +1912,7 @@ static void c790_iso_boot(void)
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
     c790_half_requested=c790_iso_marker(node,"c790-boot-native-half");
-    c790_half=(struct c790_half_report){.version=1,.result=1};
+    c790_half=(struct c790_half_report){.version=2,.result=1};
     const bool native_view=c790_iso_marker(node,"c790-boot-native-view");
     struct c790_view_report view={.version=1,.result=1};
     c790_private_requested=c790_iso_marker(node,"c790-boot-native-copy");
@@ -2019,7 +2019,7 @@ static void c790_iso_boot(void)
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
         if(c790_early_logo) bcm2712_boot_trace_start(true);
-        if(c790_half_requested) kprintf("[C790] U15D: alternating copy and display\n");
+        if(c790_half_requested) kprintf("[C790] U15E: native copy A/B\n");
         else if(native_view) kprintf("[C790] U15C: stopped snapshot view\n");
         else if(c790_private_requested) kprintf("[C790] U15B: 120 private snapshots\n");
         else kprintf("[C790] U15A.4: 1200-frame native trial\n");

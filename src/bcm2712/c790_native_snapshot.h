@@ -37,11 +37,56 @@ static inline int c790_private_verify(const uint8_t *data,
     return c790_private_check(data,f,p,0);
 }
 
+/* Read eight independent 64-bit words before consuming their bytes in
+ * order. Both qualified strides are multiples of 16. Keep the last
+ * partial group inside its row, and retain the original unaligned path. */
+static inline int c790_group_copy(const volatile uint8_t *src,
+    const struct c790_frame_report *f,uint8_t *dst,uint32_t *hash)
+{
+    if(!dst || !hash || ((uintptr_t)src|(uintptr_t)dst)&7u ||
+       !c790_snapshot_tail(src,f)) return 0;
+    uint32_t v=2166136261u;
+    for(unsigned y=0;y<f->height;++y) {
+        const volatile c790_preview_u64 *a=(const volatile c790_preview_u64 *)
+            (src+y*f->stride);
+        c790_preview_u64 *b=(c790_preview_u64 *)(dst+y*f->stride);
+        unsigned x=0;
+        for(;f->stride/8u-x>=8u;x+=8u) {
+            uint64_t words[8];
+            words[0]=a[x];    words[1]=a[x+1];
+            words[2]=a[x+2];  words[3]=a[x+3];
+            words[4]=a[x+4];  words[5]=a[x+5];
+            words[6]=a[x+6];  words[7]=a[x+7];
+            for(unsigned k=0;k<8;++k) b[x+k]=words[k];
+            for(unsigned k=0;k<8;++k) {
+                uint64_t word=c790_preview_le64(words[k]);
+                for(unsigned j=0;j<8;++j) {
+                    v=c790_preview_hash_byte(v,(uint8_t)word);
+                    word>>=8;
+                }
+            }
+        }
+        for(;x<f->stride/8u;++x) {
+            uint64_t word=a[x];
+            b[x]=word;
+            word=c790_preview_le64(word);
+            for(unsigned j=0;j<8;++j) {
+                v=c790_preview_hash_byte(v,(uint8_t)word);
+                word>>=8;
+            }
+        }
+    }
+    *hash=v;
+    return 1;
+}
+struct c790_copy_time { uint32_t count,sum_us,max_us; };
 /* Odd completions copy slot 0. Even completions validate the slot 1
  * tail and draw the previous private image. Copy both final slots for
  * comparison against the stopped scan. No framebuffer reads in flight. */
 struct c790_half_report {
     uint32_t version,result,drawn,max_draw_us,changes,last_hash,width,height;
+    struct c790_copy_time timing[2]; /* in-flight slot 0 only */
+    uint32_t fallback,final_us;
 };
 static inline int c790_half_step(const volatile uint8_t *src,
     const struct c790_frame_report *f,uint8_t *data,struct c790_private_report *p,
@@ -55,10 +100,27 @@ static inline int c790_half_step(const volatile uint8_t *src,
     uint64_t start=ticks();
     if((i&1u) || i==C790_NATIVE_MEDIUM_FRAMES) {
         unsigned n=!(i&1u);
-        if(!c790_snapshot_copy(src,f,data+n*C790_FULL_CAP,&p->hash[n],1)) return 0;
+        uint8_t *out=data+n*C790_FULL_CAP;
+        /* Alternate reference and grouped reads on the same slot.
+         * The last copy has BME off and is timed separately. */
+        const unsigned grouped=!n && (p->count&1u);
+        const unsigned aligned=!(((uintptr_t)src|(uintptr_t)out)&7u);
+        if(grouped && aligned) {
+            if(!c790_group_copy(src,f,out,&p->hash[n])) return 0;
+        } else {
+            if(grouped) ++h->fallback;
+            if(!c790_snapshot_copy(src,f,out,&p->hash[n],1)) return 0;
+        }
         barrier();
         uint32_t us=c790_run_us(ticks()-start,freq);
         if(!us) return 0;
+        if(n) h->final_us=us;
+        else {
+            struct c790_copy_time *t=&h->timing[grouped && aligned];
+            ++t->count;
+            t->sum_us+=us;
+            if(us>t->max_us) t->max_us=us;
+        }
         if(us>p->max_us) p->max_us=us;
         ++p->count;
     } else {

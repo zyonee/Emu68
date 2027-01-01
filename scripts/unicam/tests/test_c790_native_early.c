@@ -162,6 +162,9 @@ static void verify_pair(struct c790_frame_report *r)
             assert(h.last_hash==c790_preview_hash(display,640,240,640));
     }
     assert(h.drawn==59 && h.changes && half.count==61 && h.max_draw_us==123);
+    assert(sizeof h==64 && !h.fallback && h.final_us==123);
+    for(unsigned k=0;k<2;k++)
+        assert(h.timing[k].count==30 && h.timing[k].sum_us==3690 && h.timing[k].max_us==123);
     --h.drawn;
     assert(!c790_half_verify(private_data,r,&half,&h));
     ++h.drawn;
@@ -172,8 +175,38 @@ static void verify_pair(struct c790_frame_report *r)
     private_data[C790_FULL_CAP+1]^=1;v.verified=0;r->hash^=1;
     assert(!c790_private_verify(private_data,r,&v));
 }
+static void compare_group(void)
+{
+    static uint64_t raw[C790_FRAME_SLOT_LEN/8+1],ref[C790_FULL_CAP/8+1],out[C790_FULL_CAP/8+1];
+    uint8_t *a=(uint8_t *)raw,*b=(uint8_t *)ref,*d=(uint8_t *)out;
+    for(unsigned g=0;g<4;++g) {
+        struct c790_frame_report f={.width=g<2?720:800,.height=(g<2?576:600)+(g&1),
+            .length=C790_FRAME_SLOT_LEN};
+        f.stride=f.width*3u;
+        unsigned bytes=f.stride*f.height;
+        for(unsigned j=0;j<bytes;++j) a[j]=(uint8_t)((j*179u)^(j>>9));
+        for(unsigned j=bytes;j<f.length;++j) a[j]=(uint8_t)(C790_CAP_FILL>>(8u*(j&3u)));
+        uint32_t u,v;
+        d[bytes]=73;
+        assert(c790_snapshot_copy(a,&f,b,&u,1) && c790_group_copy(a,&f,d,&v));
+        assert(u==v && d[bytes]==73);
+        for(unsigned j=0;j<bytes;++j) assert(a[j]==d[j] && b[j]==d[j]);
+        assert(!c790_group_copy(a+1,&f,d,&v) && !c790_group_copy(a,&f,d+1,&v));
+        a[f.length-1]^=1;
+        assert(!c790_group_copy(a,&f,d,&v));
+        a[f.length-1]^=1;
+        struct c790_half_report h={.drawn=1};
+        struct c790_private_report c={.count=1};
+        struct c790_preview_report screen={0};
+        f.run_completed=3;
+        assert(c790_half_step(a,&f,d+1,&c,display,screen,view_ticks,1000000,fence,&h));
+        assert(h.fallback==1 && h.timing[0].count==1 && !h.timing[1].count && c.hash[0]==u);
+    }
+}
 int main(void)
 {
+    compare_group();
+    puts("CM5-U15E: four grouped-copy geometries, hash, tail, bounds, fallback and timing passed");
     struct c790_iso_ops iso={.read=rd_iso,.command=get_cmd,.set_command=set_cmd,
         .quiet=quiet,.delay=delay};
     const struct c790_phy_ops phy={.read=read_csi,.write=write_csi};
