@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "c790_frame_report.h"
 #include "c790_link_sample.h"
+#include "c790_clock.h"
 
 static inline size_t c790_view_size(unsigned w,unsigned h)
 {
@@ -210,6 +211,7 @@ static inline int c790_view_prepare(uint8_t *rgb,size_t capacity,
 int c790_screen_test(void);
 int c790_screen_watch(void);
 int c790_screen_watch_link(c790_link_sample_fn link);
+int c790_screen_settle(c790_link_sample_fn link,struct c790_clock_sample (*clock)(void));
 int c790_view_open(unsigned w,unsigned h,int background);
 int c790_view_update(const uint8_t *rgb,uint32_t *plotted);
 int c790_view_finish(const uint8_t *rgb);

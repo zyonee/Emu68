@@ -37,6 +37,9 @@ static void Delay(unsigned n){
     if(scenario==3) ib.FirstScreen=delays>=10?&pal:&wb;
     if(scenario==4) ib.FirstScreen=delays>=10 && delays<30?NULL:&wb;
     if(scenario>=6) ib.FirstScreen=delays<30 || delays>=80?&wb:&pal;
+    if(scenario==16 && delays>=10 && delays<25) ib.FirstScreen=NULL;
+    if(scenario==17) ib.FirstScreen=&wb;
+    if(scenario==18) ib.FirstScreen=delays%2?&wb:&pal;
     if(scenario==5) {
         ib.FirstScreen=delays<10?&wb:&pal;
         pal.Width=640+(delays/6)%2;
@@ -61,6 +64,7 @@ static int CloseScreen(struct Screen *s){assert(!held && opened && s==&pal);open
 #define WaitBlit() ((void)0)
 #include "../amiga/c790_screen.inc"
 #include "../amiga/c790_watch.inc"
+#include "../amiga/c790_settle.inc"
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
 {
@@ -84,6 +88,63 @@ static int mock_link(struct c790_link_sample *l)
     }
     if(scenario==9 && link_calls==1) ib.FirstScreen=&pal;
     return ok;
+}
+static unsigned timeline_io;
+static struct c790_clock_sample timeline_clock(void)
+{
+    uint64_t ticks=(uint64_t)UINT32_MAX-500u+(uint64_t)delays*(scenario==17?100u:20u)+timeline_io;
+    uint32_t rate=(scenario==13 && delays>=20)?1001u:1000u;
+    if(scenario==14 && delays>=20) ticks-=1000;
+    if(scenario==15) ticks=1;
+    return (struct c790_clock_sample){(uint32_t)(ticks>>32),(uint32_t)ticks,rate};
+}
+static int timeline_link(struct c790_link_sample *l)
+{
+    assert(!held);
+    ++link_calls;timeline_io+=2;
+    *l=(struct c790_link_sample){0x8f,0x8f,0,800,601,167,1057,1258};
+    if(scenario==11 && link_calls==4) return 0;
+    if(ib.FirstScreen==&pal) {
+        if(delays<45) {
+            l->first=l->last=0x0f;l->width=1272;l->height=1027;l->interval=634;
+        } else {
+            l->width=720;l->height=577;l->interval=196;l->htotal=929;l->vraw=1196;
+        }
+    }
+    if(scenario==12 && link_calls==2) ib.FirstScreen=&pal;
+    return 1;
+}
+static void test_settle_policy(void)
+{
+    struct c790_settle_candidate c={0};
+    struct c790_link_sample a={0x8f,0x8f,0,800,601,167,1057,1258},b=a;
+    assert(c790_settle_supported(&a));
+    for(unsigned i=0;i<4;++i) {
+        b.interval=167+i%2;
+        assert(c790_settle_update(&c,&b,1,i*100,1000)==(i==3));
+    }
+    assert(c.count==4 && c.first==0);
+    assert(!c790_settle_update(&c,&b,1,1000,1000) && c.count==1);
+    b.interval=171;
+    assert(!c790_settle_update(&c,&b,1,1100,1000) && c.first==1100);
+    b.interval=173;
+    assert(!c790_settle_update(&c,&b,1,1200,1000) && c.count==2);
+    b.interval=175; /* Drift versus anchor despite 2-tick steps. */
+    assert(!c790_settle_update(&c,&b,1,1300,1000) && c.count==1);
+    b=a;b.last=0x0f;
+    assert(!c790_settle_update(&c,&b,1,1400,1000) && !c.count);
+    b=a;b.width=1272;b.height=1027;
+    assert(!c790_settle_update(&c,&b,1,1500,1000) && !c.count);
+    b=a;b.vi=1;
+    assert(!c790_settle_supported(&b));
+    b=a;b.interval=196;
+    assert(!c790_settle_supported(&b));
+    b=(struct c790_link_sample){0x8f,0x8f,0,720,577,196,929,1196};
+    assert(c790_settle_supported(&b));
+    assert(!c790_settle_update(&c,&b,0,1600,1000) && !c.count);
+    assert(!c790_settle_update(&c,&b,1,1700,1000) && c.count==1);
+    b.height=576;
+    assert(!c790_settle_update(&c,&b,1,1800,1000) && c.count==1);
 }
 int main(void)
 {
@@ -112,6 +173,26 @@ int main(void)
         assert(link_calls==(scenario==7?1:scenario==9?7:6));
         assert(delays==(scenario==7?4:104));
     }
+    test_settle_policy();
+    for(scenario=10;scenario<=18;++scenario) {
+        ib.FirstScreen=&wb;
+        delays=link_calls=timeline_io=0;
+        assert(c790_screen_settle(timeline_link,timeline_clock)==
+               (scenario==10 || scenario==12 || scenario==16?0:20));
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        if(scenario==10 || scenario==12 || scenario==16) {
+            assert(delays>=320 && delays<=335 && link_calls>=60 && link_calls<=75);
+        } else if(scenario==11) assert(link_calls==4);
+        else if(scenario==15) assert(delays==1);
+        else if(scenario==17) assert(delays>=390 && delays<=400);
+        else if(scenario==18) assert(delays>=400 && delays<=401 && link_calls==400);
+        else assert(delays==20);
+    }
+    /* No transition: bounded timeout and no leaked public screen lock. */
+    scenario=0;ib.FirstScreen=&wb;delays=link_calls=timeline_io=0;
+    assert(c790_screen_settle(timeline_link,timeline_clock)==20);
+    assert(delays==1500 && link_calls==300 && !held && !refs && !locks);
+    puts("CM5-U16D: elapsed transition timeline, wrap, candidate loss/drift/gaps, unsupported timing, moving screen, timer failure and bounded cleanup passed");
     puts("CM5-U16C: bridge read order, link loss, screen transition during sample, read failure and settled return passed");
     puts("CM5-U16B: watch, short transient, missing front, timeout, overflow and cleanup passed");
     puts("CM5-U16A: three PAL/Workbench cycles, mode rejection, timeout and cleanup passed");

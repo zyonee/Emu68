@@ -3350,3 +3350,46 @@ the observer with result 7; unlocked samples are recorded for analysis.
 Returning result 0 means the screen sequence was observed, not that
 the HDMI input was continuously locked. Other RTG screens and software
 that bypasses Intuition cannot be distinguished by this test alone.
+
+### CM5-U16D timestamped foreground and input settling
+
+U16C hardware observations showed that 800x601 at about 60 Hz and
+720x577 at about 51 Hz could both appear around the Intuition screen
+transitions. Unlocked samples reported 1272x1027 with inconsistent
+frame intervals. Do not equate any single locked sample, or the
+Workbench/other distinction, with a safe capture mode.
+
+Use SCREENSETTLE instead of SCREENLINK on the same successful stopped
+native-full boot. Keep Workbench in front for about five seconds, show
+the native PAL MultiView screen for about eight seconds and quit it
+manually. Wait at least another five seconds for post-return evidence
+and log export. No new kernel, overlay or bridge initialization.
+
+A private timer.device E-Clock request provides elapsed milliseconds
+and duration of each bridge sample. The foreground is checked every
+DOS tick, and the bridge is sampled at an observed state change or
+after five further observations, using the existing claim/restore
+transaction for each register. Missing foreground samples do not
+access the bridge. All normal samples are kept in a bounded heap
+array and printed after the observation to avoid network file writes
+between samples. The probe remains serialized with the other bridge
+and CSI diagnostic commands. The run is bounded by 1500 polls,
+400 samples and a cooperative 40-second deadline; it cannot bound
+a blocked OS call. A full five-second observed Workbench return
+is required for result 0.
+
+Log fields include front_age_ms (since the observer first saw this
+screen signature), read_ms, the before/after foreground agreement,
+the two bracketed input status values and all measured timing fields.
+A diagnostic candidate requires a supported progressive geometry
+from the two prior capture families, plausible timing totals and
+interval, unchanged foreground and locked bracket. Four consistent
+samples spanning at least 300 ms qualify the candidate; geometry
+changes, drift from the initial timing anchor, unlock, a moving
+foreground, a sample spanning or separated by over 500 ms cancel
+the sequence. These tolerances are experimental and not a hardware
+capture or modeset policy. Qualification is informational only.
+Result 0 means the foreground sequence and final hold completed,
+even if no timing candidate qualified. Results 1/2 indicate setup
+failure, 3/4/5 incomplete screen sequence or return hold, 6 sample
+allocation/cap, 7 bridge read failure and 8 invalid clock data.
