@@ -214,6 +214,8 @@ int c790_screen_watch(void);
 int c790_screen_watch_link(c790_link_sample_fn link);
 int c790_screen_settle(c790_link_sample_fn link,struct c790_clock_sample (*clock)(void));
 int c790_screen_policy(c790_link_sample_fn link,struct c790_clock_sample (*clock)(void));
+int c790_screen_follow(c790_link_sample_fn link,struct c790_clock_sample (*clock)(void),
+                      c790_hvs_sample_fn hvs);
 int c790_screen_owner(c790_link_sample_fn link,struct c790_clock_sample (*clock)(void),
                       c790_hvs_sample_fn hvs);
 int c790_view_open(unsigned w,unsigned h,int background);

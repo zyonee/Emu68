@@ -3491,3 +3491,58 @@ lease or an authorization to modify HVS or enable DMA.
 No kernel or overlay changes, framebuffer access or display-list
 writes are introduced. Existing screen APIs and bounded bridge
 read/restore behavior are preserved. SCREENPOLICY is unchanged.
+
+### CM5-U16G passive external-screen qualification
+
+U16F hardware confirmed the D0 HVS version 0x00002454 and the
+expected fixed heads: RTG 0x200 (first entry 0x480cc007), blank
+0x280 (END-only 0x80000000). All 520 polls classified (269 RTG,
+251 blank), exactly four changes and zero failed phases. Both
+PAL phases qualified after 2634 ms. The input did not immediately
+follow the head change: the old source was still locked and then
+temporarily unlocked before settling to the new input geometry.
+
+SCREENFOLLOW is a separate, passive dry-run against a real
+application rather than the probe's own private screen. Start it
+from foreground RTG Workbench in the background. After five seconds
+open the known PAL image in MultiView using SCREEN, hold it for
+about eight seconds, then quit MultiView manually. Wait for the
+observer to finish after at least three seconds of Workbench return
+with a fresh qualified 800-family RTG baseline.
+
+The observer polls scalar foreground signatures and the verified HVS
+selection. It neither owns nor dereferences a foreign Screen outside
+LockIBase. It cannot distinguish two foreign screens with identical
+scalar signatures, and cannot infer a native takeover that bypasses
+Intuition. A fresh, stable Workbench/RTG/800-family baseline is
+consumed by a distinct observed foreign-screen excursion. Missing or
+changed foreign signatures revoke the epoch; subsequent qualification
+requires a new Workbench baseline. Lost, unknown or RTG list selection
+revokes pending/native qualification immediately at the next poll.
+The foreign-screen candidate still requires blank HVS head, stable
+720-family timing and the 2500-ms hold. Old 800-family timing, an
+other RTG screen, torn sampling, stale timing or short excursions
+cannot produce a ready candidate. A foreground change within the
+I2C bracket clears the epoch. No assumption is made that arbitrary
+foreign screens are inherently native.
+
+SCREENFOLLOW success requires exactly one on and one off edge and
+a qualified candidate at the observed Workbench return (or the RTG
+head revoking the candidate within 500 ms before the foreground
+return), plus a fresh RTG baseline at the end. An early dropout is
+not success. Result 9 means the observed excursion and RTG return
+completed but qualification did not pass; result 5 means the
+bounded observation did not finish. Other existing setup, cap,
+I2C and clock error returns are retained. The final candidate is
+always inactive. armed denotes only the hypothetical Workbench
+baseline, not DMA authorization.
+
+The log holds at most 400 records, 1500 polls and a cooperative
+40-second time limit. There is no network output during the
+normal polling loop. Each record includes measured geometry,
+HVS state before/after, foreground signature, baseline/epoch and
+hypothetical would_show. No kernel/overlay change, actual display
+switch, CSI capture or display-list writes are made by the probe.
+This cannot qualify games that do not use normal Intuition screen
+management. It also cannot prove that the selected HVS list has
+latched for scanout or that the buffer or receiver is safe to use.

@@ -176,3 +176,5 @@ int c790_view_present(const uint8_t *rgb,unsigned w,unsigned h)
 #include "c790_watch.inc"
 #include "c790_settle.inc"
 #include "c790_policy.inc"
+
+#include "c790_follow.inc"

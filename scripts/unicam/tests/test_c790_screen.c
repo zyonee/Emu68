@@ -40,6 +40,11 @@ static void Delay(unsigned n){
     if(scenario==16 && delays>=10 && delays<25) ib.FirstScreen=NULL;
     if(scenario==17) ib.FirstScreen=&wb;
     if(scenario==18) ib.FirstScreen=delays%2?&wb:&pal;
+    if(scenario>=40 && scenario<=47) {
+        const unsigned end=scenario==42?220u:450u;
+        ib.FirstScreen=delays<150 || delays>=end?&wb:&pal;
+        if(scenario==43 && delays>=200 && delays<205) ib.FirstScreen=NULL;
+    }
     if(scenario==5) {
         ib.FirstScreen=delays<10?&wb:&pal;
         pal.Width=640+(delays/6)%2;
@@ -66,6 +71,7 @@ static int CloseScreen(struct Screen *s){assert(!held && opened && s==&pal);open
 #include "../amiga/c790_watch.inc"
 #include "../amiga/c790_settle.inc"
 #include "../amiga/c790_policy.inc"
+#include "../amiga/c790_follow.inc"
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
 {
@@ -289,6 +295,98 @@ static void test_owner_integration(void)
     assert(c790_screen_owner(policy_link,timeline_clock,NULL)==20);
 }
 
+static void follow_baseline(struct c790_follow_policy *p,uint32_t start)
+{
+    const struct c790_link_sample l={0x8f,0x8f,0,800,601,167,1057,1258};
+    for(unsigned i=0;i<4;++i) {
+        c790_follow_observe(p,C790_FOLLOW_WB,C790_HVS_RTG,i==0,start+i*100,1000);
+        c790_follow_sample(p,&l,C790_HVS_RTG,1,start+i*100,1000);
+    }
+    assert(p->armed && !p->epoch && !p->native.ready);
+}
+static void test_follow_policy(void)
+{
+    struct c790_follow_policy p={0};
+    struct c790_link_sample l={0x8f,0x8f,0,720,577,196,929,1196};
+    for(unsigned t=0;t<=3000;t+=100) {
+        c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,t==0,t,1000);
+        c790_follow_sample(&p,&l,C790_HVS_BLANK,1,t,1000);
+        assert(!p.epoch && !p.native.ready);
+    }
+    follow_baseline(&p,4000);
+    /* Stale baseline can't authorize an excursion. */
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,1,4801,1000);
+    assert(!p.epoch);
+    follow_baseline(&p,5000);
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_RTG,1,5400,1000);
+    assert(p.epoch && !p.native.native);
+    for(unsigned t=5400;t<=8400;t+=100) {
+        c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_RTG,0,t,1000);
+        c790_follow_sample(&p,&l,C790_HVS_RTG,1,t,1000);
+        assert(!p.native.ready);
+    }
+    /* A fresh blank interval with a supported source qualifies only
+     * after the native hold, and loss of that selection revokes at poll. */
+    for(unsigned t=8500;t<=11000;t+=100) {
+        c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,0,t,1000);
+        c790_follow_sample(&p,&l,C790_HVS_BLANK,1,t,1000);
+        assert(p.native.ready==(t>=11000));
+    }
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_RTG,0,11001,1000);
+    assert(!p.native.ready);
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,1,11002,1000);
+    assert(!p.epoch && !p.native.ready);
+    follow_baseline(&p,12000);
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,1,12400,1000);
+    assert(p.epoch);
+    c790_follow_observe(&p,C790_FOLLOW_NONE,C790_HVS_BLANK,1,12410,1000);
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,1,12420,1000);
+    assert(!p.epoch && !p.native.ready);
+    follow_baseline(&p,13000);
+    c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,1,13400,1000);
+    for(unsigned t=13400;t<=15900;t+=100) {
+        c790_follow_observe(&p,C790_FOLLOW_OTHER,C790_HVS_BLANK,0,t,1000);
+        c790_follow_sample(&p,&l,C790_HVS_BLANK,1,t,1000);
+    }
+    assert(p.native.ready);
+    c790_follow_sample(&p,&l,C790_HVS_BLANK,0,15901,1000);
+    assert(!p.native.ready);
+    c790_follow_observe(&p,C790_FOLLOW_WB,C790_HVS_RTG,1,15902,1000);
+    assert(!p.epoch && !p.armed && !p.native.ready);
+}
+static int follow_link(struct c790_link_sample *l)
+{
+    assert(!held);
+    ++link_calls;timeline_io+=2;
+    *l=(struct c790_link_sample){0x8f,0x8f,0,800,601,167,1057,1258};
+    if(scenario==47 && link_calls==4) return 0;
+    if(ib.FirstScreen==&pal && delays>=230 && scenario!=45)
+        *l=(struct c790_link_sample){0x8f,0x8f,0,720,577,196,929,1196};
+    if(scenario==46 && ib.FirstScreen==&pal && delays>=300)
+        pal.Width=640+(delays&1u);
+    return 1;
+}
+static struct c790_hvs_sample follow_owner(void)
+{
+    assert(!held);
+    unsigned blank=ib.FirstScreen==&pal && scenario!=41;
+    if(scenario==44 && delays>=350 && delays<370)
+        return (struct c790_hvs_sample){.version=0x54};
+    uint32_t head=blank?0x280u:0x200u;
+    return (struct c790_hvs_sample){0x54,head,blank?0x80000000u:0x49008007u,head,
+                                  blank?C790_HVS_BLANK:C790_HVS_RTG};
+}
+static void test_follow_integration(void)
+{
+    for(scenario=40;scenario<=47;++scenario) {
+        fault=0;ib.FirstScreen=&wb;pal.Width=640;
+        delays=link_calls=timeline_io=bars=0;
+        assert(c790_screen_follow(follow_link,timeline_clock,follow_owner)==(scenario==40?0:20));
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(!bars && delays<1000);
+    }
+    pal.Width=640;
+}
 int main(void)
 {
     for(fault=0;fault<=8;++fault) {
@@ -339,6 +437,9 @@ int main(void)
     test_policy_integration();
     test_hvs_read();
     test_owner_integration();
+    test_follow_policy();
+    test_follow_integration();
+    puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");
     puts("CM5-U16D: elapsed transition timeline, wrap, candidate loss/drift/gaps, unsupported timing, moving screen, timer failure and bounded cleanup passed");

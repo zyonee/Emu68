@@ -2195,7 +2195,7 @@ static struct c790_hvs_sample screen_hvs_sample(void)
 {
     return c790_hvs_read(read_le32,hvs_version);
 }
-static int screen_link(int settle,int policy,int owner)
+static int screen_link(int settle,int policy,int owner,int follow)
 {
     const uint32_t one[]={1};
     ULONG n=0;
@@ -2223,17 +2223,18 @@ static int screen_link(int settle,int policy,int owner)
         puts("SCREENLINK: unexpected or unreadable bridge ID.");
         return 20;
     }
-    if(owner && !screen_hvs_preflight()) return 20;
-    if(!settle && !policy && !owner) return c790_screen_watch_link(link_sample);
+    if((owner || follow) && !screen_hvs_preflight()) return 20;
+    if(!settle && !policy && !owner && !follow) return c790_screen_watch_link(link_sample);
     settle_timer=calloc(1,sizeof *settle_timer);
     if(!settle_timer) return 20;
     restart_clock_open(settle_timer);
     int rc=20;
     if(settle_timer->clock_valid)
-        rc=owner?c790_screen_owner(link_sample,settle_now,screen_hvs_sample):
+        rc=follow?c790_screen_follow(link_sample,settle_now,screen_hvs_sample):
+           owner?c790_screen_owner(link_sample,settle_now,screen_hvs_sample):
            policy?c790_screen_policy(link_sample,settle_now):
                   c790_screen_settle(link_sample,settle_now);
-    else puts(owner?"SCREENOWNER: E-Clock unavailable.":policy?"SCREENPOLICY: E-Clock unavailable.":"SCREENSETTLE: E-Clock unavailable.");
+    else puts(follow?"SCREENFOLLOW: E-Clock unavailable.":owner?"SCREENOWNER: E-Clock unavailable.":policy?"SCREENPOLICY: E-Clock unavailable.":"SCREENSETTLE: E-Clock unavailable.");
     restart_clock_close(settle_timer);
     free(settle_timer);settle_timer=NULL;
     return rc;
@@ -2241,10 +2242,11 @@ static int screen_link(int settle,int policy,int owner)
 
 static int register_preflight(int mode)
 {
+    const int follow=mode==42;
     const int owner=mode==41;
     const int policy=mode==40;
     const int settle=mode==39;
-    const int link=mode==38 || settle || policy || owner;
+    const int link=mode==38 || settle || policy || owner || follow;
     if(link) mode=3;
     static const uint32_t mapping[] = {
         0x1f, 0, 0xf3000000u, 0x00400000u
@@ -2323,7 +2325,7 @@ static int register_preflight(int mode)
     }
 
     if (mode==2) return bridge_init();
-    if (mode==3) return link?screen_link(settle,policy,owner):bridge_status();
+    if (mode==3) return link?screen_link(settle,policy,owner,follow):bridge_status();
     if (mode>=9 && mode<=37) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
@@ -2390,11 +2392,11 @@ static int register_preflight(int mode)
 int main(int argc, char **argv)
 {
     if(argc==2 && c790_cli_match(argv[1],"SCREENWATCH")) {
-        puts("C790Probe CM5-U16F");
+        puts("C790Probe CM5-U16G");
         return c790_screen_watch();
     }
     if(argc==2 && c790_cli_match(argv[1],"SCREENTEST")) {
-        puts("C790Probe CM5-U16F");
+        puts("C790Probe CM5-U16G");
         return c790_screen_test();
     }
     static const char *const syms[] = {
@@ -2410,10 +2412,11 @@ int main(int argc, char **argv)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
+    int screenfollow = argc == 2 && c790_cli_match(argv[1], "SCREENFOLLOW");
     int screenowner = argc == 2 && c790_cli_match(argv[1], "SCREENOWNER");
     int screenpolicy = argc == 2 && c790_cli_match(argv[1], "SCREENPOLICY");
     int screensettle = argc == 2 && c790_cli_match(argv[1], "SCREENSETTLE");
-    int screenlink = screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
+    int screenlink = screenfollow || screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
     int mmio_requested = argc == 2 && c790_cli_match(argv[1], "MMIO");
     int read_id = argc == 2 && c790_cli_match(argv[1], "READID");
     int init = argc == 2 && c790_cli_match(argv[1], "INIT");
@@ -2457,10 +2460,10 @@ int main(int argc, char **argv)
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
     if (argc != 1 && !screenlink && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin && !restartcadence && !restartedge && !restartphase && !restartrearm && !restartearly && !restartearlylong && !restartearlycopy && !restartearlyrgb && !restartearlyview && !restartearlystress) {
-        puts("Usage: C790Probe [SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
+        puts("Usage: C790Probe [SCREENFOLLOW|SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U16F");
+    puts("C790Probe CM5-U16G");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -2510,7 +2513,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
+        int rc=register_preflight(screenfollow?42:screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }
