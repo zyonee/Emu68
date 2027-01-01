@@ -2904,3 +2904,33 @@ From RTG Workbench:
 
 Wait 45 seconds, manually quit MultiView and copy RAM log
 to RetroNFS:CM5-U13Q.txt. No preview is expected.
+
+### CM5-U14A: queue the second descriptor during frame start
+
+U13Q retained clean memory at half cadence, even after removing a
+redundant post-ACK mapping audit. Follow the RP1 Linux CFE driver's
+double-buffered CSI2 descriptor sequence instead of attempting to beat
+the narrow post-ACK deadline: queue LENGTH, STRIDE, ADDR1, then ADDR0
+during frame reception. Unlike the sustained stream in Linux, this
+diagnostic submits only one additional descriptor, after observing FS
+and a progressing slot0 address with no FE/ACK/error. Recheck status
+immediately before ADDR0. No AUTO_ARM, IRQ, PCIe/BME or kernel changes.
+
+Both completions must independently match exact terminal addresses and
+frame/line counter deltas. The first frame may be partial, the second
+must be full. No consumer is called; both reserved slots and guards
+are checked only after DMA stop and bridge mute. Failure stops rather
+than requeueing; a cold power-cycle is required for another attempt.
+A successful pair is a feasibility test, not yet proof of sustained
+full-rate capture. A missing FS, retained pointer, or racing EOF is
+not permission to relax ownership checks.
+
+Keep the U13Q configuration; replace only C790Probe. Cold power-cycle.
+From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEARLY >RAM:CM5-U14A.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U14A.txt. No preview or raw file is expected.
