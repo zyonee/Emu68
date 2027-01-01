@@ -10,6 +10,10 @@
 #include <intuition/intuitionbase.h>
 #include <intuition/screens.h>
 #include <graphics/rastport.h>
+#include <graphics/gfxbase.h>
+#include <graphics/modeid.h>
+#include <proto/graphics.h>
+#include <proto/dos.h>
 #include <utility/tagitem.h>
 #include <proto/exec.h>
 #include <proto/intuition.h>
@@ -31,6 +35,9 @@ static ULONG cgx_attr(struct BitMap *bm,ULONG attr)
                    : "d1","a1","cc","memory");
     return d0;
 }
+struct GfxBase *GfxBase;
+#include "c790_screen.inc"
+
 static ULONG cgx_draw(struct Window *win,const uint8_t *rgb,unsigned w,unsigned h)
 {
     register struct Library *base __asm("a6")=cgx;

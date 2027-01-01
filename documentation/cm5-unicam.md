@@ -3294,3 +3294,21 @@ faults and intact guards. Inspect all 1199 gap samples and the peak
 copy-through-draw time. Version 10 remains the 120-frame trial.
 The original 60-second run deadline and late-copy skip still apply.
 No guest DMA, raw export, HDMI sync or automatic RTG handoff is added.
+
+### CM5-U16A controlled front-screen observation
+
+From the foreground RTG Workbench run C790Probe SCREENTEST. No boot
+overlay, C790 initialization, MMIO or DMA is needed. The test locks the
+Workbench public screen, opens a private non-interlaced PAL HiRes screen
+behind it and draws colour bars. It requests three trips to PAL and
+back, with five consecutive FirstScreen samples per phase. It only
+compares known pointers under LockIBase. Calls to graphics, Intuition
+screen changes, delays and logging occur outside the lock. The 100-poll
+limit applies to each observation, not to OS calls themselves.
+
+Result 0 requires all seven phases. Results 1 through 6 indicate library
+setup, foreground RTG Workbench, screen open, PAL mode verification,
+transition or hold failure, and close failure, respectively. Unknown
+front screens never count as PAL. This tests Intuition screen order
+only. The CM5 HDMI output may stay on RTG throughout. The test does
+not detect games taking over the chipset or switch the HDMI source.

@@ -34,3 +34,6 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_view
 "$tmp/view"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_clock.c -o "$tmp/clock"
 "$tmp/clock"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_screen.c -o "$tmp/screen"
+"$tmp/screen" > "$tmp/screen.log"
+tail -n 1 "$tmp/screen.log"
