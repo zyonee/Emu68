@@ -10,7 +10,7 @@
 enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_MEMORY,C790_LIVE_ARM,C790_LIVE_STREAM,C790_LIVE_ACK,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
-       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE };
+       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY };
 #define C790_LIVE_RUN_FRAMES 8u
 #define C790_LIVE_LONG_FRAMES 120u
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
@@ -26,6 +26,8 @@ struct c790_live_report {
     unsigned result,prepared,arm_attempt,kind,armed_kind,polls,lines,stopped,muted;
     unsigned queued,second_kind,second_polls,second_lines,frames;
     unsigned slot_frames[2],exact,retained,poll_sum,poll_max,line_wraps;
+    unsigned copy_attempted,copy_ok,copy_samples;
+    struct c790_rt_latch copy_before,copy_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
@@ -70,9 +72,59 @@ static inline int c790_live_wait(const struct c790_rt_ops *o,unsigned *polls)
     }
     return 0;
 }
-static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_ops *o,
+/* Only a new-slot pointer witnessed before fresh FE_ACK permits reading
+ * the completed old slot. A retained old terminal is not ownership proof.
+ * The final descriptor is never followed by another queue. */
+typedef int (*c790_live_copy_fn)(void *context);
+static inline int c790_live_wait_copy(const struct c790_rt_ops *o,
+    const struct c790_capture *c,uint64_t old,uint64_t addr,
+    const struct c790_rt_latch *last,struct c790_live_report *r,
+    unsigned *polls,c790_live_copy_fn copy,void *context)
+{
+    const struct c790_phy_ops *p=o->phy;
+    const uint64_t limit=addr+(uint64_t)c->height*(c->stride>>4)-1u;
+    for(*polls=1;*polls<=10;++*polls) {
+        if(!o->mapping()) return 0;
+        for(unsigned j=0;j<256;++j) {
+            uint32_t status=p->read(C790_CSI);
+            if(status&C790_ERRORS) return 0;
+            if(status&C790_FE_ACK) return o->mapping();
+            if(r->copy_attempted || (j&15u)) continue;
+            struct c790_rt_latch l;
+            c790_rt_snapshot(p,&l);
+            r->copy_before=l;++r->copy_samples;
+            uint64_t seen=((uint64_t)l.hi<<32)|l.lo;
+            if(l.ctrl!=C790_CH_ACTIVE || (l.status&C790_ERRORS) ||
+               !c790_rt_latch_fields(&l,c) || !c790_rt_channels(p) ||
+               !o->mapping()) return 0;
+            if(l.status&C790_FE_ACK) return 1;
+            if(seen==old) continue;
+            if(seen<addr || seen>limit ||
+               (l.debug>>16)!=(last->debug>>16) ||
+               ((l.debug-last->debug)&0xffffu)>c->height) return 0;
+            /* Recheck ACK immediately before the single CPU-only copy. */
+            status=p->read(C790_CSI);
+            if(status&C790_ERRORS) return 0;
+            if(status&C790_FE_ACK) return o->mapping();
+            r->copy_attempted=1;
+            int copied=copy(context);
+            c790_rt_snapshot(p,&r->copy_after);
+            l=r->copy_after;seen=((uint64_t)l.hi<<32)|l.lo;
+            if(!copied || l.ctrl!=C790_CH_ACTIVE ||
+               (l.status&C790_ERRORS) || !c790_rt_latch_fields(&l,c) ||
+               seen<addr || seen>limit || !c790_rt_channels(p) ||
+               !o->mapping()) return 0;
+            r->copy_ok=1;
+            if(l.status&C790_FE_ACK) return 1;
+        }
+        p->delay(1);
+    }
+    return 0;
+}
+static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
-    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair)
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
+    c790_live_copy_fn copy,void *context)
 {
     struct c790_live_report r={.result=C790_LIVE_GATE};
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
@@ -82,7 +134,7 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (copy && pair!=2) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -163,7 +215,7 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
     for(unsigned i=1;i<count;++i) {
         /* Reuse only the two known slot bases. A fresh completion
          * and exact terminal are required before each next queue.
-         * No live CPU access to either DMA slot, no AUTO_ARM. */
+         * No AUTO_ARM or reuse of the final completed slot. */
         const unsigned slot=i&1u;
         const unsigned off=slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const uint64_t addr=(0x1000000000ULL+c.base+off)>>4;
@@ -197,7 +249,12 @@ static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_op
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
            (l.status&C790_ERRORS) || !o->mapping()) goto stop;
         r.result=C790_LIVE_SECOND_ACK;
-        if(!c790_live_wait(o,&step->polls)) {
+        int waited;
+        if(copy && i==count-1u) {
+            r.result=C790_LIVE_COPY;
+            waited=c790_live_wait_copy(o,&c,end,addr,last,&r,&step->polls,copy,context);
+        } else waited=c790_live_wait(o,&step->polls);
+        if(!waited) {
             if(i==1) r.second_polls=step->polls;
             goto stop;
         }
@@ -237,6 +294,12 @@ stop:
        r.final.lo!=last->lo || r.final.hi!=last->hi ||
        !c790_rt_geometry_matches(p,g))) r.result=C790_LIVE_EVIDENCE;
     return r;
+}
+static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,const struct c790_restart_evidence *e,
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair)
+{
+    return c790_live_run_mode_copy(o,f,e,prior,g,pair,0,0);
 }
 static inline struct c790_live_report c790_live_run(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,

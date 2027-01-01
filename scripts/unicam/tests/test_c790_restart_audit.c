@@ -182,6 +182,19 @@ static void live_delay(unsigned d)
 }
 static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
 static int live_prepare(void){++memcalls;return lm!=7;}
+static unsigned copy_calls,copy_case;
+static int live_copy(void *context)
+{
+    assert(context==&copy_calls && !copy_calls && !ls && lframes==7 && lq==7);
+    assert(hw.ctrl==C790_CH_ACTIVE && hw.lo==0x03b28000u &&
+           !(hw.status&C790_FE_ACK));
+    ++copy_calls;
+    if(copy_case==1) return 0;
+    if(copy_case==2) hw.lo=0x03b10000u;
+    if(copy_case==3) live_delay(1); /* frame finishes during CPU copy */
+    if(copy_case==4) hw.status|=C790_ERRORS;
+    return 1;
+}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -269,6 +282,23 @@ static void test_live(const struct c790_frame_report *f,
                 assert(r.run[i%C790_LIVE_TRACE].index==i+2);
         }
     }
+    for(copy_case=0;copy_case<=5;++copy_case) {
+        const struct c790_rt_report g={.width=720,.height=577};
+        lm=copy_case==5?18:17; /* retained pointer never authorizes a copy */
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=copy_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode_copy(&o,f,e,&l,&g,2,
+            live_copy,&copy_calls);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        assert(copy_calls==(copy_case!=5));
+        assert(r.copy_attempted==copy_calls && r.copy_samples);
+        if(copy_case==0 || copy_case==3 || copy_case==5) {
+            assert(!r.result && r.frames==8);
+            assert(r.copy_ok==(copy_case!=5));
+            if(copy_case==3) assert(r.copy_after.status&C790_FE_ACK);
+        } else assert(r.result==C790_LIVE_COPY && !r.copy_ok && r.frames==7);
+    }
+    puts("CM5-U13B: final-queue ownership gate, retained-pointer refusal, in-flight copy, ACK during copy, callback failure and pointer/error containment passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode(&o,f,e,&l,&g,4).result==C790_LIVE_GATE && !writes && !memcalls);

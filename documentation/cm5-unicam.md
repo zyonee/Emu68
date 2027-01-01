@@ -2291,3 +2291,38 @@ qualification and requires a fresh cold boot for another run.
 No continuous video, DMA-to-display overlap, or automatic
 RTG/native switching is claimed yet. Shared aperture risks
 remain unchanged.
+
+### CM5-U13B: Final-queue copy ownership experiment
+
+U13A confirmed a correctly coloured 720x577 native test pattern
+on the 32-bit RTG Workbench. RESTARTOVERLAP uses the same eight
+frames, but allocates one private full-slot buffer before arming.
+Only after completing frame 7 in slot0 and queuing frame 8 in
+slot1, poll for a new-slot pointer before fresh FE_ACK. No source
+read is permitted while the previous terminal pointer is retained.
+The single bounded copy does not issue another descriptor or
+perform video conversion, drawing or file I/O while DMA is active.
+Validate control, mapping, exclusive channel, address and descriptor
+fields around the copy. Normal eighth-frame completion and stop,
+tail and guard checks remain mandatory.
+
+After stopping, compare every byte of the private slot0 snapshot
+against the stopped slot, then apply the same RGB conversion and
+hash checks as U13A. If the receiver never exposes a new-slot
+pointer before FE_ACK, no active copy is attempted: copy slot0
+only after successful stop and report in_flight=0. This is a valid
+diagnostic outcome, NOT evidence of concurrent access. Reject
+failed ownership, copy, memory or stop checks without presentation.
+
+No kernel/overlay/config changes. No AUTO_ARM, new PCIe writes,
+continuous video or hardware-isolation claim. Keep PPC and Paula
+disabled and cold power-cycle before each attempt. Use the same
+native colour pattern and RTG preview test as U13A.
+
+    C:C790Probe RESTARTOVERLAP > RAM:CM5-U13B-PAL.txt
+    Copy RAM:CM5-U13B-PAL.txt RetroNFS:CM5-U13B-PAL.txt
+
+Send the OVERLAP, OVERLAP_SNAPSHOT and final memory/preview
+evidence; no raw file is generated. Only attempted=1, copied=1,
+in_flight=1 and byte_match=1 plus all existing completion and
+memory checks qualify the bounded copy.
