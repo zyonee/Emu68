@@ -997,7 +997,7 @@ struct restart_draw_context {
     uint32_t capture_ticks,copy_ticks,draw_ticks;
     struct MsgPort *timer_port;
     struct timerequest *timer_req;
-    unsigned clock_requested,clock_open,clock_valid,short_poll,poll_sleeps,early_queue,quick_poll;
+    unsigned clock_requested,clock_open,clock_valid,short_poll,poll_sleeps,early_queue,quick_poll,spin_poll,spin_bursts;
     uint32_t clock_rate;
     struct c790_clock_stats clock_run,clock_copy,clock_convert,clock_paint,clock_wait,clock_handoff;
     struct c790_clock_stats clock_ack_gap,clock_rearm;
@@ -1077,6 +1077,18 @@ static int restart_short_poll(void *context,unsigned poll)
 static int restart_quick_poll(void *context,unsigned poll)
 {
     return restart_poll_us(context,poll,250);
+}
+/* No task-switch or synchronous timer sleep in the completion path.
+ * Every burst still goes through the full mapping and error checks.
+ * Independent finite burst cap in c790_live_wait_policy even if clock stalls. */
+static int restart_spin_poll(void *context,unsigned poll)
+{
+    struct restart_draw_context *d=context;
+    if(!d->clock_valid || !d->clock_open) return 0;
+    struct c790_clock_sample now=restart_clock_read(d);
+    ++d->spin_bursts;
+    if(poll==1) d->poll_start=now;
+    return c790_clock_within_poll(d->poll_start,now,d->clock_rate);
 }
 static int restart_short_poll_finish(void *context)
 {
@@ -1184,8 +1196,9 @@ static int restart_live(const struct c790_restart_evidence *e,
     uint32_t start_tick=draw && draw->rolling?restart_ticks():0;
     struct c790_clock_sample precise=restart_clock_read(draw);
     const unsigned quick=draw && draw->quick_poll;
-    const struct c790_live_poller poller={quick?restart_quick_poll:restart_short_poll,
-        restart_short_poll_finish,draw,quick?C790_LIVE_QUICK_LIMIT:0,
+    const unsigned spin=draw && draw->spin_poll;
+    const struct c790_live_poller poller={spin?restart_spin_poll:quick?restart_quick_poll:restart_short_poll,
+        restart_short_poll_finish,draw,spin?C790_LIVE_SPIN_LIMIT:quick?C790_LIVE_QUICK_LIMIT:0,
         quick?restart_queued:NULL};
     const struct c790_live_poller handoff={restart_short_poll,restart_handoff_finish,draw,0,NULL};
     struct c790_live_report r=c790_live_run_mode_handoff(&o,&rt_boot,e,prior,g,pair,
@@ -1216,9 +1229,11 @@ static int restart_live(const struct c790_restart_evidence *e,
         restart_clock_log("paint",&draw->clock_paint);
         if(draw->short_poll) {
             printf("SHORT_POLL requested_us=%u deadline_ms=200 sleeps=%u\n",
-                quick?250u:1000u,draw->poll_sleeps);
+                spin?0u:quick?250u:1000u,draw->poll_sleeps);
             if(quick) {
-                puts("QUICK_POLL handoff_us=1000 completion_limit=800");
+                if(spin) printf("SPIN_POLL handoff_us=1000 completion_limit=%u bursts=%u\n",
+                    C790_LIVE_SPIN_LIMIT,draw->spin_bursts);
+                else puts("QUICK_POLL handoff_us=1000 completion_limit=800");
                 restart_clock_log("ack_gap",&draw->clock_ack_gap);
                 restart_clock_log("rearm",&draw->clock_rearm);
             }
@@ -1531,7 +1546,8 @@ static int restart_audit(int stage)
             d->timing_valid=rolling;d->word_copy=stage==12 || stage==13 || stage>=15;
             d->short_poll=stage>=15;
             d->early_queue=stage>=16;
-            d->quick_poll=stage==17;
+            d->quick_poll=stage>=17;
+            d->spin_poll=stage==18;
             if(d->word_copy && (((uintptr_t)raw | (rt_base+C790_CAP_OFF) |
                 (rt_base+C790_FRAME_SLOT2_OFF) | C790_FRAME_SLOT_LEN)&3u)) {
                 puts("WORD_COPY: unaligned buffer; no capture.");
@@ -1874,7 +1890,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode>=9 && mode<=26) return restart_audit(mode-9);
+    if (mode>=9 && mode<=27) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1965,6 +1981,7 @@ int main(int argc, char **argv)
     int restarttimed = argc == 2 && c790_cli_match(argv[1], "RESTARTTIMED");
     int restarttimedbyte = argc == 2 && c790_cli_match(argv[1], "RESTARTTIMEDBYTE");
     int restartmicro = argc == 2 && c790_cli_match(argv[1], "RESTARTMICRO");
+    int restartspin = argc == 2 && c790_cli_match(argv[1], "RESTARTSPIN");
     int restartquick = argc == 2 && c790_cli_match(argv[1], "RESTARTQUICK");
     int restarthandoff = argc == 2 && c790_cli_match(argv[1], "RESTARTHANDOFF");
     int restartfast = argc == 2 && c790_cli_match(argv[1], "RESTARTFAST");
@@ -1983,11 +2000,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN]");
         return 20;
     }
-    puts("C790Probe CM5-U13K");
+    puts("C790Probe CM5-U13L");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -2020,7 +2037,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive || restartpipe || restartfast || restarttimed || restarttimedbyte || restartmicro || restarthandoff || restartquick) {
+    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive || restartpipe || restartfast || restarttimed || restarttimedbyte || restartmicro || restarthandoff || restartquick || restartspin) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -2029,7 +2046,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

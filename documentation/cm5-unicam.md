@@ -2704,3 +2704,40 @@ the final preview. Close the preview and copy RAM:CM5-U13K.txt
 to RetroNFS:CM5-U13K.txt. Expect the same safety and frame counts
 as U13J plus 119 ACK gaps and 119 rearm observations. No required
 FPS improvement; the measurements determine the next optimization.
+
+### CM5-U13L: Bounded immediate completion polling
+
+U13K hardware passed with a visibly moving (combed) pointer.
+119 observed ACK gaps averaged 39.16 ms (38.49–39.90 ms);
+mean ACK observation-to-queue return was 82.5 us, with a
+maximum of 744 us. This cadence is about half the isolated
+boot-time rate of 51.08 Hz. It is consistent with missing every
+other source frame, not proof of the particular hardware cause.
+
+RESTARTSPIN replaces only completion sleeps with immediately
+repeated, bounded bursts. Each burst checks the E-Clock deadline
+(200 ms), the unchanged mapping and the channel error status.
+The independent cap is 20000 bursts even with a stalled E-Clock;
+the existing 800-burst cap for RESTARTQUICK is unchanged.
+There is no timer sleep or explicit task switch between completion
+polls, but interrupts and normal scheduling remain enabled.
+Handoff remains at the original 1000 us sleep and 200-burst cap,
+with the same ownership proofs and copy/draw path. No new DMA
+settings, destinations, interrupt masking or PCIe writes.
+
+This is a diagnostic tradeoff: higher guest CPU use during a
+120-frame run is expected; it is not the final driver policy.
+SPIN_POLL records completion bursts; SHORT_POLL sleeps now counts
+only ownership waits. The previous timing and result fields remain.
+Compare ACK-gap and rearm timing to U13K.
+
+Keep the same kernel, config, overlays and Paula/PPC-disabled setup.
+Cold power-cycle, run from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTSPIN >RAM:CM5-U13L.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer over the bars; close the final preview
+and copy RAM:CM5-U13L.txt to RetroNFS:CM5-U13L.txt.

@@ -629,6 +629,30 @@ static void test_live(const struct c790_frame_report *f,
                       r.frames==95 && r.queued==95);
     }
     puts("CM5-U13K: rearm observation order, 119 requeues, 800-burst cap, invalid policy and callback failure cleanup passed");
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        lm=scenario==1?31:29;
+        pipe_case=1;drain_case=pipe_mapping_fail=micro_case=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=0;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
+            scenario==2?C790_LIVE_SPIN_LIMIT+1u:C790_LIVE_SPIN_LIMIT,quick_queued};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,4,
+            0,live_drain,pipe_draw,&drain_calls,&policy);
+        if(scenario==2) {
+            assert(r.result==C790_LIVE_GATE && !writes && !quick_queues);
+            continue;
+        }
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(!scenario) {
+            assert(!r.result && quick_queues==119 && micro_finishes==120);
+        } else {
+            assert(r.result==C790_LIVE_SECOND_ACK && quick_queues==95 &&
+                   micro_sleeps==95+C790_LIVE_SPIN_LIMIT-1u);
+        }
+    }
+    puts("CM5-U13L: rapid polling cap, 119 requeues, missing ACK and invalid cap cleanup passed");
     pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};

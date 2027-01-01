@@ -91,15 +91,21 @@ struct c790_live_poller {
 };
 #define C790_LIVE_POLL_LIMIT 200u
 #define C790_LIVE_QUICK_LIMIT 800u
+#define C790_LIVE_SPIN_LIMIT 20000u
 static inline unsigned c790_live_poll_limit(const struct c790_live_poller *p)
 {
     return p && p->limit?p->limit:C790_LIVE_POLL_LIMIT;
+}
+static inline int c790_live_poll_valid(const struct c790_live_poller *p)
+{
+    const unsigned limit=c790_live_poll_limit(p);
+    return limit<=C790_LIVE_QUICK_LIMIT || limit==C790_LIVE_SPIN_LIMIT;
 }
 static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
     unsigned *polls,const struct c790_live_poller *policy)
 {
     if(!policy) return c790_live_wait(o,polls);
-    if(!policy->step || !policy->finish || c790_live_poll_limit(policy)>C790_LIVE_QUICK_LIMIT) return 0;
+    if(!policy->step || !policy->finish || !c790_live_poll_valid(policy)) return 0;
     for(*polls=1;*polls<=c790_live_poll_limit(policy);++*polls) {
         if(!policy->step(policy->context,*polls) || !o->mapping()) return 0;
         for(unsigned j=0;j<16;++j) {
@@ -327,7 +333,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && (pair!=4 || !policy->step || !policy->finish || c790_live_poll_limit(policy)>C790_LIVE_QUICK_LIMIT)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && (pair!=4 || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
