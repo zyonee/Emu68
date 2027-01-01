@@ -17,7 +17,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8 || mode==9)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -349,13 +349,13 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
-    const int early=pair==6,stream=pair==7 || pair==8,streamcopy=pair==8;
+    const int early=pair==6,stream=pair>=7 && pair<=9,streamcopy=pair==8 || pair==9,streamrgb=pair==9;
     const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
     if(!count || (policy && policy->low_only>2) ||
-       (compact && policy->sample) || ((pair==5 || early || stream) && (!policy || copy || draw || handoff || (!!drain!=streamcopy))) ||
+       (compact && policy->sample) || ((pair==5 || early || stream) && (!policy || copy || (!!draw!=streamrgb) || handoff || (!!drain!=streamcopy))) ||
        ((early || stream) && (policy->queued || policy->observed || policy->low_only || policy->sample)) ||
        (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5 && !early && !stream) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !streamcopy && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
@@ -511,6 +511,39 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
                 if(p->read(b)&(fs|C790_ERRORS|ack|fe)) goto stop;
                 ++r.early_clears;
             }
+            if(streamrgb && i>=2) {
+                /* The next descriptor is already queued (except on the
+                 * last active frame). Conversion touches private buffers
+                 * only. Completion may occur, but must remain observable. */
+                r.result=C790_LIVE_DRAW;
+                if(r.drained!=i-1u || r.drawn!=i-2u) goto stop;
+                c790_rt_snapshot(p,&r.overlap_before);
+                const struct c790_rt_latch *before=&r.overlap_before;
+                const uint64_t bp=((uint64_t)before->hi<<32)|before->lo;
+                if(bp<addr || bp>limit ||
+                   !c790_live_draw_pending_gate(o,&c,before,previous_end,addr) ||
+                   ((before->debug-previous_debug)&0xffffu)>c.height ||
+                   (((before->debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
+                   ((before->status&ack) && (bp!=limit || !(before->status&fe) ||
+                     !c790_audit_delta(previous_debug,before->debug,c.height)))) goto stop;
+                ++r.overlap_attempts;++r.draw_attempts;
+                const int pending=!(before->status&ack);
+                r.overlap_pending+=pending;
+                const int converted=draw(context,i,slot^1u);
+                c790_rt_snapshot(p,&r.overlap_after);
+                const struct c790_rt_latch *after=&r.overlap_after;
+                const uint64_t ap=((uint64_t)after->hi<<32)|after->lo;
+                if(!converted || ap<bp || ap>limit ||
+                   !c790_live_draw_pending_gate(o,&c,after,previous_end,addr) ||
+                   ((after->debug-previous_debug)&0xffffu)>c.height ||
+                   ((after->debug-previous_debug)&0xffffu)<((before->debug-previous_debug)&0xffffu) ||
+                   (((after->debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
+                   (!pending && !(after->status&ack)) ||
+                   ((after->status&ack) && (ap!=limit || !(after->status&fe) ||
+                     !c790_audit_delta(previous_debug,after->debug,c.height)))) goto stop;
+                r.overlap_ack_during+=pending && !!(after->status&ack);
+                ++r.overlap_done;++r.drawn;
+            }
             struct c790_live_step *step=i?&r.run[(i-1u)%C790_LIVE_TRACE]:0;
             unsigned *polls=i?&step->polls:&r.polls;
             struct c790_rt_latch *done=i?&step->complete:&r.complete;
@@ -555,7 +588,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         if(streamcopy) {
             /* Final ACK, no following descriptor: idle completed slot. */
             r.result=C790_LIVE_DRAIN;
-            if(!c790_live_drain(o,&c,last,&r,count,drain,0,context)) goto stop;
+            if(!c790_live_drain(o,&c,last,&r,count,drain,streamrgb?draw:0,context)) goto stop;
         }
         r.result=C790_LIVE_PASS;
         goto stop;

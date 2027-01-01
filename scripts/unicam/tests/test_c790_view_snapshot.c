@@ -46,6 +46,19 @@ int main(void)
             assert(dst[i+3]==src[i]);
         }
         assert(hash(src,C790_FRAME_SLOT_LEN)==expected);
+        uint8_t *rgb=malloc(size+2);
+        assert(rgb);memset(rgb,0xcc,size+2);
+        assert(!c790_view_convert_bgr(rgb+1,size-1,src,C790_FRAME_SLOT_LEN,w,h));
+        assert(!c790_view_convert_bgr(src+1,size,src,C790_FRAME_SLOT_LEN,w,h));
+        assert(!c790_view_convert_bgr(rgb+1,size,src,C790_FRAME_SLOT_LEN-1,w,h));
+        assert(!c790_view_convert_bgr(rgb+1,size,src,C790_FRAME_SLOT_LEN,w+1,h));
+        assert(c790_view_convert_bgr(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
+        assert(!memcmp(rgb,dst,size+2));
+        assert(c790_view_rgb_matches(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
+        rgb[size]^=1;
+        assert(!c790_view_rgb_matches(rgb+1,size,src,C790_FRAME_SLOT_LEN,w,h));
+        assert(hash(src,C790_FRAME_SLOT_LEN)==expected);
+        free(rgb);
         src[C790_FRAME_SLOT_LEN-1]^=1; /* tail included in verification */
         assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
         src[C790_FRAME_SLOT_LEN-1]^=1;
@@ -132,6 +145,7 @@ int main(void)
     assert(!c790_view_slot_index(2,1,120,1,NULL));
     free(src);
     puts("CM5-U13E: fused conversion equivalence, row/tail/hash failures, bounds and rolling slot indexing passed");
+    puts("CM5-U14D: packed RGB conversion, independent stopped comparison, bounds and overlap passed");
     puts("CM5-U13A: four geometries, BGR to RGB, source isolation, bounds and full-slot hash rejection passed");
     puts("CM5-U13C: private snapshot row, tail, hash and bounds checks passed");
     return 0;

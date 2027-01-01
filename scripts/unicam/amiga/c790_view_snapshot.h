@@ -15,6 +15,41 @@ static inline size_t c790_view_size(unsigned w,unsigned h)
     return (size_t)w*h*3u;
 }
 
+/* Private snapshot only, validated separately before conversion.
+ * Reject aliasing of the entire source slot and packed destination. */
+static inline int c790_view_convert_bgr(uint8_t *rgb,size_t capacity,
+    const uint8_t *raw,size_t length,unsigned w,unsigned h)
+{
+    const size_t size=c790_view_size(w,h);
+    const uintptr_t d=(uintptr_t)rgb,s=(uintptr_t)raw;
+    if(!rgb || !raw || !size || capacity<size || length!=C790_FRAME_SLOT_LEN ||
+       (d>=s?d-s<length:s-d<size)) return 0;
+    const unsigned stride=(w*3u+15u)&~15u;
+    if((size_t)stride*h>length) return 0;
+    for(unsigned y=0;y<h;++y) {
+        const uint8_t *p=raw+(size_t)y*stride;
+        uint8_t *q=rgb+(size_t)y*w*3u;
+        for(unsigned x=0;x<w;++x,p+=3,q+=3) {
+            q[0]=p[2];q[1]=p[1];q[2]=p[0];
+        }
+    }
+    return 1;
+}
+/* Independent stopped verification of the private conversion. */
+static inline int c790_view_rgb_matches(const uint8_t *rgb,size_t capacity,
+    const uint8_t *raw,size_t length,unsigned w,unsigned h)
+{
+    const size_t size=c790_view_size(w,h);
+    const unsigned stride=(w*3u+15u)&~15u;
+    if(!rgb || !raw || !size || capacity<size || length!=C790_FRAME_SLOT_LEN ||
+       (size_t)stride*h>length) return 0;
+    for(size_t i=0;i<size;++i) {
+        const size_t x=i%(w*3u);
+        if(rgb[i]!=raw[(i/(w*3u))*stride+x/3u*3u+2u-x%3u]) return 0;
+    }
+    return 1;
+}
+
 /* Hash every byte read, including the unused tail. RGB is a separate
  * allocation, never the DMA destination. Caller must discard it on failure.
  * No live DMA is permitted while reading. No writes to the source. */

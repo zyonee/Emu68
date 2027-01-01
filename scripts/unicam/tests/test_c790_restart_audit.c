@@ -348,6 +348,29 @@ static int live_stream_copy(void *context,unsigned frame,unsigned slot)
     if(frame==120 && stream_copy_case==11) return 0;
     return 1;
 }
+static unsigned stream_rgb_case,stream_rgb_calls;
+static int live_stream_rgb(void *context,unsigned frame,unsigned slot)
+{
+    assert(context==&stream_copy_calls && frame==stream_rgb_calls+2 &&
+           stream_copy_calls==stream_rgb_calls+1 && slot==((frame-1u)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls && lframes==frame);
+    if(frame==120) assert(lq==119 && stream_phase==2 && (hw.status&C790_FE_ACK));
+    else {
+        assert(lq==(frame==119?119:frame+1) && stream_phase==1 &&
+               !(hw.status&C790_FE_ACK));
+        if(frame<119) assert(!(hw.status&1u));
+    }
+    ++stream_rgb_calls;
+    if(stream_rgb_case==2 && frame<120) live_delay(1);
+    if(frame==95) {
+        if(stream_rgb_case==3) return 0;
+        if(stream_rgb_case==4) hw.lo=0x03b50000u;
+        if(stream_rgb_case==5) hw.status|=C790_ERRORS;
+        if(stream_rgb_case==6) pipe_mapping_fail=1;
+        if(stream_rgb_case==7) --hw.debug;
+    }
+    return !(frame==120 && stream_rgb_case==8);
+}
 static unsigned draw_case,draw_calls;
 static int live_draw(void *context,unsigned frame,unsigned slot)
 {
@@ -986,6 +1009,39 @@ static void test_live(const struct c790_frame_report *f,
     }
     stream_case=0;pipe_mapping_fail=0;
     puts("CM5-U14C: 118 in-flight exclusive copies plus final copy, both geometries, no reuse after late EOF, callback/mapping/pointer/stride/error and final faults passed");
+
+    for(stream_rgb_case=1;stream_rgb_case<=10;++stream_rgb_case) {
+        stream_case=1;stream_copy_case=1;lm=stream_rgb_case==2?30:29;
+        pipe_case=pipe_mapping_fail=micro_case=0;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
+        stream_phase=stream_static=stream_clears=stream_copy_calls=stream_rgb_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=0;
+        const struct c790_rt_report geometry={.width=lm==30?800:720,.height=lm==30?601:577};
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,10,0,0,0,0};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,9,
+            0,stream_rgb_case==9?0:live_stream_copy,stream_rgb_case==10?0:live_stream_rgb,
+            &stream_copy_calls,&policy);
+        if(stream_rgb_case>=9) assert(r.result==C790_LIVE_GATE && !writes && !memcalls);
+        else {
+            assert(r.stopped && r.muted && !hw.ctrl);
+            if(stream_rgb_case<=2) {
+                assert(!r.result && r.frames==120 && r.queued==119 &&
+                    r.early_clears==119 && r.handoff_done==118 && r.drained==119 &&
+                    r.drawn==119 && r.draw_attempts==119 && stream_rgb_calls==119 &&
+                    r.overlap_done==118 && r.overlap_attempts==118 &&
+                    r.overlap_ack_during==(stream_rgb_case==2?118:0));
+            } else if(stream_rgb_case==8) {
+                assert(r.result==C790_LIVE_DRAW && r.frames==120 && r.drawn==118);
+            } else {
+                assert(r.result==(stream_rgb_case==6?C790_LIVE_STOP:C790_LIVE_DRAW) && r.frames==95 && lq==96 &&
+                    r.drawn==93 && stream_rgb_calls==94);
+            }
+        }
+        assert(!draw_calls && !quick_queues);
+    }
+    stream_case=0;pipe_mapping_fail=0;
+    puts("CM5-U14D: private conversion after requeue, both geometries, ACK during conversion, final conversion and fault cleanup passed");
 
     pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;

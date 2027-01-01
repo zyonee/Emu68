@@ -2997,3 +2997,21 @@ Wait 45 seconds, manually quit MultiView and copy RAM log
 to RetroNFS:CM5-U14C.txt. Require 120 captures, 119 queues and
 FS clears, 118 in-flight copies, 119 checked snapshots and two
 stopped-slot matches. Check ACK spacing independently.
+
+### CM5-U14D: convert private snapshots after early requeue
+
+RESTARTEARLYRGB preserves the U14C exclusive copy and presence/tail
+validation before descriptor reuse. After queuing and clearing FS,
+convert the copied BGR888 frame into a separate private packed RGB888
+buffer. No live DMA reads during conversion; no display calls. Require
+the current slot pointer and counters to remain consistent, including
+an exact terminal if ACK occurs during conversion. The final frame is
+converted after its exclusive completion. Independently compare both
+final RGB buffers to the raw snapshots after stopping.
+
+Use the U14C configuration and replace only C790Probe. Cold power-cycle.
+Run the same delayed PAL MultiView test with RESTARTEARLYRGB and capture
+CM5-U14D.txt. Require 120 captures, 119 queues, copies, checked snapshots
+and conversions, 118 conversion overlaps, no live paint, both raw and
+RGB stopped matches, and valid EClock timings. ACK during private
+conversion is allowed; ACK during the pre-requeue copy is not.
