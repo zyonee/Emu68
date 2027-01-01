@@ -95,8 +95,12 @@ static void test_stage(const struct c790_frame_report *f,
     puts("CM5-U11B: disabled-only 720x577/800x601 staging, retained/exact pointer, restore, ownership, mapping, debug, discard and memory gates passed");
 }
 static unsigned lm,la,ls,lf,lt,lmut,lconf,lp,lq,lframes;
+static unsigned pipe_case,pipe_mapping_fail,pipe_queue_samples;
+static void live_delay(unsigned d);
 static uint32_t live_rd(uint32_t a)
 {
+    if(pipe_case==3 && a==C790_CSI+0x28u && lq>=2 && lframes==lq &&
+       ++pipe_queue_samples==2) live_delay(1);
     if(a==C790_CSI+0x24) return 1;
     if(a==C790_CSI+0x44) return 0;
     return rd(a);
@@ -124,6 +128,7 @@ static void live_wr(uint32_t a,uint32_t v)
             ++lq;
             if(lm!=11 && lm!=18 && lm!=25 && lm!=29 && lm!=30)
                 hw.lo=v+(lm==14 || (lm==23 && lq==4) || (lm==37 && lq==95));
+            pipe_queue_samples=0;
             return;
         }
         if(lm!=1 && lm!=2 && lm!=5 && lm!=6 && lm!=7) hw.lo=v;
@@ -180,7 +185,7 @@ static void live_delay(unsigned d)
         hw.hi=1;
     }
 }
-static int live_mapping(void){return (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
+static int live_mapping(void){return !pipe_mapping_fail && (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
 static int live_prepare(void){++memcalls;return lm!=7;}
 static unsigned copy_calls,copy_case;
 static int live_copy(void *context)
@@ -235,6 +240,31 @@ static int live_draw(void *context,unsigned frame,unsigned slot)
     }
     if((frame==8 && draw_case==6) || (frame==96 && draw_case==8) ||
        (frame==120 && draw_case==9)) return 0;
+    return 1;
+}
+/* CPU-only draw while the next slot is queued. Simulate completion
+ * during rendering, during the subsequent wait, and before drawing. */
+static int pipe_draw(void *context,unsigned frame,unsigned slot)
+{
+    assert(context==&drain_calls && frame==draw_calls+2 &&
+           drain_calls==draw_calls+1 && slot==((frame-1)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls);
+    ++draw_calls;
+    if(frame==120) {
+        assert(lq==119 && lframes==120 && (hw.status&C790_FE_ACK));
+        return pipe_case!=8;
+    }
+    assert(lq==frame);
+    if(pipe_case==3) assert(lframes==frame+1 && (hw.status&C790_FE_ACK));
+    else assert(lframes==frame && !(hw.status&C790_FE_ACK));
+    if(pipe_case==2) live_delay(1);
+    if(frame==96) {
+        if(pipe_case==4) return 0;
+        if(pipe_case==5) hw.status|=C790_ERRORS;
+        if(pipe_case==6) hw.lo=0xdeadbeefu;
+        if(pipe_case==7) pipe_mapping_fail=1;
+        if(pipe_case==9) ++hw.stride;
+    }
     return 1;
 }
 static void test_live(const struct c790_frame_report *f,
@@ -413,6 +443,33 @@ static void test_live(const struct c790_frame_report *f,
         assert(lq==r.queued);
     }
     puts("CM5-U13E: 120 captures, 119 ordered draws, both geometries, retained/exact, late copy/draw failure and final-frame containment passed");
+    for(pipe_case=1;pipe_case<=9;++pipe_case) {
+        lm=pipe_case==1?28:29;
+        const struct c790_rt_report g={.width=720,.height=577};
+        drain_case=0;pipe_mapping_fail=0;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode_draw(&o,f,e,&l,&g,4,
+            0,live_drain,pipe_draw,&drain_calls);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(pipe_case<=3) {
+            assert(!r.result && r.frames==120 && r.queued==119);
+            assert(r.drawn==119 && r.drained==119 && r.overlap_done==118);
+            assert(r.overlap_pending==(pipe_case==3?0:118));
+            assert(r.overlap_ack_during==(pipe_case==2?118:0));
+            assert(r.drain_slots[0]==59 && r.drain_slots[1]==60);
+        } else if(pipe_case==8) {
+            assert(r.result==C790_LIVE_DRAW && r.frames==120 && r.queued==119);
+            assert(r.overlap_done==118 && r.drawn==118 && r.drained==119);
+        } else {
+            assert(r.result==(pipe_case==7?C790_LIVE_STOP:C790_LIVE_DRAW));
+            assert(r.frames==96 && r.queued==96 && r.drained==95 &&
+                   r.drawn==94 && r.overlap_attempts==95 && r.overlap_done==94);
+        }
+        assert(lq==r.queued);
+    }
+    pipe_case=pipe_mapping_fail=0;
+    puts("CM5-U13F: pending/early/during ACK drawing, 118 overlapped callbacks, late failure, pointer/error/mapping/stride containment and final draw passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode_consume(&o,f,e,&l,&g,3,0,live_drain,&drain_calls).result==

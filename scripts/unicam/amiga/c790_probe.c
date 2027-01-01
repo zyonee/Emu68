@@ -1048,7 +1048,7 @@ static int restart_live(const struct c790_restart_evidence *e,
     const struct c790_phy_ops p={read_le32,write_le32,bridge_value,
         bridge_set_value,bridge_delay};
     const struct c790_rt_ops o={&p,rt_mapping_ok,pair?rt_prepare_pair_memory:rt_prepare_memory};
-    puts(pair==3?"Opt-in shared-aperture experiment: 120 frames maximum; no PCIe changes.":
+    puts(pair>=3?"Opt-in shared-aperture experiment: 120 frames maximum; no PCIe changes.":
         pair==2?"Opt-in shared-aperture experiment: eight frames maximum; no PCIe changes.":
         pair?"Opt-in shared-aperture experiment: two frames maximum; no PCIe changes.":
         "Opt-in shared-aperture experiment: one frame only; no PCIe changes.");
@@ -1059,6 +1059,12 @@ static int restart_live(const struct c790_restart_evidence *e,
         draw?restart_draw_copy:drain?restart_drain_slot:NULL,
         draw?restart_draw_frame:NULL,draw?(void *)draw:raw);
     if(draw && draw->rolling) restart_elapsed(draw,start_tick,&draw->capture_ticks);
+    if(pair==4) printf("PIPELINE attempts=%u complete=%u pending_before=%u ack_during=%u before=%08lx:%08lx status=%08lx debug=%08lx after=%08lx:%08lx status=%08lx debug=%08lx\n",
+        r.overlap_attempts,r.overlap_done,r.overlap_pending,r.overlap_ack_during,
+        (unsigned long)r.overlap_before.hi,(unsigned long)r.overlap_before.lo,
+        (unsigned long)r.overlap_before.status,(unsigned long)r.overlap_before.debug,
+        (unsigned long)r.overlap_after.hi,(unsigned long)r.overlap_after.lo,
+        (unsigned long)r.overlap_after.status,(unsigned long)r.overlap_after.debug);
     if(draw) {
         printf("DRAW attempts=%u complete=%u after=%08lx:%08lx status=%08lx debug=%08lx\n",
             r.draw_attempts,r.drawn,(unsigned long)r.draw_after.hi,
@@ -1096,8 +1102,8 @@ static int restart_live(const struct c790_restart_evidence *e,
     }
     if(pair>=2) {
         printf("%s frames=%u queued=%u expected=%u\n",
-            pair==3?"RESTARTLONG":"RESTARTRUN",r.frames,r.queued,c790_live_count(pair));
-        if(pair==3) printf("LONG_STATS slot0=%u slot1=%u exact=%u retained=%u poll_sum=%u poll_max=%u line_wraps=%u\n",
+            pair==4?"RESTARTPIPE":pair==3?"RESTARTLONG":"RESTARTRUN",r.frames,r.queued,c790_live_count(pair));
+        if(pair>=3) printf("LONG_STATS slot0=%u slot1=%u exact=%u retained=%u poll_sum=%u poll_max=%u line_wraps=%u\n",
             r.slot_frames[0],r.slot_frames[1],r.exact,r.retained,r.poll_sum,r.poll_max,r.line_wraps);
         const unsigned start=r.queued>C790_LIVE_TRACE?r.queued-C790_LIVE_TRACE:0;
         for(unsigned i=start;i<r.queued;++i) {
@@ -1167,7 +1173,8 @@ static int restart_live(const struct c790_restart_evidence *e,
     if(drain) {
         const unsigned count=c790_live_count(pair);
         const int rolling=draw && draw->rolling;
-        if((draw && (r.drawn!=count-1u || r.draw_attempts!=count-1u)) ||
+        if((pair==4 && (r.overlap_done!=count-2u || r.overlap_attempts!=count-2u)) ||
+           (draw && (r.drawn!=count-1u || r.draw_attempts!=count-1u)) ||
            r.drained!=count-1u || r.drain_attempts!=count-1u ||
            r.drain_slots[0]!=count/2u-1u || r.drain_slots[1]!=count/2u) return 20;
         int valid=1;
@@ -1331,7 +1338,7 @@ static int restart_audit(int stage)
     const struct c790_rt_report geom={.width=cap.width,.height=cap.height,
         .vi=s[1].bridge[5]};
     if(stage>=2) {
-        const unsigned rolling=stage==10;
+        const unsigned rolling=stage>=10;
         uint8_t *raw=stage>=7?malloc((rolling?2u:stage>=8?7u:1u)*C790_FRAME_SLOT_LEN):NULL;
         if(stage>=7 && !raw) {puts("Snapshot allocation failed.");return 20;}
         struct restart_draw_context *d=NULL;
@@ -1348,7 +1355,7 @@ static int restart_audit(int stage)
                 free(d->rgb);free(d);free(raw);return 20;
             }
         }
-        int rc=restart_live(&e,&l[2],&geom,rolling?3u:stage>=6?2u:(unsigned)(stage-2),
+        int rc=restart_live(&e,&l[2],&geom,stage==11?4u:rolling?3u:stage>=6?2u:(unsigned)(stage-2),
             stage>=6,raw,stage>=8,d);
         if(d) {c790_view_close();free(d->rgb);free(d);}
         free(raw);
@@ -1673,7 +1680,7 @@ static int register_preflight(int mode)
 
     if (mode==2) return bridge_init();
     if (mode==3) return bridge_status();
-    if (mode>=9 && mode<=19) return restart_audit(mode-9);
+    if (mode>=9 && mode<=20) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
     if (mode==6) return receiver_phy();
@@ -1761,6 +1768,7 @@ int main(int argc, char **argv)
     int dmainfo = argc == 2 && c790_cli_match(argv[1], "DMAINFO");
     int dmaaudit = argc == 2 && c790_cli_match(argv[1], "DMAAUDIT");
     int runtimecapture = argc == 2 && c790_cli_match(argv[1], "RUNTIMECAPTURE");
+    int restartpipe = argc == 2 && c790_cli_match(argv[1], "RESTARTPIPE");
     int restartlive = argc == 2 && c790_cli_match(argv[1], "RESTARTLIVE");
     int restartdraw = argc == 2 && c790_cli_match(argv[1], "RESTARTDRAW");
     int restartdrain = argc == 2 && c790_cli_match(argv[1], "RESTARTDRAIN");
@@ -1775,11 +1783,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive) {
-        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE]");
+    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe) {
+        puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE]");
         return 20;
     }
-    puts("C790Probe CM5-U13E");
+    puts("C790Probe CM5-U13F");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -1812,7 +1820,7 @@ int main(int argc, char **argv)
 
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive) {
+    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive || restartpipe) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -1821,7 +1829,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

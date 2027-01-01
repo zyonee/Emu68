@@ -16,7 +16,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return mode==3?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:mode==1?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:mode==1?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -30,6 +30,8 @@ struct c790_live_report {
     struct c790_rt_latch copy_before,copy_after;
     unsigned drain_attempts,drained,drain_slots[2],draw_attempts,drawn;
     struct c790_rt_latch drain_before,drain_after,draw_after;
+    unsigned overlap_attempts,overlap_done,overlap_pending,overlap_ack_during;
+    struct c790_rt_latch overlap_before,overlap_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
@@ -164,6 +166,41 @@ static inline int c790_live_drain(const struct c790_rt_ops *o,
     }
     return 1;
 }
+/* A queued single-shot may still expose the previous terminal pointer.
+ * During the draw callback only private CPU memory is accessed, never
+ * either DMA slot. Completion is independently proved by the usual
+ * exact terminal, ACK and counter checks after the callback. */
+static inline int c790_live_draw_pending_gate(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *l,
+    uint64_t old,uint64_t addr)
+{
+    const uint64_t seen=((uint64_t)l->hi<<32)|l->lo;
+    const uint64_t limit=addr+(uint64_t)c->height*(c->stride>>4)-1u;
+    return l->ctrl==C790_CH_ACTIVE && !(l->status&C790_ERRORS) &&
+        c790_rt_latch_fields(l,c) && c790_rt_channels(o->phy) && o->mapping() &&
+        (seen==old || (seen>=addr && seen<=limit));
+}
+static inline int c790_live_draw_pending(const struct c790_rt_ops *o,
+    const struct c790_capture *c,struct c790_live_report *r,
+    uint64_t old,uint64_t addr,c790_live_drain_fn draw,void *context)
+{
+    const unsigned frame=r->frames;
+    if(frame<2 || frame>=C790_LIVE_LONG_FRAMES ||
+       r->drained!=frame-1u || r->drawn!=frame-2u) return 0;
+    c790_rt_snapshot(o->phy,&r->overlap_before);
+    if(!c790_live_draw_pending_gate(o,c,&r->overlap_before,old,addr)) return 0;
+    const int pending=!(r->overlap_before.status&C790_FE_ACK);
+    ++r->overlap_attempts;++r->draw_attempts;
+    r->overlap_pending+=pending;
+    const int painted=draw(context,frame,(frame-1u)&1u);
+    c790_rt_snapshot(o->phy,&r->overlap_after);
+    r->draw_after=r->overlap_after;
+    if(!painted || !c790_live_draw_pending_gate(o,c,&r->overlap_after,old,addr) ||
+       (!pending && !(r->overlap_after.status&C790_FE_ACK))) return 0;
+    r->overlap_ack_during+=pending && !!(r->overlap_after.status&C790_FE_ACK);
+    ++r->overlap_done;++r->drawn;
+    return 1;
+}
 static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
     const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
@@ -177,7 +214,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (copy && pair!=2) || (drain && pair!=2 && !(pair==3 && draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -266,7 +303,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
          * passed exact full-height completion proof. */
         if(drain && i>=2) {
             r.result=C790_LIVE_DRAIN;
-            if(!c790_live_drain(o,&c,last,&r,count,drain,draw,context)) goto stop;
+            if(!c790_live_drain(o,&c,last,&r,count,drain,pair==4?0:draw,context)) goto stop;
         }
         r.result=C790_LIVE_QUEUE;
         if(!c790_live_range(f,end,c.length) ||
@@ -297,6 +334,10 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
         if(l.ctrl!=C790_CH_ACTIVE || !step->kind ||
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
            (l.status&C790_ERRORS) || !o->mapping()) goto stop;
+        if(pair==4 && i>=2) {
+            r.result=C790_LIVE_DRAW;
+            if(!c790_live_draw_pending(o,&c,&r,end,addr,draw,context)) goto stop;
+        }
         r.result=C790_LIVE_SECOND_ACK;
         int waited;
         if(copy && i==count-1u) {

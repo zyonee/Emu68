@@ -2442,3 +2442,47 @@ final byte matches, and a stopped/muted channel. Adjacent hash
 changes establish observed motion; zero changes leave motion
 unverified. Do not retry after failure without a cold boot.
 No raw export or PCIe configuration writes.
+
+### CM5-U13F: Bounded private-snapshot rendering pipeline
+
+U13E hardware completed 120 captures and 119 RTG updates at 720x577,
+with 117 of 118 adjacent hashes changing during pointer movement.
+Both final snapshots matched and all guards/tails were intact.
+Measured capture interval: 477 ticks at 50 Hz (9.54 s), approximately
+12.47 updates/s. A separate static black 800x601 run also completed.
+
+RESTARTPIPE preserves the 120-frame limit, the single-shot alternate
+descriptor queue and both stopped-slot comparisons. The completed
+DMA slot is still copied only after exact full-frame completion,
+before the next descriptor is queued. After queueing the next
+descriptor, convert and draw the previous **private CPU snapshot**
+while the receiver may be active. Never read or write either DMA slot
+in that callback. The final snapshot is drawn in the existing
+completed-state path. No new threads, interrupt changes or concurrent
+DMA-slot CPU access. Validate active state, mapping, descriptor fields,
+error flags and permitted pointer range on both sides of the callback;
+the normal fresh ACK, exact terminal and frame/line counter checks
+still qualify each new capture before any copy.
+
+PIPELINE attempts/complete count the 118 callbacks after another
+descriptor is queued. pending_before counts those starting without
+FE_ACK; ack_during counts the subset that observed FE_ACK afterwards.
+These are overlap opportunities and completion observations, not proof
+of the precise instant the DMA engine wrote pixels. The final draw is
+not included in PIPELINE. No automatic foreground switch or file
+writes during capture are added. Keep existing U13E command available
+as a sequential reference. Retain all of its timing and hash evidence.
+
+Same kernel and configuration as U13E; cold power-cycle before the
+test, Paula and PPC disabled. Start from RTG Workbench and use:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTPIPE >RAM:CM5-U13F.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final RTG preview opens. Close it
+and copy RAM:CM5-U13F.txt to RetroNFS:CM5-U13F.txt. Expect 120 frames,
+119 copies/draws, 118 pipeline callbacks, motion, both byte matches,
+zero tail/guard changes and stopped/muted state. Any failure requires
+a cold boot before further experiments. No raw export expected.
