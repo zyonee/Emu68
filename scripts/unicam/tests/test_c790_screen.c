@@ -36,6 +36,7 @@ static void Delay(unsigned n){
     if(scenario==2) ib.FirstScreen=delays>=10 && delays<14?&pal:&wb;
     if(scenario==3) ib.FirstScreen=delays>=10?&pal:&wb;
     if(scenario==4) ib.FirstScreen=delays>=10 && delays<30?NULL:&wb;
+    if(scenario>=6) ib.FirstScreen=delays<30 || delays>=80?&wb:&pal;
     if(scenario==5) {
         ib.FirstScreen=delays<10?&wb:&pal;
         pal.Width=640+(delays/6)%2;
@@ -60,6 +61,30 @@ static int CloseScreen(struct Screen *s){assert(!held && opened && s==&pal);open
 #define WaitBlit() ((void)0)
 #include "../amiga/c790_screen.inc"
 #include "../amiga/c790_watch.inc"
+static unsigned link_calls,read_calls;
+static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
+{
+    static const uint16_t regs[]={0x8520,0x8522,0x8582,0x8588,0x85a1,0x858a,0x858c,0x8520};
+    static const unsigned sizes[]={1,1,2,2,2,2,2,1};
+    static const uint32_t vals[]={0x87,0,0xe2d0,0xe241,0xf0c4,0xe3a0,0xc4aa,0x87};
+    assert(!held && read_calls<8 && regs[read_calls]==reg && sizes[read_calls]==size);
+    *v=vals[read_calls++];
+    if(scenario==7 && read_calls==3) return 0;
+    if(scenario==8 && read_calls==8) *v=0x07;
+    return 1;
+}
+static int mock_link(struct c790_link_sample *l)
+{
+    ++link_calls;read_calls=0;
+    int ok=c790_link_read(mock_value,l);
+    if(ok) {
+        assert(l->width==720 && l->height==577 && l->interval==196 &&
+               l->htotal==928 && l->vraw==1194);
+        assert(c790_link_locked(l)==(scenario!=8));
+    }
+    if(scenario==9 && link_calls==1) ib.FirstScreen=&pal;
+    return ok;
+}
 int main(void)
 {
     for(fault=0;fault<=8;++fault) {
@@ -79,6 +104,15 @@ int main(void)
         if(scenario==5) assert(delays>=96 && delays<110);
         else assert(delays==(scenario==1?34:1500));
     }
+    for(scenario=6;scenario<=9;++scenario) {
+        ib.FirstScreen=&wb;
+        delays=link_calls=0;
+        assert(c790_screen_watch_link(mock_link)==(scenario==7?20:0));
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(link_calls==(scenario==7?1:scenario==9?7:6));
+        assert(delays==(scenario==7?4:104));
+    }
+    puts("CM5-U16C: bridge read order, link loss, screen transition during sample, read failure and settled return passed");
     puts("CM5-U16B: watch, short transient, missing front, timeout, overflow and cleanup passed");
     puts("CM5-U16A: three PAL/Workbench cycles, mode rejection, timeout and cleanup passed");
 }

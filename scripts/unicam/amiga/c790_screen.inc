@@ -61,7 +61,7 @@ int c790_screen_test(void)
     if(!wb || !wb->RastPort.BitMap || front_sample(wb,NULL)!=FRONT_WB ||
        !cgx_attr(wb->RastPort.BitMap,0x80000008u)) goto out;
     wmode=GetVPModeID(&wb->ViewPort);
-    if(wmode==INVALID_ID) goto out;
+    if(wmode==(ULONG)INVALID_ID) goto out;
     stage=3;
     pal=OpenScreenTags(NULL,SA_Type,CUSTOMSCREEN,SA_Behind,TRUE,
         SA_DisplayID,(ULONG)(PAL_MONITOR_ID|HIRES_KEY),SA_Width,640,

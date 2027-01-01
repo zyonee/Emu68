@@ -3328,3 +3328,25 @@ The raw modes field is not a display ID. Other screens may be native or RTG.
 Result 0 requires Workbench, a distinct non-null front screen, then Workbench.
 Failures 1 through 6 indicate libraries, RTG Workbench setup, initial baseline,
 no stable other screen, no stable return, and event overflow respectively.
+
+### CM5-U16C correlate foreground state and bridge timing
+
+With the successful U15F or U15G boot still active, run SCREENLINK in
+the background instead of SCREENWATCH; open and manually quit MultiView
+as in U16B. No new kernel or reboot is needed. The command checks native
+full-rate boot evidence, restored isolation, stopped and muted capture,
+BCM2712 mappings and the absence of the legacy runtime modes. It obtains
+the same process lock as the other bridge/CSI diagnostic commands. The
+existing temporary I2C controller claim/restore path reads input status
+and measured geometry, interval (0.1 ms units) and totals only; it does
+not initialize the bridge, enable CSI TX or DMA, or touch the display.
+
+Read at the fifth and 25th matching foreground observations, including
+the final Workbench return. Samples bracket bridge reads with foreground
+observations and link status at both ends. Poll counts are observation
+indices, not timestamps. Absence of a foreground screen or an unstable
+bracket is not an authorization to switch. A link read error terminates
+the observer with result 7; unlocked samples are recorded for analysis.
+Returning result 0 means the screen sequence was observed, not that
+the HDMI input was continuously locked. Other RTG screens and software
+that bypasses Intuition cannot be distinguished by this test alone.

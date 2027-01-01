@@ -2157,8 +2157,45 @@ static int capture_frame(void)
     return 0;
 }
 
+static int link_sample(struct c790_link_sample *s)
+{
+    return c790_link_read(bridge_value,s);
+}
+static int screen_link(void)
+{
+    const uint32_t one[]={1};
+    ULONG n=0;
+    APTR key=open_key("/emu68");
+    struct c790_frame_report f;
+    int ok=match_cells(key,"c790-boot-native-full",one,1) &&
+        !property(key,"c790-runtime-capture",&n) &&
+        !property(key,"c790-runtime-restart",&n) &&
+        !property(key,"enable-ppc",&n);
+    const unsigned char *p=property(key,"c790-boot-frame-result",&n);
+    ok=ok && c790_frame_decode(p,n,&f) && (f.version==10 || f.version==11) &&
+        !f.result && !f.phy_result && f.stopped==1 && f.muted==1 &&
+        f.command_after==0x142 && !f.guards && !f.first_tail_changed &&
+        !f.second_tail_changed && c790_run_export_ok(&f);
+    p=property(key,"c790-isolation-result",&n);
+    ok=ok && p && n==88 && c790_dma_be32(p)==1 && !c790_dma_be32(p+4) &&
+        c790_dma_be32(p+12)==c790_dma_be32(p+20) && !memcmp(p+28,p+68,20);
+    close_key(key);
+    if(!ok) {
+        puts("SCREENLINK: requires successful stopped native full-rate boot.");
+        return 20;
+    }
+    uint32_t id;
+    if(!bridge_value(0,2,&id) || (id&0xff00u)) {
+        puts("SCREENLINK: unexpected or unreadable bridge ID.");
+        return 20;
+    }
+    return c790_screen_watch_link(link_sample);
+}
+
 static int register_preflight(int mode)
 {
+    const int link=mode==38;
+    if(link) mode=3;
     static const uint32_t mapping[] = {
         0x1f, 0, 0xf3000000u, 0x00400000u
     };
@@ -2236,7 +2273,7 @@ static int register_preflight(int mode)
     }
 
     if (mode==2) return bridge_init();
-    if (mode==3) return bridge_status();
+    if (mode==3) return link?screen_link():bridge_status();
     if (mode>=9 && mode<=37) return restart_audit(mode-9);
     if (mode==8) return runtime_capture();
     if (mode==7) return capture_frame();
@@ -2303,11 +2340,11 @@ static int register_preflight(int mode)
 int main(int argc, char **argv)
 {
     if(argc==2 && c790_cli_match(argv[1],"SCREENWATCH")) {
-        puts("C790Probe CM5-U16B");
+        puts("C790Probe CM5-U16C");
         return c790_screen_watch();
     }
     if(argc==2 && c790_cli_match(argv[1],"SCREENTEST")) {
-        puts("C790Probe CM5-U16B");
+        puts("C790Probe CM5-U16C");
         return c790_screen_test();
     }
     static const char *const syms[] = {
@@ -2323,6 +2360,7 @@ int main(int argc, char **argv)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
+    int screenlink = argc == 2 && c790_cli_match(argv[1], "SCREENLINK");
     int mmio_requested = argc == 2 && c790_cli_match(argv[1], "MMIO");
     int read_id = argc == 2 && c790_cli_match(argv[1], "READID");
     int init = argc == 2 && c790_cli_match(argv[1], "INIT");
@@ -2365,11 +2403,11 @@ int main(int argc, char **argv)
     int runtimeaudit = argc == 2 && c790_cli_match(argv[1], "RUNTIMEAUDIT");
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
-    if (argc != 1 && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin && !restartcadence && !restartedge && !restartphase && !restartrearm && !restartearly && !restartearlylong && !restartearlycopy && !restartearlyrgb && !restartearlyview && !restartearlystress) {
-        puts("Usage: C790Probe [SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
+    if (argc != 1 && !screenlink && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin && !restartcadence && !restartedge && !restartphase && !restartrearm && !restartearly && !restartearlylong && !restartearlycopy && !restartearlyrgb && !restartearlyview && !restartearlystress) {
+        puts("Usage: C790Probe [SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U16B");
+    puts("C790Probe CM5-U16C");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -2400,9 +2438,17 @@ int main(int argc, char **argv)
         return 20;
     }
 
+    if(screenlink || read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested) {
+        const uint32_t marker[]={1};
+        APTR key=open_key("/emu68");
+        int runtime=match_cells(key,"c790-runtime-capture",marker,1) ||
+            match_cells(key,"c790-boot-restart-pair",marker,1);
+        close_key(key);
+        if(runtime) {puts("Legacy CSI diagnostics disabled for qualified runtime/restart boot.");return 20;}
+    }
     /* Serialize all CSI/bridge commands in this diagnostic tool. The
      * marker also rejects old mutating experiments during a U10A boot. */
-    if(runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive || restartpipe || restartfast || restarttimed || restarttimedbyte || restartmicro || restarthandoff || restartquick || restartspin || restartcadence || restartedge || restartphase || restartrearm || restartearly || restartearlylong || restartearlycopy || restartearlyrgb || restartearlyview || restartearlystress) {
+    if(screenlink || mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture || runtimecapture || restartaudit || restartstage || restartcapture || restartpair || restartrun || restartlong || restartview || restartoverlap || restartdrain || restartdraw || restartlive || restartpipe || restartfast || restarttimed || restarttimedbyte || restartmicro || restarthandoff || restartquick || restartspin || restartcadence || restartedge || restartphase || restartrearm || restartearly || restartearlylong || restartearlycopy || restartearlyrgb || restartearlyview || restartearlystress) {
         static char lockname[]="C790Probe.RuntimeCapture";
         struct MsgPort *port=CreateMsgPort();
         if(!port) return 20;
@@ -2411,24 +2457,14 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:8);
+        int rc=register_preflight(screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
         RemPort(port);DeleteMsgPort(port);
         return rc;
-    }
-    if(read_id || init || rxtrial || rxphy || capture || status || rxcheck || mmio_requested) {
-        const uint32_t marker[]={1};
-        APTR key=open_key("/emu68");
-        int runtime=match_cells(key,"c790-runtime-capture",marker,1) ||
-            match_cells(key,"c790-boot-restart-pair",marker,1);
-        close_key(key);
-        if(runtime) {puts("Legacy CSI diagnostics disabled for qualified runtime/restart boot.");return 20;}
     }
     if (dmainfo) return dma_info(NULL);
     if (dmaaudit) return dma_audit();
     if (bootframe) return export_boot_frame();
     if (runtimeaudit) return runtime_audit();
-    if (mmio_requested || read_id || init || status || rxcheck || rxtrial || rxphy || capture)
-        return register_preflight(capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
 
     mmio = open_key("/emu68/bcm2712-mmio");
     puts("\n/emu68/bcm2712-mmio");
