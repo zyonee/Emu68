@@ -38,6 +38,13 @@ int main(void)
     ++b.lo;assert(!c790_clock_within_poll(a,b,rate));
     assert(!c790_clock_within_poll(b,a,rate));
     b=a;b.rate++;assert(!c790_clock_within_poll(a,b,rate));
+    a=(struct c790_clock_sample){1,0xfffffff0u,rate};
+    b=a;b.lo+=rate*C790_SUSTAINED_SECONDS-1u;b.hi+=b.lo<a.lo;
+    assert(c790_clock_within_sustained(a,b,rate));
+    ++b.lo;assert(!c790_clock_within_sustained(a,b,rate));
+    assert(!c790_clock_within_sustained(b,a,rate));
+    b=a;b.rate++;assert(!c790_clock_within_sustained(a,b,rate));
+    puts("CM5-U14F: cooperative 60 s deadline, clock wrap, deadline and drift passed");
     puts("CM5-U13I: 200 ms completion deadline, wrap, reversal and clock rate drift passed");
     puts("CM5-U13H: E-Clock delta, low-word wrap, min/max/zero, rate drift, reversal and bounded totals passed");
 }

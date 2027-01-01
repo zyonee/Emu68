@@ -3046,3 +3046,35 @@ If no preview opens, wait 45 seconds, manually quit MultiView and
 export the failure log; cold power-cycle before retrying.
 Expect 120 captures, 119 copies, conversions and full-size paint
 submissions, 118 overlapping callbacks, clean stop and both matches.
+
+### CM5-U14F: sustained bounded RTG capture
+
+U14E hardware completed 120 captures, 119 complete RTG submissions,
+119 full copies/conversions and both stopped-slot matches. Mean
+ACK gap 19.58 ms (51.08 frames/s); mean paint 0.82 ms.
+
+RESTARTEARLYSTRESS extends the same opt-in pipeline to 1200 frames,
+using the same two DMA slots and two private raw/RGB buffers.
+No per-frame array growth; the trace still retains only the final
+seven entries. All copy/queue/ACK/guard/geometry checks are unchanged.
+A separate cooperative 60-second run deadline is checked at polling
+boundaries and on completion; it cannot interrupt a blocked library
+call. The ordinary 120-frame command remains unchanged. This is
+not yet a continuous kernel service. No kernel/overlay, PCIe or BME
+changes.
+
+Keep the same config and disabled Paula/PPC. Cold power-cycle.
+From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEARLYSTRESS >RAM:CM5-U14F.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer during the run, until the final RTG preview
+opens (about 24 seconds after capture starts, plus setup/checks).
+Close it and copy RAM:CM5-U14F.txt to RetroNFS:CM5-U14F.txt.
+If no preview opens, wait 90 seconds, quit MultiView and export
+the log; power-cycle before retrying. Require 1200 frames,
+1199 queues/copies/conversions/paints, 1198 overlaps, 600 captures
+per slot, clean stop, both raw and RGB matches, valid timing and
+multiple counter wraps. No raw export.

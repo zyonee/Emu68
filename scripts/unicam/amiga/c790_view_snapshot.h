@@ -155,8 +155,8 @@ static inline int c790_view_check_words(const uint8_t *raw,size_t length,
 static inline int c790_view_slot_index(unsigned frame,unsigned slot,
     unsigned count,int rolling,unsigned *index)
 {
-    if(!index || (count!=8u && count!=120u) || frame<2 ||
-       frame>count || slot!=((frame-1u)&1u) || ((count==120u)!=!!rolling))
+    if(!index || (count!=8u && count!=120u && count!=C790_LIVE_SUSTAINED_FRAMES) || frame<2 ||
+       frame>count || slot!=((frame-1u)&1u) || ((count!=8u)!=!!rolling))
         return 0;
     *index=rolling?slot:frame-2u;
     return 1;

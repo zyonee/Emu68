@@ -28,6 +28,15 @@ static inline int c790_clock_within_poll(struct c790_clock_sample a,
     struct c790_clock_stats delta={0};
     return c790_clock_add(&delta,a,b,rate) && rate>=5u && delta.sum<rate/5u;
 }
+/* Additional whole-run guard for the explicit endurance experiment.
+ * This is a cooperative deadline, not a watchdog for blocked library calls. */
+#define C790_SUSTAINED_SECONDS 60u
+static inline int c790_clock_within_sustained(struct c790_clock_sample a,
+    struct c790_clock_sample b,uint32_t rate)
+{
+    struct c790_clock_stats delta={0};
+    return c790_clock_add(&delta,a,b,rate) && delta.sum<rate*C790_SUSTAINED_SECONDS;
+}
 /* Serialized CPU phases are subsets of the total measured interval.
  * Reject a stuck timer, missing measurements or inconsistent totals. */
 static inline int c790_clock_complete(const struct c790_clock_stats *run,

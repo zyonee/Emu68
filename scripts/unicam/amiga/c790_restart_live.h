@@ -17,7 +17,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4 || mode==5 || mode==7 || mode==8 || mode==9 || mode==10)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
+    return mode==11?C790_LIVE_SUSTAINED_FRAMES:(mode==3 || mode==4 || mode==5 || mode==7 || mode==8 || mode==9 || mode==10)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -205,7 +205,8 @@ static inline int c790_live_drain(const struct c790_rt_ops *o,
     struct c790_live_report *r,unsigned count,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context)
 {
     const unsigned frame=r->frames, slot=(frame-1u)&1u;
-    if(frame<2 || frame>count || count>C790_LIVE_LONG_FRAMES || r->drained!=frame-2u)
+    if(frame<2 || frame>count || (count>C790_LIVE_LONG_FRAMES &&
+       (count!=C790_LIVE_SUSTAINED_FRAMES || frame!=count)) || r->drained!=frame-2u)
         return 0;
     c790_rt_snapshot(o->phy,&r->drain_before);
     if(!c790_live_drain_gate(o,c,&r->drain_before,last)) return 0;
@@ -349,7 +350,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
-    const int early=pair==6,stream=pair>=7 && pair<=10,streamcopy=pair>=8 && pair<=10,streamrgb=pair==9 || pair==10;
+    const int early=pair==6,stream=pair>=7 && pair<=11,streamcopy=pair>=8 && pair<=11,streamrgb=pair>=9 && pair<=11;
     const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;

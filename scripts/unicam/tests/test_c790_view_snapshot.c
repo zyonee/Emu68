@@ -166,6 +166,18 @@ int main(void)
     assert(!c790_view_slot_index(2,1,8,1,&index));
     assert(!c790_view_slot_index(2,1,7,0,&index));
     assert(!c790_view_slot_index(2,1,120,1,NULL));
+    slots[0]=slots[1]=0;
+    for(unsigned frame=2;frame<=C790_LIVE_SUSTAINED_FRAMES;++frame) {
+        unsigned slot=(frame-1u)&1u;
+        assert(c790_view_slot_index(frame,slot,C790_LIVE_SUSTAINED_FRAMES,1,&index) && index==slot);
+        assert(!c790_view_slot_index(frame,slot^1u,C790_LIVE_SUSTAINED_FRAMES,1,&index));
+        ++slots[index];
+    }
+    assert(slots[0]==599 && slots[1]==600);
+    assert(!c790_view_slot_index(1201,0,C790_LIVE_SUSTAINED_FRAMES,1,&index));
+    assert(!c790_view_slot_index(2,1,C790_LIVE_SUSTAINED_FRAMES,0,&index));
+    assert(!c790_view_slot_index(2,1,1201,1,&index));
+    puts("CM5-U14F: 1199 snapshots reuse exactly two private slots");
     free(src);
     puts("CM5-U13E: fused conversion equivalence, row/tail/hash failures, bounds and rolling slot indexing passed");
     puts("CM5-U14E: private painter, full pixel count, short draw, cancellation and bounds passed");
