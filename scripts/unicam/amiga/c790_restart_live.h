@@ -86,14 +86,21 @@ struct c790_live_poller {
     int (*step)(void *context,unsigned poll);
     int (*finish)(void *context);
     void *context;
+    unsigned limit; /* zero retains the 200-burst policy */
+    int (*queued)(void *context); /* optional timing after requeue write */
 };
 #define C790_LIVE_POLL_LIMIT 200u
+#define C790_LIVE_QUICK_LIMIT 800u
+static inline unsigned c790_live_poll_limit(const struct c790_live_poller *p)
+{
+    return p && p->limit?p->limit:C790_LIVE_POLL_LIMIT;
+}
 static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
     unsigned *polls,const struct c790_live_poller *policy)
 {
     if(!policy) return c790_live_wait(o,polls);
-    if(!policy->step || !policy->finish) return 0;
-    for(*polls=1;*polls<=C790_LIVE_POLL_LIMIT;++*polls) {
+    if(!policy->step || !policy->finish || c790_live_poll_limit(policy)>C790_LIVE_QUICK_LIMIT) return 0;
+    for(*polls=1;*polls<=c790_live_poll_limit(policy);++*polls) {
         if(!policy->step(policy->context,*polls) || !o->mapping()) return 0;
         for(unsigned j=0;j<16;++j) {
             uint32_t status=o->phy->read(C790_CSI);
@@ -320,7 +327,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish)) || (policy && (pair!=4 || !policy->step || !policy->finish)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && (pair!=4 || !policy->step || !policy->finish || c790_live_poll_limit(policy)>C790_LIVE_QUICK_LIMIT)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -386,7 +393,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         if((status&C790_ERRORS) || !o->mapping()) goto stop;
         if(status&C790_FE_ACK) break;
     }
-    if(r.polls>(policy?C790_LIVE_POLL_LIMIT:10u)) goto stop;
+    if(r.polls>(policy?c790_live_poll_limit(policy):10u)) goto stop;
     r.result=C790_LIVE_EVIDENCE;
     c790_rt_snapshot(p,&r.complete);
     r.lines=(r.complete.debug-e->debug)&0xffffu;
@@ -433,6 +440,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         p->write(b+0x30u,c.stride>>4);
         p->write(b+0x3cu,c.addr_hi);
         p->write(b+0x2cu,c.addr_lo);
+        if(policy && policy->queued && !policy->queued(policy->context)) goto stop;
         c790_rt_snapshot(p,&l);
         const uint64_t seen=((uint64_t)l.hi<<32)|l.lo;
         step->kind=seen==addr?1u:seen==end?2u:0u;

@@ -2666,3 +2666,41 @@ both final snapshot byte matches, zero tail/guard changes and
 confirmed stop/mute. Pending plus already-ACK should sum to 118.
 This is still a bounded diagnostic, not continuous scanout or a
 production driver; no kernel changes and no raw export.
+
+### CM5-U13K: Finer completion polling and measured rearm cadence
+
+U13J hardware completed 120 captures, 119 draws and 118 handoffs,
+with both slot matches and no guard damage. The elapsed 5.491 s
+was effectively unchanged from U13I. The mean ownership wait was
+20.18 ms and the mean separate completion wait was 3.77 ms.
+Frame hashes changed, but do not identify a visible mouse pointer.
+
+RESTARTQUICK retains the U13J ownership wait at 1000 us and
+requests 250 us sleeps only while waiting for completion ACK.
+The independent completion cap is 800 bursts; the 200 ms E-Clock
+deadline and 200-burst ownership cap remain. The actual delay
+depends on timer.device scheduling. No change to DMA descriptors,
+bridge timing, mapping checks, ownership proofs or stop behavior.
+Existing commands retain their existing timing and limits.
+
+Two additional E-Clock statistics describe the observed ACK-to-ACK
+interval and the interval from observed ACK to return of the next
+descriptor low-address write (119 samples each). The latter includes
+software and validation overhead, not proof of hardware latch timing.
+These intervals overlap other reported phases; do not add them to
+capture time. The first ACK has no preceding gap and the last ACK
+has no requeue. A failed clock callback stops capture safely.
+
+Keep the same kernel, overlays and config. Cold power-cycle and
+run from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTQUICK >RAM:CM5-U13K.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer over the center of the color bars until
+the final preview. Close the preview and copy RAM:CM5-U13K.txt
+to RetroNFS:CM5-U13K.txt. Expect the same safety and frame counts
+as U13J plus 119 ACK gaps and 119 rearm observations. No required
+FPS improvement; the measurements determine the next optimization.
