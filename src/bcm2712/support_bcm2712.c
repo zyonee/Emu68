@@ -1550,7 +1550,8 @@ static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
  * early. Never allocate or modeset while the PCIe aperture is narrowed. */
 static bool c790_early_logo;
-static bool c790_pipeline,c790_endurance,c790_fullres;
+static bool c790_pipeline,c790_endurance,c790_fullres,c790_sweep_requested;
+static struct c790_rearm_sweep c790_sweep;
 static uint32_t c790_pipeline_hash[2];
 static uint8_t *c790_live_data;
 static struct c790_live_report c790_live;
@@ -1800,7 +1801,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_live_data?1u:5u,
             c790_live_data?c790_live_present:0,
             c790_live_data && c790_pipeline,
-            c790_live_data && c790_endurance};
+            c790_live_data && c790_endurance,
+            c790_sweep_requested?&c790_sweep:0};
         if(!c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) ||
            c790_latch_i2c_fatal) return 0;
         if(c790_restart_requested && c790_frame_export_ok(&c790_frame_report)) {
@@ -1857,6 +1859,8 @@ static void c790_iso_boot(void)
     c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
     c790_endurance=c790_pipeline && c790_iso_marker(node,"c790-boot-endurance");
     c790_fullres=c790_pipeline && c790_iso_marker(node,"c790-boot-fullres");
+    c790_sweep_requested=c790_iso_marker(node,"c790-boot-rearm-sweep");
+    c790_sweep=(struct c790_rearm_sweep){.version=1};
     c790_live=(struct c790_live_report){.version=1,.result=C790_LIVE_NOT_READY};
     c790_negative_requested=c790_iso_marker(node,"c790-aperture-negative");
     c790_frame_requested=c790_iso_marker(node,"c790-boot-frame");
@@ -1884,7 +1888,9 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_restart_pair_requested && !c790_restart_capture_requested) ||
+    if((c790_sweep_requested && (!c790_endurance || !c790_fullres ||
+            !c790_frame_requested || !c790_iso_marker(node,"c790-boot-preview"))) ||
+       (c790_restart_pair_requested && !c790_restart_capture_requested) ||
        (c790_restart_capture_requested && !c790_restart_requested) ||
        (c790_restart_requested && (!c790_endurance || !c790_fullres ||
             !c790_frame_requested || dt_find_property(node,"c790-runtime-capture"))) ||
@@ -2106,6 +2112,18 @@ report:
     }
     if(c790_restart_requested) dt_add_property(node,"c790-boot-restart-result",
         &c790_restart,sizeof c790_restart);
+    p=dt_find_property(node,"c790-boot-rearm-sweep-result");
+    while(p) {
+        dt_rem_property(node,p);
+        p=dt_find_property(node,"c790-boot-rearm-sweep-result");
+    }
+    if(c790_sweep_requested) {
+        /* A complete timing loop is not sufficient if final memory,
+         * isolation restoration or display verification failed. */
+        if(!c790_preview_ready || c790_live.result!=C790_LIVE_PASS)
+            c790_sweep.complete=0;
+        dt_add_property(node,"c790-boot-rearm-sweep-result",&c790_sweep,sizeof c790_sweep);
+    }
     p=dt_find_property(node,"c790-boot-frame-result");
     while(p) {
         dt_rem_property(node,p);

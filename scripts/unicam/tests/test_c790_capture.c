@@ -41,7 +41,7 @@ static void set_command(uint16_t v)
     cmd=v;
 }
 static int quiet(void){return 1;}
-static void delay_us(unsigned us){assert(us==10||us==5||us==1000);fake_ticks+=us+(us==5?slow_poll:0u);if(us==5) simulate_frame();}
+static void delay_us(unsigned us){assert(us==10||us==5||us==1000||us==25||us==50||us==100||us==200);fake_ticks+=us+(us==5?slow_poll:0u);if(us==5) simulate_frame();}
 static const struct c790_iso_ops iso={iso_read,iso_write,command,set_command,quiet,delay_us};
 static uint32_t buffer[C790_DMA_SIZE/4u];
 static uint32_t mem_read(unsigned off){assert(off<C790_DMA_SIZE && !(off&3));if(burst_model) assert(!(cmd&4));return buffer[off/4];}
@@ -458,7 +458,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0,0};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0,0,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);
@@ -529,7 +529,7 @@ int main(void)
         }
         stream=0;assert(c790_frame_finish(&o,&f)&&cmd==0x142);
     }
-    for(unsigned m=0;m<14;++m) {
+    for(unsigned m=0;m<16;++m) {
         struct c790_frame_report rep={.height=601,.stride=2400};
         struct c790_frame_mem smem=mem;
         smem.snapshot=snapshot;
@@ -537,8 +537,10 @@ int main(void)
         deferred=m>=4;
         smem.present=deferred?present:0;
         concurrent=m>=7;smem.concurrent_copy=concurrent;
+        struct c790_rearm_sweep sweep={0};
+        smem.sweep=m>=14?&sweep:0;
         smem.endurance=m>=11;counter_saturate=m==13;trial_target=smem.endurance?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
-        presents=0;reject_present=(m==5||m==8)?1u:(m==6||m==9)?60u:m==12?120u:0u;
+        presents=0;reject_present=(m==5||m==8)?1u:(m==6||m==9)?60u:(m==12||m==15)?120u:0u;
         struct c790_frame_context f={.iso=&iso,.window=aperture,.cmd=0x142,.report=&rep,.mem=&smem};
         f.capture=setup(); f.capture.length=C790_FRAME_SLOT_LEN;
         cmd=0x142; bme_writes=bad_window=reject_master=0; mode=8;
@@ -556,7 +558,11 @@ int main(void)
         assert(cmd==0x142);
         if(reject_present) {
             assert(rep.run_fault==10 && presents==reject_present);
-            assert(rep.run_completed==((m==5||m==8)?2u:m==12?121u:60u));
+            assert(rep.run_completed==((m==5||m==8)?2u:(m==12||m==15)?121u:60u));
+            if(m==15) assert(sweep.version==1 && !sweep.complete &&
+                sweep.bin[0].count==39 && sweep.bin[1].count==40 &&
+                sweep.bin[2].count==40 && sweep.bin[3].count==1 &&
+                !sweep.bin[4].count && !sweep.bin[5].count);
         } else if(!reject_snapshot) {
             assert(snapshots==trial_target/snapshot_period && rep.run_completed==trial_target && !rep.run_fault);
             if(deferred) assert(presents==trial_target);
@@ -564,6 +570,20 @@ int main(void)
                 assert(rep.version==7 && completed==244 && burst_lines>2u*65536u);
                 assert((rep.run_last_debug&0xffffu)==(burst_lines&0xffffu));
                 assert(rep.run_gap_le25==239u);
+                if(m==14) {
+                    unsigned sum=0,count=0;
+                    assert(sweep.version==1 && sweep.complete);
+                    for(unsigned g=0;g<C790_SWEEP_GROUPS;++g) {
+                        const struct c790_rearm_bin *b=&sweep.bin[g];
+                        assert(b->count==(g?40u:39u));
+                        assert(b->delay_us==c790_sweep_delay(g) && b->fast==b->count);
+                        assert(b->rearm_min_us>=b->delay_us && b->rearm_max_us>=b->rearm_min_us);
+                        assert(b->gap_min_us>=b->delay_us && b->gap_sum_us>=b->gap_min_us*b->count);
+                        sum+=b->gap_sum_us;count+=b->count;
+                    }
+                    assert(count==239 && sum==rep.run_gap_sum_us);
+                    assert(sweep.bin[5].rearm_max_us==sweep.bin[0].rearm_max_us);
+                }
             }
             if(concurrent) {
                 assert(bme_writes==4);
@@ -589,6 +609,7 @@ int main(void)
             assert(!c790_preview_verify(live_display,&live_pr));
         }
     }
+    puts("CM5-U13P: isolated rearm delay sweep, grouped timing, partial failure, unchanged capture and restored BME passed");
     puts("CM5-U9A: 240-frame capture across two line-counter wraps, saturation rejection and post-wrap draw failure passed");
     puts("CM5-U8F: disjoint slot copy during other-slot completion, continuous BME, and failure cleanup passed");
     puts("CM5-U8E: deferred CPU presentation after next latch, in-flight/final failure and cleanup passed");

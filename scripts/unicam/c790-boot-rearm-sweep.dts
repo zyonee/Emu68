@@ -1,0 +1,13 @@
+/dts-v1/;
+/plugin/;
+/* Boot-only, isolated rearm delay sweep; requires existing endurance configuration. */
+/ {
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            emu68 {
+                c790-boot-rearm-sweep = <1>;
+            };
+        };
+    };
+};

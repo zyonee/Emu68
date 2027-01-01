@@ -542,6 +542,23 @@ static int dma_audit(void)
     dump_prop(key,"c790-boot-pipeline",0);
     dump_prop(key,"c790-boot-endurance",0);
     dump_prop(key,"c790-boot-fullres",0);
+    dump_prop(key,"c790-boot-rearm-sweep",0);
+    {
+        ULONG n;
+        const unsigned char *p=property(key,"c790-boot-rearm-sweep-result",&n);
+        if(p && n==8+6*36 && c790_dma_be32(p)==1) {
+            printf("REARM_SWEEP complete=%lu\n",(unsigned long)c790_dma_be32(p+4));
+            for(unsigned i=0;i<6;++i) {
+                const unsigned char *q=p+8+i*36;
+                printf("REARM_BIN index=%u delay_us=%lu count=%lu gap_sum_us=%lu gap_min_us=%lu gap_max_us=%lu rearm_min_us=%lu rearm_max_us=%lu rearm_sum_us=%lu fast=%lu\n",
+                    i,(unsigned long)c790_dma_be32(q),(unsigned long)c790_dma_be32(q+4),
+                    (unsigned long)c790_dma_be32(q+8),(unsigned long)c790_dma_be32(q+12),
+                    (unsigned long)c790_dma_be32(q+16),(unsigned long)c790_dma_be32(q+20),
+                    (unsigned long)c790_dma_be32(q+24),(unsigned long)c790_dma_be32(q+28),
+                    (unsigned long)c790_dma_be32(q+32));
+            }
+        }
+    }
     {
         ULONG n;
         const unsigned char *p=property(key,"c790-boot-live-result",&n);
@@ -2126,7 +2143,7 @@ int main(int argc, char **argv)
         puts("Usage: C790Probe [MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE]");
         return 20;
     }
-    puts("C790Probe CM5-U13O");
+    puts("C790Probe CM5-U13P");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");

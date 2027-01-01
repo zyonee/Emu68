@@ -9,6 +9,33 @@
 
 #include "../../scripts/unicam/amiga/c790_frame_report.h"
 
+/* Six 40-frame blocks, including an undelayed recovery block.
+ * Diagnostic only; separate from the existing frame report ABI. */
+#define C790_SWEEP_GROUPS 6u
+#define C790_SWEEP_BLOCK 40u
+struct c790_rearm_bin {
+    uint32_t delay_us,count,gap_sum_us,gap_min_us,gap_max_us;
+    uint32_t rearm_min_us,rearm_max_us,rearm_sum_us,fast;
+};
+struct c790_rearm_sweep {
+    uint32_t version,complete;
+    struct c790_rearm_bin bin[C790_SWEEP_GROUPS];
+};
+static inline unsigned c790_sweep_delay(unsigned group)
+{
+    static const unsigned delay[C790_SWEEP_GROUPS]={0,25,50,100,200,0};
+    return group<C790_SWEEP_GROUPS?delay[group]:0;
+}
+static inline void c790_sweep_record(struct c790_rearm_bin *b,unsigned gap,unsigned rearm)
+{
+    if(!b->count || gap<b->gap_min_us) b->gap_min_us=gap;
+    if(gap>b->gap_max_us) b->gap_max_us=gap;
+    if(!b->count || rearm<b->rearm_min_us) b->rearm_min_us=rearm;
+    if(rearm>b->rearm_max_us) b->rearm_max_us=rearm;
+    b->gap_sum_us+=gap;b->rearm_sum_us+=rearm;
+    b->fast+=gap<=25000u;
+    ++b->count;
+}
 struct c790_frame_mem {
     uint32_t (*read)(unsigned);
     void (*write)(unsigned,uint32_t);
@@ -20,6 +47,7 @@ struct c790_frame_mem {
     int (*present)(void); /* CPU-owned snapshot only; never accesses DMA slots */
     unsigned concurrent_copy; /* isolated boot trial, completed disjoint slot only */
     unsigned endurance; /* explicit 240-frame trial, requires pipeline */
+    struct c790_rearm_sweep *sweep; /* optional isolated timing experiment */
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -404,6 +432,14 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
     r->version=c->mem->endurance?7u:6u;
     const unsigned target=c790_run_target(r->version);
+    struct c790_rearm_sweep *sweep=c->mem->sweep;
+    if(sweep) {
+        if(!c->mem->endurance || !c->mem->concurrent_copy ||
+           target!=C790_SWEEP_GROUPS*C790_SWEEP_BLOCK) return 0;
+        *sweep=(struct c790_rearm_sweep){.version=1};
+        for(unsigned i=0;i<C790_SWEEP_GROUPS;++i)
+            sweep->bin[i].delay_us=c790_sweep_delay(i);
+    }
     if(!c790_burst_observe(o,arg)) return 0;
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
@@ -430,6 +466,12 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         const unsigned slot=(n&1)?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const unsigned old=(n&1)?C790_CAP_OFF:C790_FRAME_SLOT2_OFF;
         uint64_t prior=c790_run_end(cap,old);
+        /* Deliberately delay AFTER prior completion, BEFORE all next
+         * ownership/mapping validation and descriptor programming. */
+        const unsigned group=n/C790_SWEEP_BLOCK;
+        const unsigned delay=sweep && n?c790_sweep_delay(group):0;
+        if(delay) c->iso->delay(delay);
+        uint32_t rearm_us=0;
         r->run_fault=2; /* ownership or prior terminal pointer */
         if(!(master?c790_run_idle(c):c790_frame_window(c,0)) || !(cap->status&C790_FE_ACK) ||
            o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
@@ -460,6 +502,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
             const uint32_t us=c790_run_us(delta,freq);
             if(delta>(uint64_t)freq*10u) return 0;
             if(us>r->run_max_rearm_us) r->run_max_rearm_us=us;
+            rearm_us=us;
         }
         uint32_t lo=o->read(C790_CSI+0x2cu),hi=o->read(C790_CSI+0x3cu);
         if(o->read(C790_CSI+0x28u)!=C790_CH_ACTIVE ||
@@ -500,7 +543,10 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         r->run_elapsed_us=c790_run_us(now-start,freq);
         r->run_fault=7;
         if(!gap || !r->run_elapsed_us) return 0;
-        if(n) c790_run_record_gap(r,gap);
+        if(n) {
+            c790_run_record_gap(r,gap);
+            if(sweep) c790_sweep_record(&sweep->bin[group],gap,rearm_us);
+        }
         else r->run_first_ack_us=gap;
         prev=now;
         r->run_completed=n+1;
@@ -537,6 +583,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     r->run_fault=8;
     if(master && !c790_burst_quiesce(c)) return 0;
     r->run_fault=0;
+    if(sweep) sweep->complete=1;
     return 1;
 }
 static inline int c790_frame_timing(const struct c790_phy_ops *p,

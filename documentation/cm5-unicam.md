@@ -2836,3 +2836,41 @@ Cold power-cycle, run from RTG Workbench:
 
 Wait 45 seconds, manually quit MultiView and copy RAM log
 to RetroNFS:CM5-U13O.txt. No preview is expected.
+
+### CM5-U13P: isolated rearm delay sweep
+
+U13O measured 20.14 ms from next descriptor write to first line
+advance and 18.90 ms from line advance to raw ACK (119/119).
+The stable 19.5–19.6 ms input period and 39.16 ms completion
+spacing indicate one missed start rather than slow capture.
+U8F/U9A native boot captured at 19.58 ms spacing with rearm
+at most 21 us. To test whether the approximately 100 us guest
+rearm time exceeds the receiver's window, add a delay to that
+already qualified isolated native loop, not the shared guest
+DMA path.
+
+Opt in with c790-boot-rearm-sweep alongside the existing
+full-resolution endurance pipeline overlays. The 240-frame
+run is divided into six consecutive 40-frame blocks:
+0, 25, 50, 100, 200, 0 us added after the prior ACK and
+BEFORE existing validation and requeue. The first frame has
+no preceding measured gap, so bin counts are 39/40/40/40/40/40.
+Report actual ACK-to-write and ACK-to-ACK timing (min/max/sum)
+and count of gaps <=25 ms in each block. The final zero-delay
+block tests recovery. This adds no destinations, mapping
+changes, AUTO_ARM, new CPU ownership or relaxed gates.
+The separate result property is marked complete only after
+the full normal memory, display and isolation checks pass.
+The old frame report ABI and all guest capture modes stay
+unchanged. Without the overlay no delay or sampling is added.
+
+Rebuild/install kernel, compile new overlay, and update
+C790Probe. Keep existing boot configuration, add
+dtoverlay=c790-boot-rearm-sweep. Cold power-cycle and let
+the normal boot preview complete; no manual native screen
+test is needed. From AmigaOS run:
+    C:C790Probe DMAAUDIT > RAM:CM5-U13P.txt
+    Copy RAM:CM5-U13P.txt RetroNFS:CM5-U13P.txt
+
+Remove the sweep overlay to restore undelayed native capture.
+PPC and Paula remain disabled for this experiment.
