@@ -12,6 +12,7 @@
 /* Separate bounded guest and native endurance runs. */
 #define C790_LIVE_SUSTAINED_FRAMES 1200u
 #define C790_NATIVE_SHORT_FRAMES 8u
+#define C790_NATIVE_MEDIUM_FRAMES 120u
 
 enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
        C790_FRAME_TIMING, C790_FRAME_MEMORY, C790_FRAME_PHY,
@@ -23,7 +24,7 @@ enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
  * explicit longer test so a 60-frame result cannot pass as 240. */
 static inline unsigned c790_run_target(unsigned version)
 {
-    return version==9u?C790_NATIVE_SHORT_FRAMES:version==8u?C790_LIVE_SUSTAINED_FRAMES:version==7u?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
+    return version==10u?C790_NATIVE_MEDIUM_FRAMES:version==9u?C790_NATIVE_SHORT_FRAMES:version==8u?C790_LIVE_SUSTAINED_FRAMES:version==7u?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
 }
 struct c790_burst_entry {
     uint32_t status,debug,id,rows,changed,hash,tail;
@@ -68,7 +69,7 @@ static inline int c790_frame_decode(const unsigned char *p,unsigned n,
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==6 || r->version==7 || r->version==8 || r->version==9;
+    return r->version==6 || r->version==7 || r->version==8 || r->version==9 || r->version==10;
 }
 /* Every entry after startup must contain the complete geometry. */
 static inline int c790_burst_export_ok(const struct c790_frame_report *r)

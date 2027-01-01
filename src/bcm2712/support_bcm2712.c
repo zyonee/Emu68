@@ -1883,7 +1883,7 @@ static void c790_iso_boot(void)
     c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
-    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?9u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?10u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1967,7 +1967,7 @@ static void c790_iso_boot(void)
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
         if(c790_early_logo) bcm2712_boot_trace_start();
-        kprintf("[C790] U15A.1: eight-frame native trial\n");
+        kprintf("[C790] U15A.2: 120-frame native trial\n");
     }
 #endif
     {

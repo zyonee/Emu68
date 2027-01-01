@@ -470,7 +470,7 @@ static inline int c790_native_early_run(const struct c790_phy_ops *o,
     const struct c790_frame_mem *m=c->mem;
     const uint32_t b=C790_CSI,fs=1u,fe=0x10u,ack=C790_FE_ACK;
     const unsigned target=c790_run_target(r->version);
-    if(r->version!=8u && r->version!=9u) return 0;
+    if(r->version!=8u && r->version!=9u && r->version!=10u) return 0;
     const uint64_t base[2]={(0x1000000000ULL+cap->base+C790_CAP_OFF)>>4,
         (0x1000000000ULL+cap->base+C790_FRAME_SLOT2_OFF)>>4};
     const uint64_t span=(uint64_t)cap->height*(cap->stride>>4);
@@ -594,7 +594,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
     if(c->mem->native_early && (c->mem->snapshot || c->mem->present ||
        c->mem->concurrent_copy || c->mem->endurance || c->mem->sweep)) return 0;
-    r->version=c->mem->native_early?9u:c->mem->endurance?7u:6u;
+    r->version=c->mem->native_early?10u:c->mem->endurance?7u:6u;
     const unsigned target=c790_run_target(r->version);
     struct c790_rearm_sweep *sweep=c->mem->sweep;
     if(sweep) {
@@ -784,7 +784,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=m->native_early?9u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=m->native_early?10u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;

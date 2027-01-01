@@ -3151,3 +3151,17 @@ Native startup fault codes 21–25 distinguish disabled-window/field
 validation, previous pointer/debug, event clear, enabled-window
 validation and initial descriptor latch. The post-block failure
 snapshot may have advanced from the precise rejection edge.
+
+### CM5-U15A.2: intermediate native capture qualification
+
+U15A.1 hardware completed 8/8 at 720x577 (19,576–19,581 us
+inter-frame gaps), both full slots unchanged in geometry, zero
+guard/tail errors, successful mute/stop and restored PCIe. Extend
+only the run length to 120 frames (report version 10, still
+diagnostic-only, same 102 cells). At 577 lines this crosses the
+16-bit CSI line counter once and exceeds the earlier guest observed
+31-frame failure. Retain the same boot trace, isolated aperture,
+capture rules and fatal containment. Report version 8 (1200) and
+9 (8) remain covered by host tests. No overlay or guest capture
+changes. Cold boot and DMAAUDIT, expecting 120/120, 119 gaps,
+full rows, zero faults and restored isolation.

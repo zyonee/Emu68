@@ -85,13 +85,13 @@ int main(void)
         .quiet=quiet,.delay=delay};
     const struct c790_phy_ops phy={.read=read_csi,.write=write_csi};
     const struct c790_frame_mem mem={.ticks=ticks,.frequency=freq,.native_early=1};
-    for(unsigned version=8;version<=9;++version)
+    for(unsigned version=8;version<=10;++version)
     for(unsigned geometry=0;geometry<2;++geometry) for(fault=0;fault<=6;++fault) {
         target=c790_run_target(version);
-        if(version==9 && fault==5) continue;
+        if(version!=8 && fault==5) continue;
         width=geometry?800:720;height=geometry?601:577;stride=((width*3u+15u)&~15u)>>4;
         cmd=0x142;clock_us=0;mapping_bad=0;queued=completed=phase=0;active=C790_CH_ACTIVE;
-        debug=0xfff0ff00u;lo=end(1);status=C790_FE_ACK|0x10u;
+        debug=version==10?0x0004080cu:0xfff0ff00u;lo=end(1);status=C790_FE_ACK|0x10u;
         fault_frame=version==9?3:37;
         struct c790_frame_report r={.version=version,.run_prepared=1,.height=height,
             .width=width,.stride=stride*16u,.length=C790_FRAME_SLOT_LEN,.base=0x3b000000u};
@@ -109,6 +109,8 @@ int main(void)
             r.run_slot0_rows=r.second_rows=height;
             r.run_slot0_changed=r.changed=1;
             assert(c790_run_export_ok(&r));
+            if(version==10) assert((r.run_last_debug&0xffffu)<(uint32_t)(target*height) &&
+                (r.run_last_debug>>16)==124u);
             r.result=C790_FRAME_PASS;assert(!c790_frame_export_ok(&r));
         } else if(fault==5) {
             assert(clock_us>=60000000u && r.run_completed>900 && r.run_completed<1200 &&
@@ -118,5 +120,5 @@ int main(void)
             assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?11u:5u));
         }
     }
-    puts("CM5-U15A.1: 8 and 1200 native early-queued frames, both geometries, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");
+    puts("CM5-U15A.2: 8, 120 and 1200 native early-queued frames, both geometries, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");
 }
