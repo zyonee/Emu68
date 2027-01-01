@@ -3445,3 +3445,49 @@ Intuition screen operations are the only display-related actions.
 Do not use the test as authorization for active capture. Arbitrary
 native games and other RTG screens still require authoritative
 output ownership integration rather than foreground heuristics.
+
+### CM5-U16F read-only VC7 display-list ownership evidence
+
+U16E hardware completed all five phases, with exactly two on/off
+edges, three qualified Workbench baselines, no foreground movement,
+and identical first-ready times of 2634 ms on both PAL phases.
+The maximum bridge read time was 11 ms.
+
+SCREENOWNER repeats that controlled screen lifecycle and observes the
+VideoCore.card VC7 HVS channel 0 list selection. Based on upstream
+VideoCore.card src/vc7.h and src/vc7.c (VC7_SetSwitch and VC7_InitHVS),
+the known RTG and blank list heads are 0x200 and 0x280 respectively.
+Only those fixed list entries are inspected, never an arbitrary head.
+The RTG candidate must contain a valid non-END first entry and the
+blank candidate must contain exactly an END-only entry. A changing
+head, unknown stepping (other than 0x53 or 0x54), unexpected list
+or version mismatch is unknown. The guest HVS resource base/size,
+containing VC7 mapping and exported version must match; otherwise
+no HVS MMIO reads occur. The installed driver's behavior is to be
+verified, not presumed to match the upstream source.
+
+Each poll checks the list candidate, and both sides of each bridge
+timing sample check the head and candidate. Native dry-run
+qualification now requires a preceding RTG baseline, blank list,
+owned PAL foreground, minimum hold and supported input family.
+An unexpected HVS candidate revokes qualification at the next poll.
+Workbench baselines require the RTG candidate as well as appropriate
+stable input timing. If a candidate does not qualify within a phase,
+SCREENOWNER continues the controlled observation of subsequent phases,
+returns result 9, and reports failed_phases; this allows identifying
+different installed driver behavior without trusting it.
+Foreground changes, setup failures, I2C failures, timing and allocation
+limits still stop the experiment as before.
+
+Expect result=0, phases=5/5, ready_phases=2, baseline_phases=3,
+on=2, off=2, ready=0, failed_phases=0. OWNER records report version,
+head/after-head, first word, candidate and two-sided agreement.
+The first-ready time can be later than U16E because the minimum
+hold now also depends on observing the blank list. A blank list is
+not proof that an arbitrary native screen is ready, nor does the
+head register prove which list is currently scanning out. These
+are correlated observations of driver selection, not an ownership
+lease or an authorization to modify HVS or enable DMA.
+No kernel or overlay changes, framebuffer access or display-list
+writes are introduced. Existing screen APIs and bounded bridge
+read/restore behavior are preserved. SCREENPOLICY is unchanged.

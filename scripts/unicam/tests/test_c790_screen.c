@@ -221,6 +221,74 @@ static void test_policy_integration(void)
     }
     fault=0;
 }
+
+static uint32_t hvs_ver,hvs_head,hvs_word,hvs_end;
+static unsigned hvs_reads;
+static uint32_t mock_hvs_read(uint32_t addr)
+{
+    assert(!held);
+    unsigned i=hvs_reads++;
+    uint32_t headreg=C790_HVS_BASE+((hvs_ver&0xffu)==0x54u?0x110u:0x3cu);
+    if(!i) {assert(addr==C790_HVS_BASE);return hvs_ver;}
+    if(i==1) {assert(addr==headreg);return hvs_head;}
+    if(i==2 && (hvs_head==0x200u || hvs_head==0x280u)) {
+        assert(addr==C790_HVS_BASE+(hvs_head==0x200u?0x4800u:0x4a00u));
+        return hvs_word;
+    }
+    assert(addr==headreg && i<=3);
+    return hvs_end;
+}
+static void test_hvs_read(void)
+{
+    for(unsigned step=0x53;step<=0x54;++step) {
+        hvs_ver=0x100u|step;
+        hvs_head=hvs_end=0x200u;hvs_word=0x49008007u;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_RTG && hvs_reads==4);
+        hvs_word=0xc9008007u;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_UNKNOWN);
+        hvs_head=hvs_end=0x280u;hvs_word=0x80000000u;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_BLANK && hvs_reads==4);
+        hvs_word|=1u;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_UNKNOWN);
+        hvs_word=0x80000000u;hvs_end=0x200u;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_UNKNOWN && hvs_reads==4);
+        hvs_head=hvs_end=0xffffffffu;hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_UNKNOWN && hvs_reads==3);
+        hvs_reads=0;
+        assert(c790_hvs_read(mock_hvs_read,hvs_ver^0x100u).owner==C790_HVS_UNKNOWN && hvs_reads==1);
+    }
+    hvs_ver=0x55u;hvs_reads=0;
+    assert(c790_hvs_read(mock_hvs_read,hvs_ver).owner==C790_HVS_UNKNOWN && hvs_reads==1);
+    assert(c790_hvs_read(NULL,hvs_ver).owner==C790_HVS_UNKNOWN);
+}
+static unsigned owner_calls,owner_last_io;
+static struct c790_hvs_sample mock_owner(void)
+{
+    assert(!held);
+    unsigned age=delays-switched, after=timeline_io!=owner_last_io;
+    owner_last_io=timeline_io;++owner_calls;
+    unsigned blank=ib.FirstScreen==&pal && age>=10;
+    if(scenario==31) blank=0; /* RTG persists despite settled PAL */
+    if(scenario==32) blank=1; /* blank is not sufficient on Workbench */
+    if(scenario==33 && ib.FirstScreen==&pal && age>=195 && age<=205)
+        return (struct c790_hvs_sample){.version=0x54};
+    if(scenario==34 && ib.FirstScreen==&pal && after) blank=0; /* bracket changed */
+    uint32_t head=blank?0x280u:0x200u;
+    return (struct c790_hvs_sample){0x54,head,blank?0x80000000u:0x49008007u,head,
+                                  blank?C790_HVS_BLANK:C790_HVS_RTG};
+}
+static void test_owner_integration(void)
+{
+    for(scenario=30;scenario<=34;++scenario) {
+        fault=0;ib.FirstScreen=&wb;
+        delays=link_calls=timeline_io=switched=bars=owner_calls=owner_last_io=0;
+        assert(c790_screen_owner(policy_link,timeline_clock,mock_owner)==(scenario==30?0:20));
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(bars==8 && ib.FirstScreen==&wb && delays<1000 && owner_calls>link_calls);
+    }
+    assert(c790_screen_owner(policy_link,timeline_clock,NULL)==20);
+}
+
 int main(void)
 {
     for(fault=0;fault<=8;++fault) {
@@ -269,6 +337,9 @@ int main(void)
     assert(delays==1500 && link_calls==300 && !held && !refs && !locks);
     test_switch_policy();
     test_policy_integration();
+    test_hvs_read();
+    test_owner_integration();
+    puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");
     puts("CM5-U16D: elapsed transition timeline, wrap, candidate loss/drift/gaps, unsupported timing, moving screen, timer failure and bounded cleanup passed");
     puts("CM5-U16C: bridge read order, link loss, screen transition during sample, read failure and settled return passed");
