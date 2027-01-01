@@ -283,6 +283,61 @@ static int micro_finish(void *context)
     ++micro_finishes;
     return micro_case!=3 || lframes!=96;
 }
+static unsigned hand_case,hand_starts,hand_sleeps,hand_finishes;
+static unsigned hand_addr(void) {return lq&1?0x03b28000u:0x03b10000u;}
+static int hand_step(void *context,unsigned poll)
+{
+    assert(context==&hand_case);
+    if(poll==1) {++hand_starts;return 1;}
+    ++hand_sleeps;
+    if(lframes==96) {
+        if(hand_case==3) return 1; /* retained forever */
+        if(hand_case==4) {hw.lo=0xdeadbeefu;return 1;}
+        if(hand_case==5) {pipe_mapping_fail=1;return 1;}
+        if(hand_case==10) return 0;
+    }
+    if(hand_case==1 || (hand_case==8 && lframes==96)) {
+        live_delay(1);
+        if(hand_case==8) ++hw.debug;
+    } else hw.lo=hand_addr();
+    return 1;
+}
+static int hand_finish(void *context)
+{
+    assert(context==&hand_case);
+    ++hand_finishes;return 1;
+}
+static int hand_copy(void *context,unsigned frame,unsigned slot)
+{
+    if(frame==120) {
+        if(hand_case==11) {++drain_calls;return 0;}
+        return live_drain(context,frame,slot);
+    }
+    assert(context==&drain_calls && frame==drain_calls+2 &&
+           lq==frame && slot==((frame-1u)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls);
+    assert(hw.lo>=hand_addr() &&
+           hw.lo<=hand_addr()+(hw.size>>16)*hw.stride-1u);
+    assert(lframes==frame || (lframes==frame+1 && (hw.status&C790_FE_ACK)));
+    ++drain_calls;
+    if(hand_case==2) live_delay(1);
+    if(frame==96) {
+        if(hand_case==6) return 0;
+        if(hand_case==7) hw.lo=slot?0x03b28000u:0x03b10000u;
+    }
+    return 1;
+}
+static int hand_draw(void *context,unsigned frame,unsigned slot)
+{
+    assert(context==&drain_calls && frame==draw_calls+2 &&
+           drain_calls==draw_calls+1 && slot==((frame-1u)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls);
+    ++draw_calls;
+    if(frame==120) assert(lq==119 && lframes==120 && (hw.status&C790_FE_ACK));
+    else assert(lq==frame && (lframes==frame ||
+                (lframes==frame+1 && (hw.status&C790_FE_ACK))));
+    return 1;
+}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -508,6 +563,40 @@ static void test_live(const struct c790_frame_report *f,
     }
     pipe_case=pipe_mapping_fail=0;
     puts("CM5-U13I: short completion polling, 120 ACKs, timer failure, independent iteration cap, and rejected late ACK cleanup passed");
+    for(hand_case=0;hand_case<=12;++hand_case) {
+        lm=hand_case==9?28:hand_case==12?30:29;
+        pipe_case=drain_case=pipe_mapping_fail=micro_case=0;
+        const struct c790_rt_report geometry={.width=hand_case==12?800:720,
+                                              .height=hand_case==12?601:577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=hand_starts=hand_sleeps=hand_finishes=0;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case};
+        const struct c790_live_poller hand={hand_step,hand_finish,&hand_case};
+        struct c790_live_report r=c790_live_run_mode_handoff(&o,f,e,&l,&geometry,4,
+            0,hand_copy,hand_draw,&drain_calls,&policy,&hand);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(hand_case<=2 || hand_case==9 || hand_case==12) {
+            assert(!r.result && r.frames==120 && r.drawn==119 && r.drained==119);
+            assert(r.handoff_done==118 && hand_starts==118 && hand_finishes==118 &&
+                   micro_starts==120 && micro_finishes==120);
+            assert(r.handoff_completed==(hand_case==1?118:0));
+            assert(r.handoff_pending==(hand_case==1?0:118));
+            assert(r.handoff_ack_during==(hand_case==2?118:0));
+            assert(hand_sleeps==(hand_case==9?0:118));
+        } else if(hand_case==11) {
+            assert(r.result==C790_LIVE_DRAIN && r.frames==120 &&
+                   r.handoff_done==118 && r.drawn==118 && r.drained==118);
+        } else {
+            assert(r.result==(hand_case==5?C790_LIVE_STOP:C790_LIVE_HANDOFF));
+            assert(r.frames==96 && r.queued==96 && r.handoff_attempts==95 &&
+                   r.handoff_done==94 && r.drawn==94 && r.drained==94);
+            assert(drain_calls==((hand_case==6 || hand_case==7)?95:94));
+            if(hand_case==3) assert(hand_sleeps==94+C790_LIVE_POLL_LIMIT-1u);
+        }
+    }
+    puts("CM5-U13J: early queue, retained/exact pointer, ACK before/during copy, no-proof timeout, timer/mapping/address/counter/copy failure and final drain passed");
+    pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode_consume(&o,f,e,&l,&g,3,0,live_drain,&drain_calls).result==

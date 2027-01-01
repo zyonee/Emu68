@@ -2611,3 +2611,58 @@ is unchanged: 120 captures, 119 complete copies/draws, 118 pipeline
 callbacks, both final snapshot matches, zero tail/guard changes and
 confirmed stop/mute. Measure performance rather than require a fixed
 frame rate; no input timing changes in this stage.
+
+### CM5-U13J: Qualified early queue and overlapping slot copy
+
+U13I hardware passed 120 captures, 119 complete draws/copies, 118
+pipeline callbacks, both stopped-slot byte matches and all guards.
+At 709379 E-Clock ticks/s the measured run was 5.492 s (21.67
+displayed updates/s), 10.1 percent faster than U13H word copy.
+Mean completion wait 23.51 ms; longest 39.18 ms. The raw source
+cadence in the earlier isolated U9A boot test was about 51.08 Hz.
+The measured interval includes setup and shutdown, and waits alone
+do not establish the number of skipped source frames.
+
+RESTARTHANDOFF retains RESTARTMICRO's 32-bit copies, 120-frame
+limit, private conversion and RTG preview, fresh ACK requirements
+and synchronous microsecond polling. Before copying a fully proved
+old slot, clear the completed ACK and queue the other known slot.
+Neither slot is moved or enlarged. A retained old terminal is not
+proof: wait for a new-slot pointer with valid line/frame evidence,
+or an exact fresh full-frame ACK. Revalidate immediately before
+copying; only read the old slot, never the active new one.
+Validate progress, address, ACK state, channel/descriptor and
+mapping around copy and private draw. A completed ACK cannot
+disappear and observed progress cannot regress. No third descriptor
+until the copy/draw has returned and the usual exact completion
+checks pass. The final slot is consumed using the original completed
+descriptor path. No new PCIe writes, AUTO_ARM, new DMA destinations,
+bridge settings or display mode changes. Shared aperture risks remain.
+
+The ownership wait and subsequent ACK wait each have the U13I
+200 ms E-Clock deadline and independent 200-burst cap; both assume
+the synchronous timer request returns. A failure goes through
+the existing stop/mute path. The earlier opt-in commands are unchanged.
+
+HANDOFF reports 118 attempts and completions, pending vs already-ACK
+at copy start and ACK during copy, and ownership poll totals.
+ECLOCK_PHASE name=handoff records 118 separate ownership wait
+measurements (zero time is possible for immediate readback).
+The 120 ACK wait samples exclude the handoff/copy/draw interval;
+capture ticks still include all phases. No fixed FPS requirement.
+
+Keep the same kernel, config, overlays and Paula/PPC-disabled setup.
+Cold power-cycle, run from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTHANDOFF >RAM:CM5-U13J.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final RTG preview. Close it and
+copy RAM:CM5-U13J.txt to RetroNFS:CM5-U13J.txt. Expect 120 captures,
+119 word copies/draws, 118 proved handoffs and pipeline callbacks,
+both final snapshot byte matches, zero tail/guard changes and
+confirmed stop/mute. Pending plus already-ACK should sum to 118.
+This is still a bounded diagnostic, not continuous scanout or a
+production driver; no kernel changes and no raw export.

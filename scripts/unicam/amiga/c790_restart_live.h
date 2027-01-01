@@ -10,7 +10,7 @@
 enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_MEMORY,C790_LIVE_ARM,C790_LIVE_STREAM,C790_LIVE_ACK,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
-       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY, C790_LIVE_DRAIN,C790_LIVE_DRAW };
+       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY, C790_LIVE_DRAIN,C790_LIVE_DRAW,C790_LIVE_HANDOFF };
 #define C790_LIVE_RUN_FRAMES 8u
 #define C790_LIVE_LONG_FRAMES 120u
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
@@ -32,6 +32,9 @@ struct c790_live_report {
     struct c790_rt_latch drain_before,drain_after,draw_after;
     unsigned overlap_attempts,overlap_done,overlap_pending,overlap_ack_during;
     struct c790_rt_latch overlap_before,overlap_after;
+    unsigned handoff_attempts,handoff_done,handoff_pending,handoff_completed;
+    unsigned handoff_ack_during,handoff_poll_sum,handoff_poll_max;
+    struct c790_rt_latch handoff_before,handoff_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
@@ -226,11 +229,88 @@ static inline int c790_live_draw_pending(const struct c790_rt_ops *o,
     ++r->overlap_done;++r->drawn;
     return 1;
 }
-static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_rt_ops *o,
+/* Detect a disjoint live destination with the same conservative
+ * ownership rule as the earlier final-slot copy experiment. An exact
+ * fresh full-frame completion also proves that the new slot was used.
+ * Return -1 on invalid state, 0 for retained old terminal, 1 for
+ * new-slot proof, 2 for fully validated new-slot ACK. */
+static inline int c790_live_handoff_state(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *l,
+    const struct c790_rt_latch *last,uint64_t old,uint64_t addr)
+{
+    const uint64_t seen=((uint64_t)l->hi<<32)|l->lo;
+    const uint64_t limit=addr+(uint64_t)c->height*(c->stride>>4)-1u;
+    if(!c790_live_draw_pending_gate(o,c,l,old,addr)) return -1;
+    if(l->status&C790_FE_ACK)
+        return seen==limit && c790_audit_delta(last->debug,l->debug,c->height)?2:-1;
+    if((l->debug>>16)!=(last->debug>>16) ||
+       ((l->debug-last->debug)&0xffffu)>c->height) return -1;
+    return seen==old?0:1;
+}
+/* Once ownership is witnessed, never accept a retained or regressing
+ * address, decreasing line progress or disappearing completed ACK. */
+static inline int c790_live_handoff_progress(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *before,
+    const struct c790_rt_latch *after,const struct c790_rt_latch *last,
+    uint64_t old,uint64_t addr)
+{
+    const int a=c790_live_handoff_state(o,c,before,last,old,addr);
+    const int b=c790_live_handoff_state(o,c,after,last,old,addr);
+    const uint64_t before_addr=((uint64_t)before->hi<<32)|before->lo;
+    const uint64_t after_addr=((uint64_t)after->hi<<32)|after->lo;
+    return a>=1 && b>=a && after_addr>=before_addr &&
+        ((after->debug-last->debug)&0xffffu)>=((before->debug-last->debug)&0xffffu);
+}
+/* Prior frame was already fully validated. Queue only the other slot,
+ * then wait for proof before touching the old slot. No third descriptor
+ * can be latched while the CPU is copying or drawing. */
+static inline int c790_live_handoff(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *last,
+    struct c790_live_report *r,uint64_t old,uint64_t addr,
+    c790_live_drain_fn drain,void *context,const struct c790_live_poller *policy)
+{
+    const unsigned frame=r->frames,slot=(frame-1u)&1u;
+    unsigned polls;
+    int state=0;
+    const uint64_t base=0x1000000000ULL+c->base;
+    const uint64_t old_base=(base+(slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF))>>4;
+    const uint64_t new_base=(base+(slot?C790_CAP_OFF:C790_FRAME_SLOT2_OFF))>>4;
+    if(frame<2 || frame>=C790_LIVE_LONG_FRAMES || r->drained!=frame-2u ||
+       addr!=new_base || old!=old_base+(uint64_t)c->height*(c->stride>>4)-1u ||
+       old!=(((uint64_t)last->hi<<32)|last->lo) ||
+       (old_base<new_base?new_base-old_base:old_base-new_base)<(c->length>>4))
+        return 0;
+    ++r->handoff_attempts;
+    for(polls=1;polls<=C790_LIVE_POLL_LIMIT;++polls) {
+        if(!policy->step(policy->context,polls)) return 0;
+        c790_rt_snapshot(o->phy,&r->handoff_before);
+        state=c790_live_handoff_state(o,c,&r->handoff_before,last,old,addr);
+        if(state<0) return 0;
+        if(state) break;
+    }
+    if(!state || !policy->finish(policy->context)) return 0;
+    r->handoff_poll_sum+=polls;
+    if(polls>r->handoff_poll_max) r->handoff_poll_max=polls;
+    /* Fresh proof after the timing callback, immediately before copy. */
+    c790_rt_snapshot(o->phy,&r->handoff_before);
+    int before=c790_live_handoff_state(o,c,&r->handoff_before,last,old,addr);
+    if(before<state) return 0;
+    ++r->drain_attempts;
+    r->handoff_pending+=before==1;
+    r->handoff_completed+=before==2;
+    const int copied=drain(context,frame,slot);
+    c790_rt_snapshot(o->phy,&r->handoff_after);
+    if(!copied || !c790_live_handoff_progress(o,c,&r->handoff_before,
+       &r->handoff_after,last,old,addr)) return 0;
+    r->handoff_ack_during+=before==1 && !!(r->handoff_after.status&C790_FE_ACK);
+    ++r->handoff_done;++r->drained;++r->drain_slots[slot];
+    return 1;
+}
+static inline struct c790_live_report c790_live_run_mode_handoff(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
     const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
     c790_live_copy_fn copy,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context,
-    const struct c790_live_poller *policy)
+    const struct c790_live_poller *policy,const struct c790_live_poller *handoff)
 {
     struct c790_live_report r={.result=C790_LIVE_GATE};
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
@@ -240,7 +320,7 @@ static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (policy && (pair!=4 || !policy->step || !policy->finish)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish)) || (policy && (pair!=4 || !policy->step || !policy->finish)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -327,7 +407,7 @@ static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_
         const uint64_t addr=(0x1000000000ULL+c.base+off)>>4;
         /* Skip the initial partial frame. All later frames have already
          * passed exact full-height completion proof. */
-        if(drain && i>=2) {
+        if(drain && i>=2 && !handoff) {
             r.result=C790_LIVE_DRAIN;
             if(!c790_live_drain(o,&c,last,&r,count,drain,pair==4?0:draw,context)) goto stop;
         }
@@ -361,8 +441,17 @@ static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_
            !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
            (l.status&C790_ERRORS) || !o->mapping()) goto stop;
         if(pair==4 && i>=2) {
+            if(handoff) {
+                r.result=C790_LIVE_HANDOFF;
+                if(!c790_live_handoff(o,&c,last,&r,end,addr,drain,context,handoff))
+                    goto stop;
+            }
             r.result=C790_LIVE_DRAW;
             if(!c790_live_draw_pending(o,&c,&r,end,addr,draw,context)) goto stop;
+            if(handoff &&
+               (!c790_live_handoff_progress(o,&c,&r.handoff_after,&r.overlap_before,last,end,addr) ||
+                !c790_live_handoff_progress(o,&c,&r.overlap_before,&r.overlap_after,last,end,addr)))
+                goto stop;
         }
         r.result=C790_LIVE_SECOND_ACK;
         int waited;
@@ -414,6 +503,14 @@ stop:
        r.final.lo!=last->lo || r.final.hi!=last->hi ||
        !c790_rt_geometry_matches(p,g))) r.result=C790_LIVE_EVIDENCE;
     return r;
+}
+static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,const struct c790_restart_evidence *e,
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
+    c790_live_copy_fn copy,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context,
+    const struct c790_live_poller *policy)
+{
+    return c790_live_run_mode_handoff(o,f,e,prior,g,pair,copy,drain,draw,context,policy,0);
 }
 static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
