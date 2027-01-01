@@ -89,7 +89,7 @@ struct c790_live_poller {
     unsigned limit; /* zero retains the 200-burst policy */
     int (*queued)(void *context); /* optional timing after requeue write */
     int (*observed)(void *context); /* before post-ACK mapping check */
-    unsigned low_only; /* capture-only; unchanged static descriptor fields */
+    unsigned low_only; /* 1: low-only; 2: compact capture-only rearm */
     int (*sample)(void *context,const struct c790_rt_latch *last,
                   uint64_t addr,unsigned height,unsigned stride,
                   uint32_t debug,uint64_t pointer);
@@ -346,10 +346,12 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
+    const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (pair==5 && (!policy || copy || drain || draw || handoff)) ||
+    if(!count || (policy && policy->low_only>2) ||
+       (compact && policy->sample) || (pair==5 && (!policy || copy || drain || draw || handoff)) ||
        (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
@@ -422,6 +424,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     r.lines=(r.complete.debug-e->debug)&0xffffu;
     if(!(r.complete.status&C790_FE_ACK) || (r.complete.status&C790_ERRORS) ||
        r.complete.ctrl!=C790_CH_ACTIVE || !c790_rt_channels(p) ||
+       (compact && !c790_rt_latch_fields(&r.complete,&c)) ||
        !r.lines || r.lines>c.height ||
        !c790_audit_delta(e->debug,r.complete.debug,r.lines)) goto stop;
     uint64_t end=(0x1000000000ULL+c.base+C790_CAP_OFF+
@@ -443,12 +446,26 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         }
         r.result=C790_LIVE_QUEUE;
         if(!c790_live_range(f,end,c.length) ||
-           !c790_live_range(f,addr,c.length) || !o->mapping()) goto stop;
-        c790_rt_snapshot(p,&l);
-        if(l.ctrl!=C790_CH_ACTIVE || !(l.status&C790_FE_ACK) ||
-           (l.status&C790_ERRORS) || l.debug!=last->debug ||
-           l.lo!=last->lo || l.hi!=last->hi ||
-           !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p)) goto stop;
+           !c790_live_range(f,addr,c.length)) goto stop;
+        if(compact) {
+            /* Capture-only: the immediately preceding wait checked the
+             * complete mapping after ACK, and the completed descriptor
+             * was fully validated. No consumer/callback intervenes here.
+             * Reuse that evidence, but freshly read ACK and errors before
+             * W1C. The full post-clear descriptor/channel/mapping check
+             * below remains mandatory before ANY new address write. */
+            l=*last;
+            l.status=p->read(b);
+            if((l.status&C790_CH_MASK)!=(last->status&C790_CH_MASK) ||
+               !(l.status&C790_FE_ACK) || (l.status&C790_ERRORS)) goto stop;
+        } else {
+            if(!o->mapping()) goto stop;
+            c790_rt_snapshot(p,&l);
+            if(l.ctrl!=C790_CH_ACTIVE || !(l.status&C790_FE_ACK) ||
+               (l.status&C790_ERRORS) || l.debug!=last->debug ||
+               l.lo!=last->lo || l.hi!=last->hi ||
+               !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p)) goto stop;
+        }
         p->write(b,l.status&C790_CH_MASK);
         c790_rt_snapshot(p,&l);
         if(l.ctrl!=C790_CH_ACTIVE || (l.status&(C790_FE_ACK|C790_ERRORS)) ||

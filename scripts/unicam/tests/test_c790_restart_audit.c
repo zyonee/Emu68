@@ -96,9 +96,11 @@ static void test_stage(const struct c790_frame_report *f,
 }
 static unsigned lm,la,ls,lf,lt,lmut,lconf,lp,lq,lframes;
 static unsigned pipe_case,pipe_mapping_fail,pipe_queue_samples;
+static unsigned compact_fault,compact_maps,compact_reads;
 static void live_delay(unsigned d);
 static uint32_t live_rd(uint32_t a)
 {
+    ++compact_reads;
     if(pipe_case==3 && a==C790_CSI+0x28u && lq>=2 && lframes==lq &&
        ++pipe_queue_samples==2) live_delay(1);
     if(a==C790_CSI+0x24) return 1;
@@ -108,7 +110,15 @@ static uint32_t live_rd(uint32_t a)
 static void live_wr(uint32_t a,uint32_t v)
 {
     ++writes;
-    if(a==C790_CSI){if((lm!=26 || lframes!=3) && (lm!=36 || lframes!=95)) hw.status&=~v;return;}
+    if(a==C790_CSI){
+        if((lm!=26 || lframes!=3) && (lm!=36 || lframes!=95)) hw.status&=~v;
+        if(lframes==95 && lq==94 && (v&C790_FE_ACK)) {
+            if(compact_fault==1) ++hw.stride;
+            if(compact_fault==2) pipe_mapping_fail=1;
+            if(compact_fault==3) hw.status|=C790_FE_ACK;
+        }
+        return;
+    }
     if(a==C790_CSI+0x0c || a==C790_CSI+0x10) {
         assert(!hw.ctrl && !v);
         if(lm!=4) hw.discard[(a-C790_CSI-8)/4]&=0xff000000u;
@@ -185,7 +195,7 @@ static void live_delay(unsigned d)
         hw.hi=1;
     }
 }
-static int live_mapping(void){return !pipe_mapping_fail && (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
+static int live_mapping(void){++compact_maps;return !pipe_mapping_fail && (lm!=9 || !writes) && (lm!=16 || !lq) && (lm!=24 || lq<4) && (lm!=35 || lq<95);}
 static int live_prepare(void){++memcalls;return lm!=7;}
 static unsigned copy_calls,copy_case;
 static int live_copy(void *context)
@@ -734,6 +744,42 @@ static void test_live(const struct c790_frame_report *f,
         }
     }
     puts("CM5-U13O: passive queued-frame sampling, unchanged write count, callback failure and invalid policy passed");
+    unsigned reference_maps=0,reference_reads=0,reference_writes=0;
+    for(unsigned scenario=0;scenario<7;++scenario) {
+        lm=29;pipe_case=drain_case=pipe_mapping_fail=micro_case=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=edge_seen=0;
+        compact_maps=compact_reads=0;
+        compact_fault=scenario>=2 && scenario<=4?scenario-1:0;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
+            C790_LIVE_SPIN_LIMIT,quick_queued,edge_observed,
+            scenario==0?1u:scenario==6?3u:2u,scenario==5?phase_sample:0};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,5,
+            0,0,0,&drain_calls,&policy);
+        if(scenario>=5) assert(r.result==C790_LIVE_GATE && !writes && !memcalls);
+        else {
+            assert(r.stopped && r.muted && !hw.ctrl);
+            if(scenario<=1) {
+                assert(!r.result && r.frames==120 && quick_queues==119);
+                if(!scenario) {
+                    reference_maps=compact_maps;reference_reads=compact_reads;
+                    reference_writes=writes;
+                } else {
+                    assert(reference_maps-compact_maps==119 &&
+                        reference_reads>compact_reads && reference_writes==writes);
+                }
+            } else {
+                assert(r.result==(scenario==3?C790_LIVE_STOP:C790_LIVE_QUEUE));
+                assert(r.frames==95 && lq==94 && quick_queues==94);
+            }
+        }
+        assert(!drain_calls && !draw_calls);
+    }
+    compact_fault=0;
+    puts("CM5-U13Q: 119 redundant mapping audits removed, same DMA writes, post-clear descriptor/mapping/ACK rejection and policy isolation passed");
+
     pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};

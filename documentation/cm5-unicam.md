@@ -2874,3 +2874,33 @@ test is needed. From AmigaOS run:
 
 Remove the sweep overlay to restore undelayed native capture.
 PPC and Paula remain disabled for this experiment.
+
+### CM5-U13Q: compact guest rearm
+
+U13P isolated the deadline: 21 and 46 us rearm sustained
+19.58 ms spacing, while 71/121/221 us doubled it. Returning
+to 21 us immediately recovered full cadence. The guest U13O
+rearm was about 118 us. Test a narrower guest critical path
+before introducing a native runtime service.
+
+RESTARTREARM is capture-only, uses the existing 120-frame
+spin and low-address-only requeue policy, and removes the
+duplicate pre-clear mapping audit and latch snapshot.
+The prior post-ACK mapping audit and exact completion proof
+remain mandatory (including static fields on the first frame).
+No consumer intervenes. Re-read status before acknowledging;
+retain the full post-clear descriptor, channel and mapping
+checks before the next address write, and the post-write checks.
+No changes to DMA writes, ranges, buffer access, bridge,
+kernel, or existing RESTARTEDGE/RESTARTPHASE behavior.
+
+Remove c790-boot-rearm-sweep from config.txt, retain all other
+existing configuration, and update C790Probe. Cold power-cycle.
+From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTREARM >RAM:CM5-U13Q.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U13Q.txt. No preview is expected.
