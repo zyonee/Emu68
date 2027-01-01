@@ -107,7 +107,8 @@ static void corrupt_view(void){display[0]^=1;}
 static uint64_t slow_ticks(void){static uint64_t t;return t+=6000;}
 static void verify_pair(struct c790_frame_report *r)
 {
-    struct c790_private_report v={.version=1,.count=120,.max_us=100};
+    const unsigned frames=c790_run_target(r->version);
+    struct c790_private_report v={.version=1,.count=frames,.max_us=100};
     r->stopped=r->muted=1;
     for(unsigned n=0;n<2;++n) {
         uint32_t h=2166136261u;
@@ -126,50 +127,52 @@ static void verify_pair(struct c790_frame_report *r)
         .pitch=640,.bytes=sizeof display};
     struct c790_view_report view;
 #define VIEW(fn) c790_view_pair(private_data,r,&v,display,screen,view_ticks,1000000,fn,&view)
-    assert(VIEW(fence) && !view.result && view.drawn==2 && view.verified==2 &&
-           view.max_draw_us==123 && view.max_verify_us==123);
-    assert(!VIEW(corrupt_view) && view.result==3 && !view.verified);
-    v.hash[1]^=1;
-    assert(!VIEW(fence) && view.result==2 && view.verified==1);
-    v.hash[1]^=1;
-    r->stopped=0;
-    assert(!VIEW(fence) && view.result==1 && !view.drawn);
-    r->stopped=1;
-#undef VIEW
     static uint8_t input[C790_FRAME_SLOT_LEN];
-    struct c790_half_report h={.version=1};
-    struct c790_private_report half={.version=1};
     const unsigned bytes=r->height*r->stride;
     for(unsigned i=bytes;i<sizeof input;++i)
         input[i]=(uint8_t)(C790_CAP_FILL>>(8u*(i&3u)));
+    if(r->version==10) {
+        assert(VIEW(fence) && !view.result && view.drawn==2 && view.verified==2 &&
+               view.max_draw_us==123 && view.max_verify_us==123);
+        assert(!VIEW(corrupt_view) && view.result==3 && !view.verified);
+        v.hash[1]^=1;
+        assert(!VIEW(fence) && view.result==2 && view.verified==1);
+        v.hash[1]^=1;
+        r->stopped=0;
+        assert(!VIEW(fence) && view.result==1 && !view.drawn);
+        r->stopped=1;
+#undef VIEW
+        struct c790_half_report h={.version=1};
+        struct c790_private_report half={.version=1};
 #define STEP() c790_half_step(input,r,private_data,&half,display,screen,view_ticks,1000000,fence,&h)
-    r->run_completed=2;
-    assert(!STEP());
-    for(unsigned n=1;n<=120;++n) {
-        r->run_completed=n;
-        if((n&1) || n==120)
-            for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n>=119?n-119:n));
-        if(n==2) {
-            input[sizeof input-1]^=1;
-            assert(!STEP() && !h.drawn);
-            input[sizeof input-1]^=1;
-            private_data[0]^=1;
-            assert(!STEP() && !h.drawn);
-            private_data[0]^=1;
-        }
-        assert(STEP());
+        r->run_completed=2;
         assert(!STEP());
-        if(!(n&1) && n<120)
-            assert(h.last_hash==c790_preview_hash(display,640,240,640));
+        for(unsigned n=1;n<=120;++n) {
+            r->run_completed=n;
+            if((n&1) || n==120)
+                for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n>=119?n-119:n));
+            if(n==2) {
+                input[sizeof input-1]^=1;
+                assert(!STEP() && !h.drawn);
+                input[sizeof input-1]^=1;
+                private_data[0]^=1;
+                assert(!STEP() && !h.drawn);
+                private_data[0]^=1;
+            }
+            assert(STEP());
+            assert(!STEP());
+            if(!(n&1) && n<120)
+                assert(h.last_hash==c790_preview_hash(display,640,240,640));
+        }
+        assert(h.drawn==59 && h.changes && half.count==61 && h.max_draw_us==123);
+        assert(sizeof h==64 && !h.fallback && h.final_us==123);
+        for(unsigned k=0;k<2;k++)
+            assert(h.timing[k].count==30 && h.timing[k].sum_us==3690 && h.timing[k].max_us==123);
+        --h.drawn;
+        assert(!c790_half_verify(private_data,r,&half,&h));
+        ++h.drawn;
+        assert(c790_half_verify(private_data,r,&half,&h) && half.verified==2);
     }
-    assert(h.drawn==59 && h.changes && half.count==61 && h.max_draw_us==123);
-    assert(sizeof h==64 && !h.fallback && h.final_us==123);
-    for(unsigned k=0;k<2;k++)
-        assert(h.timing[k].count==30 && h.timing[k].sum_us==3690 && h.timing[k].max_us==123);
-    --h.drawn;
-    assert(!c790_half_verify(private_data,r,&half,&h));
-    ++h.drawn;
-    assert(c790_half_verify(private_data,r,&half,&h) && half.verified==2);
 #undef STEP
     struct c790_full_report full={.version=1,.width=320,.height=240};
     struct c790_private_report pair={.version=1};
@@ -182,20 +185,21 @@ static void verify_pair(struct c790_frame_report *r)
     assert(FULL(slow_ticks) && full.skipped==1 && !full.drawn && pair.count==1);
     full=(struct c790_full_report){.version=1,.width=320,.height=240};
     pair=(struct c790_private_report){.version=1};
-    for(unsigned n=1;n<=120;++n) {
+    for(unsigned n=1;n<=frames;++n) {
         r->run_completed=n;
-        if(n==1 || n>=119)
-            for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n==120));
+        if(n==1 || n>=frames-1)
+            for(unsigned j=0;j<bytes;++j) input[j]=(uint8_t)(j+(n==frames));
         assert(FULL(view_ticks) && full.drawn==n && pair.count==n);
         assert(!FULL(view_ticks));
-        if(n==1 || n>=119)
+        if(n==1 || n>=frames-1)
             assert(full.last_hash==c790_preview_hash(display,640,240,640));
     }
     assert(full.max_draw_us==123 && full.max_total_us==246 && full.changes==1);
-    assert(!c790_full_complete(&full,&pair));
-    assert(c790_private_verify(private_data,r,&pair) && c790_full_complete(&full,&pair));
+    assert(!c790_full_complete(&full,&pair,r->version));
+    assert(c790_private_verify(private_data,r,&pair) && c790_full_complete(&full,&pair,r->version));
+    assert(!c790_full_complete(&full,&pair,r->version==11?10:11));
     full.skipped=1;
-    assert(!c790_full_complete(&full,&pair));
+    assert(!c790_full_complete(&full,&pair,r->version));
 #undef FULL
     v.verified=0;private_data[C790_FULL_CAP+1]^=1;
     assert(!c790_private_verify(private_data,r,&v) && v.verified==1);
@@ -232,6 +236,14 @@ static void compare_group(void)
 }
 int main(void)
 {
+    assert(c790_boot_version(3,0)==11 && c790_boot_version(2,0)==10);
+    unsigned char raw_report[sizeof(struct c790_frame_report)]={0};
+    struct c790_frame_report decoded;
+    raw_report[3]=11;
+    assert(c790_frame_decode(raw_report,sizeof raw_report,&decoded) &&
+           decoded.version==11 && c790_run_target(decoded.version)==1200);
+    raw_report[3]=12;
+    assert(!c790_frame_decode(raw_report,sizeof raw_report,&decoded));
     compare_group();
     puts("CM5-U15F: full-rate 120 copies and draws, hashes, order, late-copy skip, tail and final pair passed");
     puts("CM5-U15E: four grouped-copy geometries, hash, tail, bounds, fallback and timing passed");
@@ -239,7 +251,7 @@ int main(void)
         .quiet=quiet,.delay=delay};
     const struct c790_phy_ops phy={.read=read_csi,.write=write_csi};
     const struct c790_frame_mem mem={.ticks=ticks,.frequency=freq,.native_early=1};
-    for(unsigned version=8;version<=10;++version)
+    for(unsigned version=8;version<=11;++version)
     for(unsigned geometry=0;geometry<2;++geometry)
     for(unsigned seed=0;seed<2;++seed) for(fault=0;fault<=11;++fault) {
         target=c790_run_target(version);
@@ -247,13 +259,20 @@ int main(void)
         width=geometry?800:720;height=geometry?601:577;stride=((width*3u+15u)&~15u)>>4;
         cmd=0x142;clock_us=0;mapping_bad=0;queued=completed=phase=0;active=C790_CH_ACTIVE;
         debug=seed?0x000408b9u:0xfff0ff00u;lo=end(1);status=C790_FE_ACK|0x10u;
-        fault_frame=version==9?3:version==8 && fault>=7?383:37;
+        fault_frame=version==9?3:(version==8 || version==11) && fault>=7?383:37;
         struct c790_frame_report r={.version=version,.run_prepared=1,.height=height,
             .width=width,.stride=stride*16u,.length=C790_FRAME_SLOT_LEN,.base=0x3b000000u};
         struct c790_frame_context c={.iso=&iso,.window=aperture,.cmd=0x142,.report=&r,.mem=&mem,
             .capture={.base=r.base,.length=r.length,.width=width,.height=height,.stride=stride*16u,
                 .debug=debug,.status=status,.ack=1}};
+        struct c790_frame_mem trial=mem;
+        if(version==11) {
+            assert(!c790_native_early_run(&phy,&c,freq()) && !queued);
+            trial.native_early=3;trial.snapshot=copy_slot;trial.snapshot_period=1;
+            trial.barrier=fence;c.mem=&trial;copies=inject=0;
+        }
         assert(c790_native_early_run(&phy,&c,freq())==!fault);
+        if(version==11 && !fault) assert(copies==1200);
         if(!fault) {
             assert(cmd==0x142 && queued==target && completed==target &&
                 r.run_completed==target && r.run_attempt==target && !r.run_fault &&
@@ -267,18 +286,18 @@ int main(void)
             if(version==10 && seed) assert((r.run_last_debug&0xffffu)<(uint32_t)(target*height) &&
                 (r.run_last_debug>>16)==124u);
             r.result=C790_FRAME_PASS;assert(!c790_frame_export_ok(&r));
-            if(version==10) {
-                verify_pair(&r);
+            if(version==10 || version==11) {
+                if(version==10 || (!geometry && !seed)) verify_pair(&r);
                 struct c790_frame_mem m=mem;
-                m.native_early=2;m.snapshot=copy_slot;m.barrier=fence;m.snapshot_period=1;
+                m.native_early=version==11?3:2;m.snapshot=copy_slot;m.barrier=fence;m.snapshot_period=1;
                 c.mem=&m;
                 for(inject=0;inject<4;++inject) {
                     copies=queued=completed=phase=0;clock_us=0;cmd=0x142;
                     lo=end(1);status=C790_FE_ACK|0x10u;
                     c.capture.debug=debug;c.capture.status=status;
-                    r=(struct c790_frame_report){.version=10,.run_prepared=1};
+                    r=(struct c790_frame_report){.version=version,.run_prepared=1};
                     assert(c790_native_early_run(&phy,&c,freq())==!inject);
-                    assert(copies==((inject==1 || inject==2)?32u:120u));
+                    assert(copies==((inject==1 || inject==2)?32u:target));
                     assert(r.run_fault==(inject?119u+inject:0u));
                 }
             }
@@ -295,6 +314,7 @@ int main(void)
             assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?110u:5u));
         }
     }
+    puts("CM5-U15G: 1200 full draws, target isolation, counter wraps, frame 384 faults and final pair passed");
     puts("CM5-U15D: 120 completions, 61 copies, 59 draws, order, tail, source and final pair passed");
     puts("CM5-U15C: stopped pair presentation, timing, source and readback corruption rejection passed");
     puts("CM5-U15B: 120 alternating copies, final BME off, late ACK, failed copy, private and stopped hash mismatch passed");

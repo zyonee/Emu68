@@ -10,7 +10,7 @@ struct c790_private_report {
 static inline int c790_private_check(const uint8_t *data,
     const struct c790_frame_report *f,struct c790_private_report *p,unsigned draws)
 {
-    if(!data || f->version!=10 || f->result!=C790_FRAME_PASS ||
+    if(!data || (f->version!=10 && f->version!=11) || f->result!=C790_FRAME_PASS ||
        !f->muted || !f->stopped || f->guards || f->first_tail_changed ||
        f->second_tail_changed || !c790_run_export_ok(f) ||
        f->length!=C790_FRAME_SLOT_LEN || draws>f->run_completed ||
@@ -157,7 +157,9 @@ static inline int c790_full_step(const volatile uint8_t *src,
     uint64_t (*ticks)(void),uint32_t freq,void (*barrier)(void),
     struct c790_full_report *h)
 {
-    if(!data || !dst || !freq || p->count>=C790_NATIVE_MEDIUM_FRAMES ||
+    const unsigned target=c790_run_target(f->version);
+    if((f->version!=10 && f->version!=11) ||
+       !data || !dst || !freq || p->count>=target ||
        f->run_completed!=p->count+1u || h->drawn+h->skipped!=p->count ||
        h->width!=screen.width || h->height!=screen.height) return 0;
     unsigned n=p->count&1u;
@@ -170,7 +172,7 @@ static inline int c790_full_step(const volatile uint8_t *src,
     if(!us) return 0;
     ++p->count;
     if(us>p->max_us) p->max_us=us;
-    if(p->count<C790_NATIVE_MEDIUM_FRAMES && us>=6000u) {
+    if(p->count<target && us>=6000u) {
         ++h->skipped;
         return 1;
     }
@@ -187,9 +189,10 @@ static inline int c790_full_step(const volatile uint8_t *src,
     return 1;
 }
 static inline int c790_full_complete(const struct c790_full_report *h,
-    const struct c790_private_report *p)
+    const struct c790_private_report *p,unsigned version)
 {
-    return !p->result && p->verified==2 && p->count==C790_NATIVE_MEDIUM_FRAMES &&
+    return (version==10 || version==11) && !p->result && p->verified==2 &&
+        p->count==c790_run_target(version) &&
         h->drawn==p->count && !h->skipped && h->max_draw_us && h->max_total_us;
 }
 /* Only called after isolation restoration and stopped-slot verification. */

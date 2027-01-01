@@ -3279,3 +3279,18 @@ polling and descriptor programming. Native full result 1 means missing
 prerequisites, 2 incomplete capture or verification, 3 incomplete display.
 Require result 0, drawn=120, skipped=0 and both private copies verified.
 The draw count measures CPU writes, not HDMI scanout or vertical sync.
+
+### CM5-U15G sustained full-rate boot trial
+
+Replace c790-boot-native-full with the single c790-boot-native-long
+overlay. Keep the same PAL source, HDMI output and PPC-off configuration.
+Cold boot and watch the native image for about 23.5 seconds before guest
+startup. A static image is possible. If halted, photograph the trace,
+power off and remove the long overlay before recovery.
+
+DMAAUDIT must show report_version=11, target=1200, 1200 completions,
+1200 copies, both final buffers verified, 1200 draws, no skips, no
+faults and intact guards. Inspect all 1199 gap samples and the peak
+copy-through-draw time. Version 10 remains the 120-frame trial.
+The original 60-second run deadline and late-copy skip still apply.
+No guest DMA, raw export, HDMI sync or automatic RTG handoff is added.

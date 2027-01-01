@@ -1770,8 +1770,12 @@ static void c790_latch_delay(unsigned ticks)
 }
 static bool c790_private_requested,c790_half_requested;
 static struct c790_half_report c790_half;
-static bool c790_full_requested;
+static bool c790_full_requested,c790_long_requested;
 static struct c790_full_report c790_full;
+static unsigned c790_native_mode(void)
+{
+    return c790_long_requested?3u:c790_private_requested?2u:c790_native_early;
+}
 static uint8_t *c790_private_data;
 static struct c790_private_report c790_private;
 static int c790_private_copy(unsigned slot,const struct c790_frame_report *f)
@@ -1861,7 +1865,8 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_live_data?c790_live_present:0,
             c790_live_data && c790_pipeline,
             c790_live_data && c790_endurance,
-            c790_sweep_requested?&c790_sweep:0,c790_private_requested?2u:c790_native_early,
+            c790_sweep_requested?&c790_sweep:0,
+            c790_native_mode(),
             c790_native_early?c790_native_note:0};
         if(c790_native_early) kprintf("[C790] Native: bridge, PHY and four-frame burst\n");
         if(!c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) ||
@@ -1917,6 +1922,7 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
+    c790_long_requested=c790_iso_marker(node,"c790-boot-native-long");
     c790_full_requested=c790_iso_marker(node,"c790-boot-native-full");
     c790_full=(struct c790_full_report){.version=1,.result=1};
     c790_half_requested=c790_iso_marker(node,"c790-boot-native-half");
@@ -1940,7 +1946,7 @@ static void c790_iso_boot(void)
     c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
-    c790_frame_report=(struct c790_frame_report){.version=c790_private_requested?10u:c790_native_early?8u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_boot_version(c790_native_mode(),c790_endurance),.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1958,7 +1964,8 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_full_requested && (native_view || c790_half_requested || !c790_private_requested)) ||
+    if((c790_long_requested && !c790_full_requested) ||
+       (c790_full_requested && (native_view || c790_half_requested || !c790_private_requested)) ||
        (c790_half_requested && (native_view || !c790_private_requested)) ||
        (native_view && !c790_private_requested) ||
        (c790_private_requested && !c790_native_early) ||
@@ -2028,7 +2035,8 @@ static void c790_iso_boot(void)
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
         if(c790_early_logo) bcm2712_boot_trace_start(true);
-        if(c790_full_requested) kprintf("[C790] U15F: native full-rate trial\n");
+        if(c790_long_requested) kprintf("[C790] U15G: 1200-frame full-rate trial\n");
+        else if(c790_full_requested) kprintf("[C790] U15F: native full-rate trial\n");
         else if(c790_half_requested) kprintf("[C790] U15E: native copy A/B\n");
         else if(native_view) kprintf("[C790] U15C: stopped snapshot view\n");
         else if(c790_private_requested) kprintf("[C790] U15B: 120 private snapshots\n");
@@ -2141,7 +2149,7 @@ report:
             c790_private_verify(c790_private_data,&c790_frame_report,&c790_private)))
             c790_private.result=0;
         if(c790_full_requested && !c790_private.result)
-            c790_full.result=c790_full_complete(&c790_full,&c790_private)?0u:3u;
+            c790_full.result=c790_full_complete(&c790_full,&c790_private,c790_long_requested?11u:10u)?0u:3u;
         if(c790_half_requested && !c790_private.result) c790_half.result=0;
         if(native_view && !c790_private.result && c790_early_logo && c790_fb_verified()) {
             struct c790_preview_report screen={.version=1,.width=fb_width,
