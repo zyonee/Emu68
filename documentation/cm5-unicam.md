@@ -3393,3 +3393,55 @@ Result 0 means the foreground sequence and final hold completed,
 even if no timing candidate qualified. Results 1/2 indicate setup
 failure, 3/4/5 incomplete screen sequence or return hold, 6 sample
 allocation/cap, 7 bridge read failure and 8 invalid clock data.
+
+### CM5-U16E controlled native switching policy dry run
+
+U16D hardware: foreground PAL at 5680 ms, first observed loss at
+608 ms of front age, recovered 720x577 input at 1608 ms, qualified
+at 2208 ms. On return to Workbench, the old PAL timing qualified
+at 515 ms, lost lock at 684 ms, and the 800x601 input locked again
+at 1359 ms and qualified at 1865 ms. Link qualification alone cannot
+select output ownership. Two preceding U15G Emu68Reboot tests each
+completed all 1200 draws with intact guards, but the verified
+800x601 buffers matched all-black hashes; the cold 720x577 animated
+Kickstart image was not reproduced. A brief native software failure
+screen was separately reported during one reboot and is unexplained.
+
+SCREENPOLICY performs two controlled Workbench/PAL/Workbench cycles
+using the same owned non-RTG PAL HiRes colour-bar screen and locked
+RTG Workbench as SCREENTEST. It automatically holds each Workbench
+phase for three seconds and each PAL phase for five seconds, using
+E-Clock. Do not start MultiView or change foreground during the test.
+No new kernel or reboot is needed. Requirements are the same stopped
+full-rate boot evidence, bridge claim/restore and process lock as
+SCREENSETTLE. The explicitly selected front must be the owned PAL
+screen, not merely a different screen or a supported input timing.
+
+This test uses the observed Indivision 800 family on Workbench and
+720 family on native PAL. It requires a qualified 800-family baseline
+at the end of each Workbench phase before proceeding. A new PAL
+request has a 2500-ms minimum foreground hold AND requires four
+consistent, supported 720-family observations spanning at least
+300 ms. An old 800-family input, unlock, timing drift, excessive
+sample gap or changed foreground cannot qualify. Return to Workbench,
+unknown foreground and observed movement revoke the hypothetical
+request immediately at the next observation; an explicit requested
+return revokes before calling ScreenToFront. The final phase verifies
+the 800-family baseline again. These test profiles and delays are
+specific to the observed machine, not a general display-mode table.
+
+The log records `would_show`, an informational state only, and the
+first qualification time per phase. Expect result=0, phases=5/5,
+ready_phases=2, baseline_phases=3, on=2, off=2, ready=0; switches
+must only occur on owned PAL phases. Extra on/off edges indicate a
+qualification dropout and recovery and need investigation. Unlocks
+during source transitions are expected. Allocation/sample/poll
+caps and elapsed deadlines bound the run cooperatively. In case of
+interference, setup failure, missing qualification or I2C failure,
+the test returns to Workbench and closes its private screen.
+No CSI DMA, live buffer access, bridge programming, display
+register writes or HDMI output selection is performed; normal
+Intuition screen operations are the only display-related actions.
+Do not use the test as authorization for active capture. Arbitrary
+native games and other RTG screens still require authoritative
+output ownership integration rather than foreground heuristics.

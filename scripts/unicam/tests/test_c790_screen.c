@@ -28,7 +28,7 @@ static void *OpenLibrary(const char *s,unsigned v)
 static void CloseLibrary(struct Library *l){assert(l && refs && !held);--refs;}
 static ULONG LockIBase(unsigned n){assert(!n && !held);held=1;return 7;}
 static void UnlockIBase(ULONG n){assert(n==7 && held);held=0;}
-static unsigned scenario;
+static unsigned scenario,switched;
 static void Delay(unsigned n){
     assert(!held);delays+=n;
     if(!scenario) return;
@@ -36,7 +36,7 @@ static void Delay(unsigned n){
     if(scenario==2) ib.FirstScreen=delays>=10 && delays<14?&pal:&wb;
     if(scenario==3) ib.FirstScreen=delays>=10?&pal:&wb;
     if(scenario==4) ib.FirstScreen=delays>=10 && delays<30?NULL:&wb;
-    if(scenario>=6) ib.FirstScreen=delays<30 || delays>=80?&wb:&pal;
+    if(scenario>=6 && scenario<=18) ib.FirstScreen=delays<30 || delays>=80?&wb:&pal;
     if(scenario==16 && delays>=10 && delays<25) ib.FirstScreen=NULL;
     if(scenario==17) ib.FirstScreen=&wb;
     if(scenario==18) ib.FirstScreen=delays%2?&wb:&pal;
@@ -49,7 +49,7 @@ static void ScreenToFront(struct Screen *s){
     assert(!held && opened);
     if(s==&pal && fault==5) return;
     if(s==&wb && fault==7) return;
-    ib.FirstScreen=s;
+    ib.FirstScreen=s;switched=delays;
 }
 static ULONG cgx_attr(int *p,ULONG t){assert(!held && t==0x80000008u);return p==&a || fault==4;}
 static struct Screen *LockPubScreen(const char *s){(void)s;++locks;return &wb;}
@@ -65,6 +65,7 @@ static int CloseScreen(struct Screen *s){assert(!held && opened && s==&pal);open
 #include "../amiga/c790_screen.inc"
 #include "../amiga/c790_watch.inc"
 #include "../amiga/c790_settle.inc"
+#include "../amiga/c790_policy.inc"
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
 {
@@ -146,6 +147,80 @@ static void test_settle_policy(void)
     b.height=576;
     assert(!c790_settle_update(&c,&b,1,1800,1000) && c.count==1);
 }
+static int policy_link(struct c790_link_sample *l)
+{
+    assert(!held);
+    ++link_calls;timeline_io+=2;
+    const struct c790_link_sample ntsc={0x8f,0x8f,0,800,601,167,1057,1258};
+    const struct c790_link_sample palmode={0x8f,0x8f,0,720,577,196,929,1196};
+    unsigned age=delays-switched;
+    *l=ntsc;
+    if(ib.FirstScreen==&pal && scenario!=21) {
+        if(age>=80) *l=palmode;
+        else if(age>=30) {l->first=l->last=0x0f;l->width=1272;l->height=1027;}
+        if(scenario==22 && age>=210) l->first=l->last=0x0f;
+    }
+    if(ib.FirstScreen==&wb && switched && age<35) *l=palmode;
+    if(scenario==23 && link_calls==4) return 0;
+    if(scenario==24 && ib.FirstScreen==&pal && age>=90) ib.FirstScreen=&other;
+    if(scenario==25) *l=palmode;
+    return 1;
+}
+static void test_switch_policy(void)
+{
+    struct c790_switch_policy p={0};
+    struct c790_link_sample a={0x8f,0x8f,0,800,601,167,1057,1258};
+    struct c790_link_sample b={0x8f,0x8f,0,720,577,196,929,1196};
+    /* No request: even an indefinitely stable PAL input cannot show. */
+    for(unsigned t=0;t<=1000;t+=100)
+        assert(!c790_switch_sample(&p,&b,1,t,1000));
+    c790_switch_front(&p,1,1000,1000);
+    for(unsigned t=1000;t<=1800;t+=100)
+        assert(!c790_switch_sample(&p,&a,1,t,1000) && !p.input.count);
+    /* Old supported family rejected; four new PAL samples are still
+     * insufficient to bypass the independent 2500-ms foreground hold. */
+    for(unsigned t=1900;t<=3500;t+=100)
+        assert(c790_switch_sample(&p,&b,1,t,1000)==(t>=3500));
+    assert(p.ready);
+    c790_switch_front(&p,0,3501,1000);
+    assert(!p.ready && !p.native && !p.input.count);
+    for(unsigned t=3600;t<=5000;t+=100)
+        assert(!c790_switch_sample(&p,&b,1,t,1000));
+    c790_switch_front(&p,1,5000,1000);
+    for(unsigned t=5000;t<=7500;t+=100)
+        assert(c790_switch_sample(&p,&b,1,t,1000)==(t==7500));
+    b.last=0x0f;
+    assert(!c790_switch_sample(&p,&b,1,7600,1000) && !p.input.count);
+    b.last=0x8f;
+    for(unsigned t=7700;t<=8000;t+=100)
+        assert(c790_switch_sample(&p,&b,1,t,1000)==(t==8000));
+    c790_switch_front(&p,1,8501,1000);
+    assert(!p.ready && !p.input.count);
+    assert(!c790_switch_sample(&p,&b,1,8600,1000));
+    assert(!c790_switch_sample(&p,&b,0,8700,1000) && !p.native);
+    c790_switch_front(&p,1,8800,1000);
+    c790_switch_front(&p,1,8799,1000);
+    assert(!p.native);
+}
+/* Controlled screen lifecycle, including no unsafe calls under LockIBase. */
+static void test_policy_integration(void)
+{
+    for(scenario=20;scenario<=25;++scenario) {
+        fault=0;ib.FirstScreen=&wb;
+        delays=link_calls=timeline_io=switched=bars=0;
+        assert(c790_screen_policy(policy_link,timeline_clock)==(scenario==20?0:20));
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(bars==8 && ib.FirstScreen==&wb && delays<1000);
+    }
+    for(fault=1;fault<=8;++fault) {
+        scenario=20;ib.FirstScreen=fault==2?&other:&wb;
+        delays=link_calls=timeline_io=switched=bars=0;
+        assert(c790_screen_policy(policy_link,timeline_clock)==20);
+        assert(!held && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
+        assert(delays<1000);
+    }
+    fault=0;
+}
 int main(void)
 {
     for(fault=0;fault<=8;++fault) {
@@ -192,6 +267,9 @@ int main(void)
     scenario=0;ib.FirstScreen=&wb;delays=link_calls=timeline_io=0;
     assert(c790_screen_settle(timeline_link,timeline_clock)==20);
     assert(delays==1500 && link_calls==300 && !held && !refs && !locks);
+    test_switch_policy();
+    test_policy_integration();
+    puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");
     puts("CM5-U16D: elapsed transition timeline, wrap, candidate loss/drift/gaps, unsupported timing, moving screen, timer failure and bounded cleanup passed");
     puts("CM5-U16C: bridge read order, link loss, screen transition during sample, read failure and settled return passed");
     puts("CM5-U16B: watch, short transient, missing front, timeout, overflow and cleanup passed");
