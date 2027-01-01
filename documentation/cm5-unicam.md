@@ -2530,3 +2530,44 @@ and copy RAM:CM5-U13G.txt to RetroNFS:CM5-U13G.txt. Expect 119 word
 copies, 118 pipeline callbacks, 120 captures, 119 draws, both final
 byte matches, zero tail/guard changes and stopped/muted state.
 Compare copy and total capture time against U13F. No raw export.
+
+### CM5-U13H: Fine-grained phase timing
+
+U13G hardware completed 119 word copies and RTG draws, 118 pipeline
+callbacks and 117 changing adjacent hashes. Both byte matches and
+guard/tail checks passed, with clear video and reported pointer
+combing. The measured total interval fell from 8.24 to 6.02 seconds
+(19.77 updates/s). The coarse DOS counters reported 119 copy ticks
+and zero draw ticks; the latter cannot mean zero rendering work.
+Do not attribute the entire speedup to a specific phase using those
+per-call quantized measurements.
+
+RESTARTTIMED runs the identical U13G word-copy pipeline, additionally
+opening timer.device using a private request before arming and
+reading its public V36 ReadEClock function. No submitted timer I/O
+or direct clock register access. RESTARTTIMEDBYTE is identical
+except that it uses U13F's byte copying. Both commands keep the
+existing coarse measurements. ECLOCK reports validity and frequency;
+ECLOCK_PHASE reports count, accumulated, minimum and maximum ticks,
+and zero-length samples for the complete capture interval, copying,
+conversion/validation and paint separately. Divide ticks by the
+reported frequency to obtain seconds. Account for the timer call
+overhead and possible clock emulation details; phases may overlap
+the receiver activity. Invalid or unavailable E-Clock measurements
+do not authorize new capture paths; coarse timing remains available.
+
+Keep the same kernel and configuration, Paula and PPC disabled.
+Cold power-cycle for each run. Start from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTTIMED >RAM:CM5-U13H.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final RTG preview opens. Close it
+and copy RAM:CM5-U13H.txt to RetroNFS:CM5-U13H.txt. Optionally repeat
+after a cold boot with RESTARTTIMEDBYTE and CM5-U13H-byte.txt. Expect
+120 captures, 119 draws/copies, 118 pipeline callbacks, both final
+byte matches and zero guard/tail changes; valid E-Clock evidence has
+one capture interval and 119 samples per copy/convert/paint phase.
+No raw export or display/capture scheduling changes.

@@ -6,11 +6,11 @@
 int main(void)
 {
     const char *names[]={"MMIO","READID","INIT","STATUS","RXCHECK",
-                        "RXTRIAL","RXPHY","DMAINFO","DMAAUDIT","CAPTURE","BOOTFRAME","RUNTIMEAUDIT","RUNTIMECAPTURE","RESTARTAUDIT","RESTARTSTAGE","RESTARTCAPTURE","RESTARTPAIR","RESTARTRUN","RESTARTLONG","RESTARTVIEW","RESTARTOVERLAP","RESTARTDRAIN","RESTARTDRAW","RESTARTLIVE","RESTARTPIPE","RESTARTFAST"};
+                        "RXTRIAL","RXPHY","DMAINFO","DMAAUDIT","CAPTURE","BOOTFRAME","RUNTIMEAUDIT","RUNTIMECAPTURE","RESTARTAUDIT","RESTARTSTAGE","RESTARTCAPTURE","RESTARTPAIR","RESTARTRUN","RESTARTLONG","RESTARTVIEW","RESTARTOVERLAP","RESTARTDRAIN","RESTARTDRAW","RESTARTLIVE","RESTARTPIPE","RESTARTFAST","RESTARTTIMED","RESTARTTIMEDBYTE"};
     unsigned total=0;
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
-        char arg[16];
         unsigned n=(unsigned)strlen(names[i]);
+        char arg[n+2u]; /* command, invalid suffix, terminating NUL */
         for(unsigned bits=0;bits<(1u<<n);++bits) {
             for(unsigned k=0;k<n;++k)
                 arg[k]=(char)(names[i][k]+((bits&(1u<<k))?'a'-'A':0));

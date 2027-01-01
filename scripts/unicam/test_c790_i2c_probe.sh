@@ -30,3 +30,5 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_rest
 "$tmp/restart_audit"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_view_snapshot.c -o "$tmp/view"
 "$tmp/view"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_clock.c -o "$tmp/clock"
+"$tmp/clock"
