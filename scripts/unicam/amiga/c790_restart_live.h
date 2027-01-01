@@ -88,6 +88,8 @@ struct c790_live_poller {
     void *context;
     unsigned limit; /* zero retains the 200-burst policy */
     int (*queued)(void *context); /* optional timing after requeue write */
+    int (*observed)(void *context); /* before post-ACK mapping check */
+    unsigned low_only; /* capture-only; unchanged static descriptor fields */
 };
 #define C790_LIVE_POLL_LIMIT 200u
 #define C790_LIVE_QUICK_LIMIT 800u
@@ -112,7 +114,8 @@ static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
             uint32_t status=o->phy->read(C790_CSI);
             if(status&C790_ERRORS) return 0;
             if(status&C790_FE_ACK)
-                return o->mapping() && policy->finish(policy->context);
+                return (!policy->observed || policy->observed(policy->context)) &&
+                       o->mapping() && policy->finish(policy->context);
         }
     }
     return 0;
@@ -333,7 +336,8 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (pair==5 && (!policy || copy || drain || draw || handoff)) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (pair==5 && (!policy || copy || drain || draw || handoff)) ||
+       (policy && policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -442,9 +446,16 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         struct c790_live_step *step=&r.run[(i-1u)%C790_LIVE_TRACE];
         *step=(struct c790_live_step){.index=i+1u,.slot=slot};
         ++r.queued;
-        p->write(b+0x34u,c.length>>4);
-        p->write(b+0x30u,c.stride>>4);
-        p->write(b+0x3cu,c.addr_hi);
+        /* The complete pre/post-clear snapshots already prove length,
+         * stride and old high address. All two-slot destinations share
+         * that high address. Preserve all mapping/readback checks. */
+        if(policy && policy->low_only) {
+            if(l.hi!=c.addr_hi) goto stop;
+        } else {
+            p->write(b+0x34u,c.length>>4);
+            p->write(b+0x30u,c.stride>>4);
+            p->write(b+0x3cu,c.addr_hi);
+        }
         p->write(b+0x2cu,c.addr_lo);
         if(policy && policy->queued && !policy->queued(policy->context)) goto stop;
         c790_rt_snapshot(p,&l);

@@ -2774,3 +2774,36 @@ RAM:CM5-U13M.txt to RetroNFS:CM5-U13M.txt. No live preview is
 expected. Require 120 captures, 119 requeues, 60 frames per slot,
 119 ACK gaps and rearm measurements, zero guard/tail changes,
 confirmed stop/mute and CADENCE_STOP verified=1.
+
+### CM5-U13N: ACK observation and low-address requeue
+
+U13M passed capture-only: 120 frames, 119 requeues, 60 frames
+per slot, stopped verification, no live reads/draws or sleeps.
+Mean ACK gap 39.16 ms, mean checked-ACK-to-requeue 78.9 us.
+The rate did not improve without the preview.
+
+RESTARTEDGE uses the U13M no-consumer path, but observes the
+first FE_ACK before the full mapping check. Record raw_check
+(120 samples, observation to checked ACK) and raw_rearm
+(119 samples, observation to next descriptor write return).
+Keep the existing measured checked-ACK-to-requeue interval.
+Also read the existing bridge input timing registers before
+capture and after a successful stopped check, outside timing.
+
+For requeues only, leave the already checked length, stride
+and high address unchanged. Both slots must have identical
+high address; their original bounds and exact pre/post-clear
+descriptor and mapping checks remain mandatory. Write only
+the new low address, then retain all previous post-write,
+completion and stop checks. If hardware requires full descriptor
+rewrites, the normal fail-closed paths apply; no retry.
+The first arm and all earlier commands are unchanged.
+
+Same kernel/config; cold power-cycle. From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEDGE >RAM:CM5-U13N.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U13N.txt. No preview is expected.
