@@ -33,7 +33,15 @@ static void delay(unsigned us)
     clock_us+=fault==5?30000u:9750u;
     if(fault==3 && completed==fault_frame) return;
     if(!phase) {
-        status|=1u;lo=base(completed&1u)+1u;phase=1;return;
+        status|=1u;lo=base(completed&1u)+1u;phase=1;
+        if(completed==fault_frame) {
+            if(fault==7) status|=C790_ERRORS;
+            if(fault==8) status|=0x10u;
+            if(fault==9) debug=(debug&0xffff0000u)|((debug+height+1u)&0xffffu);
+            if(fault==10) debug+=0x20000u;
+            if(fault==11) lo=base(completed&1u)-1u;
+        }
+        return;
     }
     assert(queued==completed+2 || completed==target-1u);
     lo=end(completed&1u);
@@ -86,13 +94,14 @@ int main(void)
     const struct c790_phy_ops phy={.read=read_csi,.write=write_csi};
     const struct c790_frame_mem mem={.ticks=ticks,.frequency=freq,.native_early=1};
     for(unsigned version=8;version<=10;++version)
-    for(unsigned geometry=0;geometry<2;++geometry) for(fault=0;fault<=6;++fault) {
+    for(unsigned geometry=0;geometry<2;++geometry)
+    for(unsigned seed=0;seed<2;++seed) for(fault=0;fault<=11;++fault) {
         target=c790_run_target(version);
         if(version!=8 && fault==5) continue;
         width=geometry?800:720;height=geometry?601:577;stride=((width*3u+15u)&~15u)>>4;
         cmd=0x142;clock_us=0;mapping_bad=0;queued=completed=phase=0;active=C790_CH_ACTIVE;
-        debug=version==10?0x0004080cu:0xfff0ff00u;lo=end(1);status=C790_FE_ACK|0x10u;
-        fault_frame=version==9?3:37;
+        debug=seed?0x000408b9u:0xfff0ff00u;lo=end(1);status=C790_FE_ACK|0x10u;
+        fault_frame=version==9?3:version==8 && fault>=7?383:37;
         struct c790_frame_report r={.version=version,.run_prepared=1,.height=height,
             .width=width,.stride=stride*16u,.length=C790_FRAME_SLOT_LEN,.base=0x3b000000u};
         struct c790_frame_context c={.iso=&iso,.window=aperture,.cmd=0x142,.report=&r,.mem=&mem,
@@ -109,16 +118,21 @@ int main(void)
             r.run_slot0_rows=r.second_rows=height;
             r.run_slot0_changed=r.changed=1;
             assert(c790_run_export_ok(&r));
-            if(version==10) assert((r.run_last_debug&0xffffu)<(uint32_t)(target*height) &&
+            if(version==10 && seed) assert((r.run_last_debug&0xffffu)<(uint32_t)(target*height) &&
                 (r.run_last_debug>>16)==124u);
             r.result=C790_FRAME_PASS;assert(!c790_frame_export_ok(&r));
+        } else if(fault>=7) {
+            assert(r.run_fault==104u+fault && r.run_completed==fault_frame &&
+                   queued==fault_frame+1u && c.reject.poll==2 &&
+                   c.reject.status==status && c.reject.valid==(fault<9?1u:2u));
+            if(fault>=9) assert(c.reject.lo==lo && c.reject.hi==1 && c.reject.debug==debug);
         } else if(fault==5) {
             assert(clock_us>=60000000u && r.run_completed>900 && r.run_completed<1200 &&
                 r.run_fault && queued<=r.run_completed+2);
         } else {
             assert(r.run_completed==(fault==3?fault_frame:fault_frame-1u) && queued<=fault_frame+2u);
-            assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?11u:5u));
+            assert(r.run_fault==((fault==1 || fault==6)?6u:fault==3?110u:5u));
         }
     }
-    puts("CM5-U15A.2: 8, 120 and 1200 native early-queued frames, both geometries, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");
+    puts("CM5-U15A.4: FS rejection evidence at frame 384, 8, 120 and 1200 native early-queued frames, both geometries and initial counter seeds, counter wraps, late pointer, errors, stalled FS, mapping drift and overall deadline passed");
 }

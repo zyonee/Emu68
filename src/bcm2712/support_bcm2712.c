@@ -430,7 +430,7 @@ static void bcm2712_fb_putc(void *unused, char ch) {
 #ifdef CM5_BOOT_TRACE
 /* Keep the existing logger and bus operations intact. The optional screen
  * sink is restricted to CPU0, the original splash geometry, and 30 seconds
- * or 256 numbered lines. No additional GPU mailbox calls are made. */
+ * (90 for the explicit native endurance trial) or 256 numbered lines. No additional GPU mailbox calls are made. */
 static struct cm5_trace_cursor g_boot_trace;
 static void *g_trace_fb;
 static uint32_t g_trace_pitch, g_trace_width, g_trace_height;
@@ -472,7 +472,7 @@ static void bcm2712_boot_trace_putc(char chr)
         dsb();
 }
 
-static void bcm2712_boot_trace_start(void)
+static void bcm2712_boot_trace_start(bool native_endurance)
 {
     if (!framebuffer || fb_width < 640u || fb_height < 480u ||
         pitch < fb_width * 2u || (pitch & 1u))
@@ -485,11 +485,13 @@ static void bcm2712_boot_trace_start(void)
     g_trace_height = fb_height;
     g_boot_trace = (struct cm5_trace_cursor){0};
     g_trace_start = bcm2712_cntpct();
-    g_trace_ticks = (uint64_t)bcm2712_cntfrq() * 30u;
+    g_trace_ticks = (uint64_t)bcm2712_cntfrq() * (native_endurance ? 90u : 30u);
 
     for (unsigned row = 0; row <= CM5_TRACE_ROWS; ++row)
         cm5_trace_clear_row(NULL, row);
-    const char *title = "CM5 BOOT TRACE - CPU0 - 30s / 256 lines - highest number is newest";
+    const char *title = native_endurance ?
+        "CM5 BOOT TRACE - CPU0 - 90s / 256 lines - highest number is newest" :
+        "CM5 BOOT TRACE - CPU0 - 30s / 256 lines - highest number is newest";
     for (unsigned i = 0; title[i]; ++i)
         cm5_trace_draw_glyph(NULL, 0, i, title[i]);
 
@@ -1765,8 +1767,15 @@ static void c790_latch_delay(unsigned ticks)
     /* Existing diagnostic delays use full 50 Hz DOS ticks. */
     while(ticks--) bcm2712_udelay(20000u);
 }
-static void c790_native_note(const char *phase,const struct c790_frame_report *r)
+static void c790_native_note(const char *phase,const struct c790_frame_report *r,
+                             const struct c790_fs_reject *f)
 {
+    if(f) {
+        kprintf("[C790] FS fault=%u poll=%u valid=%u\n",r->run_fault,f->poll,f->valid);
+        kprintf("[C790] FS prev=%08x status=%08x\n",f->previous_debug,f->status);
+        if(f->valid==2)
+            kprintf("[C790] FS debug=%08x addr=%08x:%08x\n",f->debug,f->hi,f->lo);
+    }
     kprintf("[C790] %s: attempted=%u completed=%u fault=%u\n",
             phase,r->run_attempt,r->run_completed,r->run_fault);
     kprintf("[C790] STATUS=%08x DEBUG=%08x ADDR=%08x:%08x\n",
@@ -1883,7 +1892,7 @@ static void c790_iso_boot(void)
     c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
-    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?10u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?8u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1966,8 +1975,8 @@ static void c790_iso_boot(void)
     if(c790_native_early && c790_path_layout(node)) {
         bcm2712_display_logo(true);
         c790_early_logo=c790_fb_verified();
-        if(c790_early_logo) bcm2712_boot_trace_start();
-        kprintf("[C790] U15A.2: 120-frame native trial\n");
+        if(c790_early_logo) bcm2712_boot_trace_start(true);
+        kprintf("[C790] U15A.4: 1200-frame native trial\n");
     }
 #endif
     {
@@ -2037,7 +2046,10 @@ report:
             c790_restart_pair.result,c790_restart_pair.queued,c790_restart_pair.ack,
             c790_restart_pair.lines,c790_restart_pair.rows,c790_restart_pair.restored);
     if(r.result==C790_ISO_RESTORE_FATAL) {
-        kprintf("[C790] FATAL: PCIe restore failed; cold power-cycle required\n");
+        if(c790_native_early && c790_frame_report.result==C790_FRAME_FATAL)
+            kprintf("[C790] FATAL: DMA uncertain, restore skipped. Power off.\n");
+        else
+            kprintf("[C790] FATAL: PCIe restore unverified. Power off.\n");
         for(;;) __asm__ volatile("wfe");
     }
     c790_preview_ready=r.result==C790_ISO_PASS &&
@@ -2446,7 +2458,7 @@ void platform_post_init(void) {
     cm5_runtime_boot_status();
 #endif
 #ifdef CM5_BOOT_TRACE
-    bcm2712_boot_trace_start();
+    bcm2712_boot_trace_start(false);
 #endif
 #if defined(CM5_HDMI_PROBE) || defined(CM5_HDMI_TONE) || defined(CM5_HDMI_PCM_TEST)
     cm5_hdmi_probe_boot();

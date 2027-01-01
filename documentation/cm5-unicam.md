@@ -3165,3 +3165,31 @@ capture rules and fatal containment. Report version 8 (1200) and
 9 (8) remain covered by host tests. No overlay or guest capture
 changes. Cold boot and DMAAUDIT, expecting 120/120, 119 gaps,
 full rows, zero faults and restored isolation.
+
+### CM5-U15A.3: full native capture endurance
+
+U15A.2 hardware completed 120/120 at 720x577, with 119 intervals
+of 19,573–19,584 us, line-counter wrap, no faults, clean slot
+tails and guards, successful mute/stop and restored PCIe.
+Return to the original 1200-frame native test (report version 8,
+same 102 cells, diagnostic-only). Keep the U15A.1 early trace
+and extend its time limit to 90 seconds only for the explicit
+native boot experiment; post-init tracing remains 30 seconds.
+No changes to capture scheduling, safety gates, deadlines or
+overlay. Host tests now exercise both near-wrap and observed
+hardware initial counter seeds at all three run lengths.
+Cold boot, DMAAUDIT, require 1200/1200, 1199 intervals, complete
+slot rows, zero faults and restored isolation.
+
+### CM5-U15A.4 — retain frame-start rejection evidence
+
+U15A.3 stopped after 383 completions. Fault 11 covered several
+conditions and the later blocked-master snapshot cannot distinguish
+them. Retain the actual sampled values on rejection. FS valid=0
+means no current sample, 1 means STATUS only, 2 includes DEBUG and
+pointer. FS faults: 110 deadline, 111 CSI error, 112 premature
+FE/ACK, 113 line delta, 114 frame delta, 115 pointer range,
+116 poll exhaustion. The separate post-block readings can differ.
+No extra CSI reads in the loop. Preserve the 1200-frame target,
+stop/mute, aperture checks and fatal halt. Photograph the CM5 trace
+if halted and disable the overlay before recovery.

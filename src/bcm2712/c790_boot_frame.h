@@ -36,6 +36,9 @@ static inline void c790_sweep_record(struct c790_rearm_bin *b,unsigned gap,unsig
     b->fast+=gap<=25000u;
     ++b->count;
 }
+struct c790_fs_reject {
+    uint32_t poll,status,previous_debug,debug,lo,hi,valid;
+};
 struct c790_frame_mem {
     uint32_t (*read)(unsigned);
     void (*write)(unsigned,uint32_t);
@@ -49,7 +52,8 @@ struct c790_frame_mem {
     unsigned endurance; /* explicit 240-frame trial, requires pipeline */
     struct c790_rearm_sweep *sweep; /* optional isolated timing experiment */
     unsigned native_early; /* isolated native capture-only endurance */
-    void (*native_note)(const char *,const struct c790_frame_report *);
+    void (*native_note)(const char *,const struct c790_frame_report *,
+                        const struct c790_fs_reject *);
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -59,6 +63,7 @@ struct c790_frame_context {
     unsigned bme_armed;
     struct c790_frame_report *report;
     const struct c790_frame_mem *mem;
+    struct c790_fs_reject reject;
 };
 static inline int c790_frame_mapping(struct c790_frame_context *c,unsigned master)
 {
@@ -506,23 +511,44 @@ static inline int c790_native_early_run(const struct c790_phy_ops *o,
         uint64_t phase=m->ticks();
         cap->ack=0;
         if(i+1u<target) {
-            r->run_fault=11; /* fresh FS / progress */
+            /* Keep exactly the reads that made the decision. No extra
+             * MMIO or logging on the frame-start path. valid: 0 none,
+             * 1 STATUS only, 2 STATUS + address and DEBUG. */
             unsigned polls;
             for(polls=0;polls<20000u;++polls) {
-                if(!c790_native_deadline(m,freq,start,phase)) return 0;
+                if(!c790_native_deadline(m,freq,start,phase)) {
+                    r->run_fault=110;
+                    c->reject=(struct c790_fs_reject){polls,0,previous_debug,0,0,0,0};
+                    return 0;
+                }
                 const uint32_t status=o->read(b);
-                if(status&(ack|fe|C790_ERRORS)) return 0;
+                if(status&(ack|fe|C790_ERRORS)) {
+                    r->run_fault=(status&C790_ERRORS)?111u:112u;
+                    c->reject=(struct c790_fs_reject){polls+1u,status,previous_debug,0,0,0,1};
+                    return 0;
+                }
                 if(status&fs) {
                     const uint64_t seen=c790_native_pointer(o);
                     const uint32_t debug=o->read(b+0x38u);
-                    if(((debug-previous_debug)&0xffffu)>cap->height ||
-                       (((debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
-                       (seen!=previous_end && (seen<addr || seen>end))) return 0;
+                    unsigned fault=0;
+                    if(((debug-previous_debug)&0xffffu)>cap->height) fault=113;
+                    else if((((debug>>16)-(previous_debug>>16))&0xffffu)>1u) fault=114;
+                    else if(seen!=previous_end && (seen<addr || seen>end)) fault=115;
+                    if(fault) {
+                        r->run_fault=fault;
+                        c->reject=(struct c790_fs_reject){polls+1u,status,previous_debug,
+                            debug,(uint32_t)seen,(uint32_t)(seen>>32),2};
+                        return 0;
+                    }
                     if(seen>addr && seen<end && seen!=previous_end) break;
                 }
                 c->iso->delay(5);
             }
-            if(polls==20000u) return 0;
+            if(polls==20000u) {
+                r->run_fault=116;
+                c->reject=(struct c790_fs_reject){polls,0,previous_debug,0,0,0,0};
+                return 0;
+            }
             r->run_fault=12; /* queue boundary */
             if(r->run_attempt!=i+1u || r->run_completed!=i ||
                !c790_frame_mapping(c,1) || !c790_native_fields(o,cap)) return 0;
@@ -594,7 +620,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
     if(c->mem->native_early && (c->mem->snapshot || c->mem->present ||
        c->mem->concurrent_copy || c->mem->endurance || c->mem->sweep)) return 0;
-    r->version=c->mem->native_early?10u:c->mem->endurance?7u:6u;
+    r->version=c->mem->native_early?8u:c->mem->endurance?7u:6u;
     const unsigned target=c790_run_target(r->version);
     struct c790_rearm_sweep *sweep=c->mem->sweep;
     if(sweep) {
@@ -606,7 +632,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     }
     if(!c790_burst_observe(o,arg)) return 0;
     if(c->mem->native_early && c->mem->native_note)
-        c->mem->native_note("burst passed; preparing slots",r);
+        c->mem->native_note("burst passed; preparing slots",r,0);
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
        !c790_run_pointer(o,c790_run_end(cap,C790_FRAME_SLOT2_OFF))) return 0;
@@ -625,7 +651,7 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(!c790_frame_window(c,0)) return 0;
     r->run_prepared=1;
     if(c->mem->native_early) {
-        if(c->mem->native_note) c->mem->native_note("native stream starting",r);
+        if(c->mem->native_note) c->mem->native_note("native stream starting",r,0);
         const int ok=c790_native_early_run(o,c,freq);
         if(!ok) c->iso->set_command(c->cmd);
         /* Snapshot only after mastering is blocked and mapping is known.
@@ -638,7 +664,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
             r->run_last_hi=(uint32_t)(pointer>>32);
         }
         if(c->mem->native_note && c->iso->command()==c->cmd)
-            c->mem->native_note(ok?"native stream passed":"native stream rejected",r);
+            c->mem->native_note(ok?"native stream passed":"native stream rejected",r,
+                r->run_fault>=110 && r->run_fault<=116?&c->reject:0);
         return ok;
     }
     uint32_t before=cap->debug;
@@ -784,7 +811,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=m->native_early?10u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=m->native_early?8u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;
