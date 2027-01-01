@@ -10,7 +10,7 @@
 enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_MEMORY,C790_LIVE_ARM,C790_LIVE_STREAM,C790_LIVE_ACK,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
-       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY };
+       C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY, C790_LIVE_DRAIN };
 #define C790_LIVE_RUN_FRAMES 8u
 #define C790_LIVE_LONG_FRAMES 120u
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
@@ -28,6 +28,8 @@ struct c790_live_report {
     unsigned slot_frames[2],exact,retained,poll_sum,poll_max,line_wraps;
     unsigned copy_attempted,copy_ok,copy_samples;
     struct c790_rt_latch copy_before,copy_after;
+    unsigned drain_attempts,drained,drain_slots[2];
+    struct c790_rt_latch drain_before,drain_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
 };
@@ -121,10 +123,41 @@ static inline int c790_live_wait_copy(const struct c790_rt_ops *o,
     }
     return 0;
 }
-static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_rt_ops *o,
+/* FE_ACK with the exact terminal proves a completed single-shot
+ * descriptor. No next descriptor may be queued until the CPU consumer
+ * returns and the same completed channel state has been revalidated.
+ * Unmatched/inactive discard counts may increase while waiting. */
+typedef int (*c790_live_drain_fn)(void *context,unsigned frame,unsigned slot);
+static inline int c790_live_drain_gate(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *l,
+    const struct c790_rt_latch *last)
+{
+    return l->ctrl==C790_CH_ACTIVE && (l->status&C790_FE_ACK) &&
+        !(l->status&C790_ERRORS) &&
+        (l->status&C790_CH_MASK)==(last->status&C790_CH_MASK) &&
+        l->debug==last->debug && l->lo==last->lo && l->hi==last->hi &&
+        c790_rt_latch_fields(l,c) && c790_rt_channels(o->phy) && o->mapping();
+}
+static inline int c790_live_drain(const struct c790_rt_ops *o,
+    const struct c790_capture *c,const struct c790_rt_latch *last,
+    struct c790_live_report *r,c790_live_drain_fn drain,void *context)
+{
+    const unsigned frame=r->frames, slot=(frame-1u)&1u;
+    if(frame<2 || frame>C790_LIVE_RUN_FRAMES || r->drained!=frame-2u)
+        return 0;
+    c790_rt_snapshot(o->phy,&r->drain_before);
+    if(!c790_live_drain_gate(o,c,&r->drain_before,last)) return 0;
+    ++r->drain_attempts;
+    const int copied=drain(context,frame,slot);
+    c790_rt_snapshot(o->phy,&r->drain_after);
+    if(!copied || !c790_live_drain_gate(o,c,&r->drain_after,last)) return 0;
+    ++r->drained;++r->drain_slots[slot];
+    return 1;
+}
+static inline struct c790_live_report c790_live_run_mode_consume(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
     const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
-    c790_live_copy_fn copy,void *context)
+    c790_live_copy_fn copy,c790_live_drain_fn drain,void *context)
 {
     struct c790_live_report r={.result=C790_LIVE_GATE};
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
@@ -134,7 +167,7 @@ static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (copy && pair!=2) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || ((copy || drain) && pair!=2) || (copy && drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -219,6 +252,12 @@ static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_
         const unsigned slot=i&1u;
         const unsigned off=slot?C790_FRAME_SLOT2_OFF:C790_CAP_OFF;
         const uint64_t addr=(0x1000000000ULL+c.base+off)>>4;
+        /* Skip the initial partial frame. All later frames have already
+         * passed exact full-height completion proof. */
+        if(drain && i>=2) {
+            r.result=C790_LIVE_DRAIN;
+            if(!c790_live_drain(o,&c,last,&r,drain,context)) goto stop;
+        }
         r.result=C790_LIVE_QUEUE;
         if(!c790_live_range(f,end,c.length) ||
            !c790_live_range(f,addr,c.length) || !o->mapping()) goto stop;
@@ -279,6 +318,10 @@ static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_
         last=done;
         ++r.frames;
     }
+    if(drain) {
+        r.result=C790_LIVE_DRAIN;
+        if(!c790_live_drain(o,&c,last,&r,drain,context)) goto stop;
+    }
     r.result=C790_LIVE_PASS;
 stop:
     /* Stop DMA first, then mute the bridge. No BME fallback is safe
@@ -294,6 +337,13 @@ stop:
        r.final.lo!=last->lo || r.final.hi!=last->hi ||
        !c790_rt_geometry_matches(p,g))) r.result=C790_LIVE_EVIDENCE;
     return r;
+}
+static inline struct c790_live_report c790_live_run_mode_copy(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,const struct c790_restart_evidence *e,
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
+    c790_live_copy_fn copy,void *context)
+{
+    return c790_live_run_mode_consume(o,f,e,prior,g,pair,copy,0,context);
 }
 static inline struct c790_live_report c790_live_run_mode(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,

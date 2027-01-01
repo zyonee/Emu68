@@ -41,5 +41,28 @@ static inline int c790_view_copy(uint8_t *rgb,size_t capacity,
     }
     return hash==expected;
 }
+/* Inspect a private full-slot snapshot, not live DMA memory. Changed
+ * rows are a presence check, not proof every pixel was newly written. */
+struct c790_view_check { unsigned rows,tail; uint32_t hash; };
+static inline int c790_view_check_full(const uint8_t *raw,size_t length,
+    unsigned w,unsigned h,uint32_t fill,struct c790_view_check *out)
+{
+    if(!out) return 0;
+    *out=(struct c790_view_check){.hash=2166136261u};
+    if(!raw || !c790_view_size(w,h) || length!=C790_FRAME_SLOT_LEN) return 0;
+    const unsigned stride=(w*3u+15u)&~15u;
+    const size_t active=(size_t)stride*h;
+    if(active>length) return 0;
+    unsigned row=0;
+    for(size_t i=0;i<length;++i) {
+        const unsigned changed=raw[i]!=(uint8_t)(fill>>((i&3u)*8u));
+        out->hash=(out->hash^raw[i])*16777619u;
+        if(i<active) {
+            row|=changed;
+            if((i+1u)%stride==0) {out->rows+=row;row=0;}
+        } else out->tail+=changed;
+    }
+    return out->rows==h && !out->tail;
+}
 int c790_view_present(const uint8_t *rgb,unsigned w,unsigned h);
 #endif

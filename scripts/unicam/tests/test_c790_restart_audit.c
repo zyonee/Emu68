@@ -195,6 +195,27 @@ static int live_copy(void *context)
     if(copy_case==4) hw.status|=C790_ERRORS;
     return 1;
 }
+static unsigned drain_case,drain_calls;
+static int live_drain(void *context,unsigned frame,unsigned slot)
+{
+    assert(context==&drain_calls && frame==drain_calls+2 &&
+           lframes==frame && lq==frame-1 && slot==((frame-1)&1u));
+    assert(hw.ctrl==C790_CH_ACTIVE && !ls && (hw.status&C790_FE_ACK));
+    assert(hw.lo==(slot?0x03b28000u:0x03b10000u)+577u*hw.stride-1u);
+    ++drain_calls;
+    /* Discards from the still-running source can change without a
+     * new descriptor; completion identity must not change. */
+    hw.discard[1]++;
+    if(frame==4) {
+        if(drain_case==1) return 0;
+        if(drain_case==2) ++hw.lo;
+        if(drain_case==3) ++hw.debug;
+        if(drain_case==4) hw.status&=~C790_FE_ACK;
+        if(drain_case==5) hw.status|=C790_ERRORS;
+        if(drain_case==6) ++hw.stride;
+    }
+    return 1;
+}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -299,6 +320,24 @@ static void test_live(const struct c790_frame_report *f,
         } else assert(r.result==C790_LIVE_COPY && !r.copy_ok && r.frames==7);
     }
     puts("CM5-U13B: final-queue ownership gate, retained-pointer refusal, in-flight copy, ACK during copy, callback failure and pointer/error containment passed");
+    for(drain_case=0;drain_case<=7;++drain_case) {
+        const struct c790_rt_report g={.width=720,.height=577};
+        lm=drain_case==7?17:18;
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        struct c790_live_report r=c790_live_run_mode_consume(&o,f,e,&l,&g,2,
+            0,live_drain,&drain_calls);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(drain_case==0 || drain_case==7) {
+            assert(!r.result && r.frames==8 && r.queued==7);
+            assert(r.drained==7 && r.drain_attempts==7 && drain_calls==7);
+            assert(r.drain_slots[0]==3 && r.drain_slots[1]==4);
+        } else {
+            assert(r.result==C790_LIVE_DRAIN && r.frames==4 && r.queued==3);
+            assert(r.drained==2 && r.drain_attempts==3 && drain_calls==3);
+        }
+    }
+    puts("CM5-U13C: seven completed-slot consumers, exact/retained queues, discard drift and callback/pointer/debug/ACK/error/stride fault containment passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode(&o,f,e,&l,&g,4).result==C790_LIVE_GATE && !writes && !memcalls);

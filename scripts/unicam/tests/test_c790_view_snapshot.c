@@ -51,11 +51,28 @@ int main(void)
         src[C790_FRAME_SLOT_LEN-1]^=1;
         src[size/2]^=1;
         assert(!c790_view_copy(dst+1,size,src,C790_FRAME_SLOT_LEN,w,h,expected));
+        /* Private snapshot presence and tail checks on both resolutions. */
+        const uint32_t fill=0xa55ac33cu;
+        for(size_t i=0;i<C790_FRAME_SLOT_LEN;++i)
+            src[i]=(uint8_t)(fill>>((i&3u)*8u));
+        for(unsigned y=0;y<h;++y) src[(size_t)y*w*3]^=1;
+        struct c790_view_check check;
+        assert(c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
+        assert(check.rows==h && !check.tail && check.hash==hash(src,C790_FRAME_SLOT_LEN));
+        src[0]^=1;
+        assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
+        assert(check.rows==h-1);
+        src[0]^=1;src[C790_FRAME_SLOT_LEN-1]^=1;
+        assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w,h,fill,&check));
+        assert(check.tail==1);
+        assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN-1,w,h,fill,&check));
+        assert(!c790_view_check_full(src,C790_FRAME_SLOT_LEN,w+1,h,fill,&check));
         free(dst);
     }
     assert(!c790_view_size(0,0));
     assert(!c790_view_size(65535,65535));
     free(src);
     puts("CM5-U13A: four geometries, BGR to RGB, source isolation, bounds and full-slot hash rejection passed");
+    puts("CM5-U13C: private snapshot row, tail, hash and bounds checks passed");
     return 0;
 }

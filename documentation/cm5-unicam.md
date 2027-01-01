@@ -2326,3 +2326,39 @@ Send the OVERLAP, OVERLAP_SNAPSHOT and final memory/preview
 evidence; no raw file is generated. Only attempted=1, copied=1,
 in_flight=1 and byte_match=1 plus all existing completion and
 memory checks qualify the bounded copy.
+
+### CM5-U13C: Completed-frame consumption before requeue
+
+U13B hardware completed all eight frames, retained the old terminal
+until FE_ACK and therefore correctly skipped the in-flight copy.
+The stopped fallback matched every byte and displayed correct colours.
+
+RESTARTDRAIN consumes full frames 2 through 8 while the CSI channel
+and bridge remain enabled, but only after fresh FE_ACK, exact terminal
+and full-height proof and before submitting the next descriptor.
+The first frame can be partial and is never consumed. AUTO_ARM stays
+off. A completed single-shot descriptor has no successor queued
+during the copy. Revalidate channel ownership, control, completion
+identity, descriptor fields and mapping both before and after each
+copy. Allow unrelated source discard counts to change, not the
+completed channel state. Failure stops and mutes as before.
+
+Allocate seven independent full-slot snapshots before arming
+(10,551,296 bytes). No conversion, drawing or file I/O while the
+receiver is enabled. After stopping, inspect each private snapshot
+for changed rows, intact sentinel tail and full-slot hash. Compare
+the final two snapshots byte-for-byte to the final two stopped slots
+and recheck reservation guards. Present only the final verified
+snapshot. Earlier changed-row checks do not prove every pixel was
+newly written; source frames may be skipped while copying. This is
+not concurrent DMA and CPU access or real-time continuous video yet.
+
+Use the same kernel, configuration and native colour pattern as
+U13B. Keep PPC and Paula disabled; cold power-cycle before the test.
+
+    C:C790Probe RESTARTDRAIN > RAM:CM5-U13C.txt
+    Copy RAM:CM5-U13C.txt RetroNFS:CM5-U13C.txt
+
+Expect eight captures, seven completed-frame copies (slot0=3,
+slot1=4), seven valid snapshots and both final byte matches.
+No raw export or PCIe configuration writes.
