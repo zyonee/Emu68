@@ -653,6 +653,30 @@ static void test_live(const struct c790_frame_report *f,
         }
     }
     puts("CM5-U13L: rapid polling cap, 119 requeues, missing ACK and invalid cap cleanup passed");
+    for(unsigned scenario=0;scenario<7;++scenario) {
+        lm=scenario==1?31:scenario==2?35:29;
+        pipe_case=drain_case=pipe_mapping_fail=micro_case=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=0;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
+            C790_LIVE_SPIN_LIMIT,quick_queued};
+        struct c790_live_report r=c790_live_run_mode_handoff(&o,f,e,&l,&geometry,5,
+            0,scenario==4?live_drain:0,scenario==5?pipe_draw:0,&drain_calls,
+            scenario==3?0:&policy,scenario==6?&policy:0);
+        assert(!drain_calls && !draw_calls && !r.drained && !r.drawn && !r.handoff_attempts);
+        if(scenario>=3) {
+            assert(r.result==C790_LIVE_GATE && !writes && !memcalls);
+        } else {
+            assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+            if(!scenario) assert(!r.result && r.frames==120 && quick_queues==119 &&
+                r.slot_frames[0]==60 && r.slot_frames[1]==60 && micro_finishes==120);
+            else if(scenario==1) assert(r.result==C790_LIVE_SECOND_ACK && r.frames==95);
+            else assert(r.result==C790_LIVE_STOP && r.frames==95);
+        }
+    }
+    puts("CM5-U13M: capture-only cadence, 120 ACKs, no consumers, invalid callback and missing ACK/mapping cleanup passed");
     pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};

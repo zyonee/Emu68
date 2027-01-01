@@ -2741,3 +2741,36 @@ Cold power-cycle, run from RTG Workbench:
 
 Move the native pointer over the bars; close the final preview
 and copy RAM:CM5-U13L.txt to RetroNFS:CM5-U13L.txt.
+
+### CM5-U13M: Capture-only guest cadence control
+
+U13L hardware passed with 120 captures and 119 draws. Its mean
+ACK interval was 39.16 ms, unchanged from U13K. Eliminating
+completion sleeps did not improve cadence. The mean observed
+rearm time was 87.7 us. Earlier boot-only U9A captured at 51.08 Hz.
+
+RESTARTCADENCE uses the same shared-aperture, bounded manual
+120-frame capture sequence and immediate completion polling as
+RESTARTSPIN, but has no in-flight memory consumer, copy, handoff,
+conversion, RTG window or drawing. It retains the full mapping,
+fresh ACK, frame counter, address and descriptor checks before
+every requeue, never changes PCIe configuration or uses AUTO_ARM.
+After confirmed stop and mute, verify both slots' complete rows,
+tails, guards and stable hashes. No export or preview. ACK-gap
+and rearm measurements retain the same meanings. Copy/convert/
+paint sample counts and timer sleeps must all be zero.
+No independent snapshot comparisons are possible in this mode.
+
+Keep the same kernel and configuration. Cold power-cycle.
+From RTG Workbench run:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTCADENCE >RAM:CM5-U13M.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait at least 30 seconds; manually close MultiView and copy
+RAM:CM5-U13M.txt to RetroNFS:CM5-U13M.txt. No live preview is
+expected. Require 120 captures, 119 requeues, 60 frames per slot,
+119 ACK gaps and rearm measurements, zero guard/tail changes,
+confirmed stop/mute and CADENCE_STOP verified=1.

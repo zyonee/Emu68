@@ -16,7 +16,7 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:mode==1?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4 || mode==5)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:mode==1?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -333,7 +333,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && (pair!=4 || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (pair==5 && (!policy || copy || drain || draw || handoff)) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
