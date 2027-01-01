@@ -1550,7 +1550,7 @@ static bool c790_preview_ready;
 /* Only this opt-in boot experiment may initialize the existing splash
  * early. Never allocate or modeset while the PCIe aperture is narrowed. */
 static bool c790_early_logo;
-static bool c790_pipeline,c790_endurance,c790_fullres,c790_sweep_requested;
+static bool c790_pipeline,c790_endurance,c790_fullres,c790_sweep_requested,c790_native_early;
 static struct c790_rearm_sweep c790_sweep;
 static uint32_t c790_pipeline_hash[2];
 static uint8_t *c790_live_data;
@@ -1765,10 +1765,18 @@ static void c790_latch_delay(unsigned ticks)
     /* Existing diagnostic delays use full 50 Hz DOS ticks. */
     while(ticks--) bcm2712_udelay(20000u);
 }
+static void c790_native_note(const char *phase,const struct c790_frame_report *r)
+{
+    kprintf("[C790] %s: attempted=%u completed=%u fault=%u\n",
+            phase,r->run_attempt,r->run_completed,r->run_fault);
+    kprintf("[C790] STATUS=%08x DEBUG=%08x ADDR=%08x:%08x\n",
+            r->status,r->run_last_debug,r->run_last_hi,r->run_last_lo);
+}
 static int c790_path_inside(const struct c790_iso_ops *iso)
 {
     const struct c790_path_ops o={c790_path_read,c790_path_write,
         c790_path_mem_read,c790_path_mem_write,c790_path_barrier};
+    if(c790_native_early) kprintf("[C790] Native: positive DMA control\n");
     if(!c790_path_run(iso,&o,&c790_path_report,&c790_prearm)) return 0;
     if(c790_negative_requested && !c790_frame_requested) {
         if(c790_path_report.result!=C790_PATH_PASS) return 1;
@@ -1781,10 +1789,12 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
         return 1;
     }
     const struct c790_io io={c790_boot_read,c790_boot_write};
+    if(c790_native_early) kprintf("[C790] Native: bridge preflight\n");
     if(!c790_boot_preflight(iso,&io,&c790_boot_report)) return 0;
     if(c790_boot_report.result!=C790_BOOT_PASS ||
        (!c790_latch_requested && !c790_frame_requested)) return 1;
     if(c790_frame_requested) {
+        if(c790_native_early) kprintf("[C790] Native: negative aperture control\n");
         if(!c790_path_negative(iso,&o,&c790_negative_report,&c790_negative_prearm))
             return 0;
         if(c790_negative_report.result!=C790_PATH_BLOCKED) return 1;
@@ -1802,7 +1812,9 @@ static int c790_path_inside(const struct c790_iso_ops *iso)
             c790_live_data?c790_live_present:0,
             c790_live_data && c790_pipeline,
             c790_live_data && c790_endurance,
-            c790_sweep_requested?&c790_sweep:0};
+            c790_sweep_requested?&c790_sweep:0,c790_native_early,
+            c790_native_early?c790_native_note:0};
+        if(c790_native_early) kprintf("[C790] Native: bridge, PHY and four-frame burst\n");
         if(!c790_boot_frame(iso,&bridge,&phy,&m,&c790_frame_report) ||
            c790_latch_i2c_fatal) return 0;
         if(c790_restart_requested && c790_frame_export_ok(&c790_frame_report)) {
@@ -1856,6 +1868,7 @@ static void c790_iso_boot(void)
     if(!node || !c790_iso_marker(node,"c790-isolation-test")) return;
     const bool path=c790_iso_marker(node,"c790-dma-path-test");
     const bool live=c790_iso_marker(node,"c790-boot-live");
+    c790_native_early=c790_iso_marker(node,"c790-boot-native-early");
     c790_pipeline=live && c790_iso_marker(node,"c790-boot-pipeline");
     c790_endurance=c790_pipeline && c790_iso_marker(node,"c790-boot-endurance");
     c790_fullres=c790_pipeline && c790_iso_marker(node,"c790-boot-fullres");
@@ -1870,7 +1883,7 @@ static void c790_iso_boot(void)
     c790_restart_pair=(struct c790_restart_pair_report){.version=1,.result=C790_RP_NOT_RUN};
     c790_restart_frame=(struct c790_restart_capture_report){.version=1,.result=C790_RC_NOT_RUN};
     c790_restart=(struct c790_restart_report){.version=1,.result=C790_RESTART_NOT_RUN};
-    c790_frame_report=(struct c790_frame_report){.version=c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
+    c790_frame_report=(struct c790_frame_report){.version=c790_native_early?9u:c790_endurance?7u:6u,.result=C790_FRAME_NOT_RUN};
     c790_negative_report=(struct c790_path_report){.version=1,.result=C790_PATH_NOT_RUN};
     c790_negative_prearm=(struct c790_path_prearm_report){.version=2};
     c790_boot_requested=c790_iso_marker(node,"c790-boot-preflight");
@@ -1888,7 +1901,14 @@ static void c790_iso_boot(void)
     r.version=1;
     r.result=C790_ISO_PRECONDITION;
     of_property_t *p=dt_find_property(node,"unicam-mem");
-    if((c790_sweep_requested && (!c790_endurance || !c790_fullres ||
+    if((c790_native_early && (!path || !c790_frame_requested || live ||
+            c790_restart_requested || c790_sweep_requested ||
+            dt_find_property(node,"c790-boot-preview") ||
+            dt_find_property(node,"c790-boot-sequence") ||
+            dt_find_property(node,"c790-runtime-capture") ||
+            dt_find_property(node,"c790-runtime-restart") ||
+            dt_find_property(node,"enable-ppc") || globals.ppc_enable)) ||
+       (c790_sweep_requested && (!c790_endurance || !c790_fullres ||
             !c790_frame_requested || !c790_iso_marker(node,"c790-boot-preview"))) ||
        (c790_restart_pair_requested && !c790_restart_capture_requested) ||
        (c790_restart_capture_requested && !c790_restart_requested) ||
@@ -1940,6 +1960,16 @@ static void c790_iso_boot(void)
             if(c790_live_data) c790_live.result=C790_LIVE_NOT_READY;
         }
     }
+#ifdef CM5_BOOT_TRACE
+    /* Initialize the existing splash/trace before isolation, never during
+     * an active capture. On failure the trace remains visible at the halt. */
+    if(c790_native_early && c790_path_layout(node)) {
+        bcm2712_display_logo(true);
+        c790_early_logo=c790_fb_verified();
+        if(c790_early_logo) bcm2712_boot_trace_start();
+        kprintf("[C790] U15A.1: eight-frame native trial\n");
+    }
+#endif
     {
         const uint32_t selector=c790_iso_mmio_read(PCIE_EXT_CFG_INDEX);
         c790_iso_ep=pcie2_map_conf(1,0,0);
@@ -1990,6 +2020,12 @@ report:
         kprintf("[C790] Boot frame result=%u PHY=%u status=%08x words=%u guard=%u stop=%u\n",
             c790_frame_report.result,c790_frame_report.phy_result,c790_frame_report.status,
             c790_frame_report.changed,c790_frame_report.guards,c790_frame_report.stopped);
+    if(c790_native_early)
+        kprintf("[C790] Native early completed=%u attempted=%u fault=%u debug=%08x addr=%08x:%08x elapsed_us=%u\n",
+            c790_frame_report.run_completed,c790_frame_report.run_attempt,
+            c790_frame_report.run_fault,c790_frame_report.run_last_debug,
+            c790_frame_report.run_last_hi,c790_frame_report.run_last_lo,
+            c790_frame_report.run_elapsed_us);
     if(c790_restart_capture_requested)
         kprintf("[C790] Restart capture result=%u BME=%u ACK=%u lines=%u rows=%u end=%08x:%08x guards=%u restored=%u CMD=%04x\n",
             c790_restart_frame.result,c790_restart_frame.bme_attempted,

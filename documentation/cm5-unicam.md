@@ -3099,3 +3099,55 @@ miss the edge. ACK_EDGE reports samples and incoherent observations.
 Same kernel, overlays and config. Repeat the 1200-frame hardware
 test with the updated C790Probe. Require ACK_EDGE samples=1200
 unstable=0 in addition to U14F's original success checks.
+
+### CM5-U15A: native ARM capture-only early queue
+
+The U14F.1 guest stress run stopped at 31 validated frames, with
+consistent (not torn) ACK-edge registers already two lines into the
+next slot. Both guard and tail scans were clean. Instead of further
+guest polling changes, qualify the early-queue scheduler on the ARM
+side, entirely inside the existing isolated boot experiment, before
+the PiStorm guest runs. New combined c790-boot-native-early overlay
+sets the required reservation, aperture, preflight and frame markers.
+Do not combine with other C790, Unicam, Paula or PPC configurations.
+No output framebuffer, guest capture, or CPU DMA-slot reads with BME
+enabled. No new aperture or descriptor regions are introduced.
+
+After the same four-frame positively qualified burst and blocked-BME
+fill of the two slots, submit 1200 alternating descriptors, queue
+only after fresh FS and in-slot progress, clear FS independently,
+and require exact terminal ACK, independent 16-bit counter deltas
+and stable DEBUG around the address sample. Bound each phase by
+100 ms and 20000 polls, and the complete native stream by 60 s.
+Abort rather than infer a missed terminal. Existing stop/mute,
+isolation restoration, guard and tail scan remain mandatory. A
+failure that cannot satisfy existing containment may halt boot;
+cold power-cycle before subsequent experiments.
+
+Report version 8 uses the same 102-cell diagnostic format but is
+deliberately excluded from the guest export/restart qualification.
+Read with C790Probe DMAAUDIT after cold boot. Expect version 8,
+prepared=1, attempted=1200 completed=1200 fault=0, full rows in
+both slots, zero guards/tails, muted/stopped, original PCIe
+configuration restored. No MultiView or final native preview.
+This is a native boot timing test, not yet a runtime display service.
+
+### CM5-U15A.1: short native trial and pre-isolation diagnostics
+
+U15A did not reach the Amiga early startup menu; removing the
+overlay restored normal boot. This establishes the opt-in path as
+the trigger, not the precise failing operation. Preserve containment
+and qualify eight frames first (report version 9, same 102 cells,
+diagnostic-only). Version 8 remains the 1200-frame host model.
+Build with CM5_BOOT_TRACE=ON for this hardware test. Initialize the
+existing splash trace before narrowing PCIe, after the layout check.
+Log positive/negative controls, bridge and PHY entry, burst completion,
+native stream entry and result. No printing within the native stream;
+on rejection block mastering and record a register snapshot only with
+the known disabled mapping. Keep fatal containment unchanged. If boot
+halts, photograph the Pi HDMI trace before removing the overlay and
+cold rebooting. Do not treat failure snapshots as validated frames.
+Native startup fault codes 21–25 distinguish disabled-window/field
+validation, previous pointer/debug, event clear, enabled-window
+validation and initial descriptor latch. The post-block failure
+snapshot may have advanced from the precise rejection edge.

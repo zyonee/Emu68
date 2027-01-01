@@ -16,6 +16,8 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_dma_
 "$tmp/dma"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_capture.c -o "$tmp/capture"
 "$tmp/capture"
+${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_native_early.c -o "$tmp/native_early"
+"$tmp/native_early"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_cli.c -o "$tmp/cli"
 "$tmp/cli"
 ${CC:-cc} -std=c99 -Wall -Wextra -Werror -O2 scripts/unicam/tests/test_c790_pcie_audit.c -o "$tmp/pcie"

@@ -458,7 +458,7 @@ int main(void)
            !memcmp(&fr,&decoded,sizeof fr));
     assert(!c790_frame_decode(bytes+1,407,&decoded));
     assert(c790_frame_hash_word(2166136261u,0x04030201u)==0x5734a87du);
-    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0,0,0};
+    const struct c790_frame_mem mem={mem_read,mem_write,barrier,ticks,frequency,0,0,0,0,0,0,0,0};
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) mem_write(i,C790_CAP_FILL);
     struct c790_frame_report scan={.stride=2160,.height=577};
     c790_frame_scan(&mem,&scan);

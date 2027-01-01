@@ -48,6 +48,8 @@ struct c790_frame_mem {
     unsigned concurrent_copy; /* isolated boot trial, completed disjoint slot only */
     unsigned endurance; /* explicit 240-frame trial, requires pipeline */
     struct c790_rearm_sweep *sweep; /* optional isolated timing experiment */
+    unsigned native_early; /* isolated native capture-only endurance */
+    void (*native_note)(const char *,const struct c790_frame_report *);
 };
 struct c790_frame_context {
     const struct c790_iso_ops *iso;
@@ -419,6 +421,166 @@ static inline void c790_run_record_gap(struct c790_frame_report *r,uint32_t gap)
     else ++r->run_gap_over50;
     r->run_gap_sum_us+=gap;
 }
+/* No guest, display, CPU slot access or shared aperture during this
+ * experiment. The existing isolation owner controls BME and teardown.
+ * The next slot is queued only after the current slot starts and the
+ * earlier use of that next slot has an exact terminal ACK. */
+static inline int c790_native_fields(const struct c790_phy_ops *o,
+                                     const struct c790_capture *cap)
+{
+    const uint32_t b=C790_CSI;
+    if(o->read(b+0x28u)!=C790_CH_ACTIVE ||
+       o->read(b+0x34u)!=(cap->length>>4) ||
+       o->read(b+0x30u)!=(cap->stride>>4) ||
+       o->read(b+0x40u)!=((cap->height<<16)|cap->width) ||
+       o->read(b+0x20u) || o->read(0xf312002cu)) return 0;
+    for(unsigned i=1;i<4;++i)
+        if(o->read(b+0x28u+0x40u*i)&1u) return 0;
+    return 1;
+}
+static inline uint64_t c790_native_pointer(const struct c790_phy_ops *o)
+{
+    const uint32_t lo=o->read(C790_CSI+0x2cu),hi=o->read(C790_CSI+0x3cu);
+    return ((uint64_t)hi<<32)|lo;
+}
+static inline int c790_native_deadline(const struct c790_frame_mem *m,
+    uint32_t freq,uint64_t start,uint64_t phase)
+{
+    const uint64_t now=m->ticks();
+    return now-start<(uint64_t)freq*60u && now-phase<freq/10u;
+}
+static inline int c790_native_queue(const struct c790_phy_ops *o,
+    struct c790_capture *cap,uint64_t addr,int early)
+{
+    const uint32_t b=C790_CSI;
+    o->write(b+0x34u,cap->length>>4);
+    o->write(b+0x30u,cap->stride>>4);
+    o->write(b+0x3cu,(uint32_t)(addr>>32));
+    const uint32_t status=o->read(b);
+    if(status&(C790_FE_ACK|0x10u|C790_ERRORS) || (early && !(status&1u))) return 0;
+    cap->addr_lo=(uint32_t)addr;cap->addr_hi=(uint32_t)(addr>>32);
+    o->write(b+0x2cu,cap->addr_lo);
+    return 1;
+}
+static inline int c790_native_early_run(const struct c790_phy_ops *o,
+    struct c790_frame_context *c,uint32_t freq)
+{
+    struct c790_frame_report *r=c->report;
+    struct c790_capture *cap=&c->capture;
+    const struct c790_frame_mem *m=c->mem;
+    const uint32_t b=C790_CSI,fs=1u,fe=0x10u,ack=C790_FE_ACK;
+    const unsigned target=c790_run_target(r->version);
+    if(r->version!=8u && r->version!=9u) return 0;
+    const uint64_t base[2]={(0x1000000000ULL+cap->base+C790_CAP_OFF)>>4,
+        (0x1000000000ULL+cap->base+C790_FRAME_SLOT2_OFF)>>4};
+    const uint64_t span=(uint64_t)cap->height*(cap->stride>>4);
+    uint64_t previous_end=base[1]+span-1u;
+    uint32_t previous_debug=cap->debug;
+    r->run_first_debug=r->run_last_debug=previous_debug;
+    r->run_fault=2;
+    if(freq<10u || !r->run_prepared || !span || span>(cap->length>>4) ||
+       base[1]-base[0]<(cap->length>>4) || (base[0]>>32)!=(base[1]>>32))
+        return 0;
+    r->run_fault=21;
+    if(!c790_frame_window(c,0) || !(cap->status&ack) ||
+       !c790_native_fields(o,cap)) return 0;
+    r->run_fault=22;
+    if(c790_native_pointer(o)!=previous_end ||
+       o->read(b+0x38u)!=previous_debug) return 0;
+    r->run_fault=23;
+    const uint32_t old=o->read(b);
+    if(!(old&ack) || (old&C790_ERRORS)) return 0;
+    o->write(b,old&C790_CH_MASK);
+    if(o->read(b)&(fs|ack|fe|C790_ERRORS)) return 0;
+    r->run_fault=24;
+    c->iso->set_command(c->cmd|4u);
+    if(!c790_frame_window(c,1) || c790_native_pointer(o)!=previous_end ||
+       !c790_native_fields(o,cap) || o->read(b)&(ack|fe|C790_ERRORS)) return 0;
+    const uint64_t start=m->ticks();
+    uint64_t prev=start;
+    r->run_attempt=1;
+    r->run_fault=25;
+    if(!c790_native_queue(o,cap,base[0],0)) return 0;
+    for(unsigned i=0;i<target;++i) {
+        const uint64_t addr=base[i&1u],next=base[(i&1u)^1u],end=addr+span-1u;
+        uint64_t phase=m->ticks();
+        cap->ack=0;
+        if(i+1u<target) {
+            r->run_fault=11; /* fresh FS / progress */
+            unsigned polls;
+            for(polls=0;polls<20000u;++polls) {
+                if(!c790_native_deadline(m,freq,start,phase)) return 0;
+                const uint32_t status=o->read(b);
+                if(status&(ack|fe|C790_ERRORS)) return 0;
+                if(status&fs) {
+                    const uint64_t seen=c790_native_pointer(o);
+                    const uint32_t debug=o->read(b+0x38u);
+                    if(((debug-previous_debug)&0xffffu)>cap->height ||
+                       (((debug>>16)-(previous_debug>>16))&0xffffu)>1u ||
+                       (seen!=previous_end && (seen<addr || seen>end))) return 0;
+                    if(seen>addr && seen<end && seen!=previous_end) break;
+                }
+                c->iso->delay(5);
+            }
+            if(polls==20000u) return 0;
+            r->run_fault=12; /* queue boundary */
+            if(r->run_attempt!=i+1u || r->run_completed!=i ||
+               !c790_frame_mapping(c,1) || !c790_native_fields(o,cap)) return 0;
+            const uint32_t status=o->read(b);
+            if(!(status&fs) || status&(ack|fe|C790_ERRORS)) return 0;
+            if(!c790_native_queue(o,cap,next,1)) return 0;
+            ++r->run_attempt;
+            const uint64_t seen=c790_native_pointer(o);
+            if(seen<addr || seen>end || !c790_native_fields(o,cap)) return 0;
+            if((o->read(b)&(fs|ack|fe|C790_ERRORS))!=fs) return 0;
+            o->write(b,fs);
+            if(o->read(b)&(fs|ack|fe|C790_ERRORS)) return 0;
+        }
+        r->run_fault=5;
+        phase=m->ticks();
+        for(cap->polls=1;cap->polls<=20000u;++cap->polls) {
+            if(!c790_native_deadline(m,freq,start,phase)) return 0;
+            cap->status=o->read(b);
+            if(cap->status&C790_ERRORS) return 0;
+            if(cap->status&ack) break;
+            c->iso->delay(5);
+        }
+        if(!(cap->status&ack)) return 0;
+        /* Read the narrow completion evidence before other MMIO. */
+        const uint32_t debug=o->read(b+0x38u);
+        const uint64_t seen=c790_native_pointer(o);
+        const uint32_t debug2=o->read(b+0x38u),status2=o->read(b);
+        const uint64_t now=m->ticks();
+        r->run_fault=6;
+        r->run_last_debug=debug;
+        r->run_last_lo=(uint32_t)seen;r->run_last_hi=(uint32_t)(seen>>32);
+        if(debug!=debug2 || (cap->status&(ack|fe))!=(ack|fe) ||
+           (status2&(ack|fe|C790_ERRORS))!=(ack|fe) ||
+           c790_wrapped_lines(previous_debug,debug,cap->height)!=cap->height ||
+           seen!=end || !c790_native_fields(o,cap) ||
+           !c790_frame_mapping(c,1)) return 0;
+        cap->ack=1;cap->debug=debug;cap->frame_id=o->read(b+0x48u);
+        const uint32_t gap=c790_run_us(now-prev,freq);
+        r->run_fault=7;
+        if(!gap || now-start>=(uint64_t)freq*60u) return 0;
+        r->run_elapsed_us=(uint32_t)(((now-start)*1000000u)/freq);
+        if(i) c790_run_record_gap(r,gap); else r->run_first_ack_us=gap;
+        prev=now;previous_debug=debug;previous_end=seen;
+        ++r->run_completed;
+        if(i+1u==target) break;
+        r->run_fault=13; /* retire only completed ACK/FE, preserve fresh FS */
+        if((o->read(b)&(ack|fe|C790_ERRORS))!=(ack|fe)) return 0;
+        o->write(b,ack|fe);
+        if(o->read(b)&(ack|fe|C790_ERRORS)) return 0;
+        const uint64_t after=c790_native_pointer(o);
+        if(after!=end && (after<next || after>=next+span)) return 0;
+    }
+    r->run_fault=8;
+    if(!c790_run_idle(c) || !c790_run_pointer(o,previous_end) ||
+       o->read(b+0x38u)!=previous_debug || !c790_burst_quiesce(c)) return 0;
+    r->run_fault=0;
+    return 1;
+}
 static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
 {
     struct c790_frame_context *c=arg;
@@ -430,7 +592,9 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
     if(c->mem->concurrent_copy && (!c->mem->present || !c->mem->snapshot ||
                                    c->mem->snapshot_period!=1u)) return 0;
     if(c->mem->endurance && !c->mem->concurrent_copy) return 0;
-    r->version=c->mem->endurance?7u:6u;
+    if(c->mem->native_early && (c->mem->snapshot || c->mem->present ||
+       c->mem->concurrent_copy || c->mem->endurance || c->mem->sweep)) return 0;
+    r->version=c->mem->native_early?9u:c->mem->endurance?7u:6u;
     const unsigned target=c790_run_target(r->version);
     struct c790_rearm_sweep *sweep=c->mem->sweep;
     if(sweep) {
@@ -441,6 +605,8 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
             sweep->bin[i].delay_us=c790_sweep_delay(i);
     }
     if(!c790_burst_observe(o,arg)) return 0;
+    if(c->mem->native_early && c->mem->native_note)
+        c->mem->native_note("burst passed; preparing slots",r);
     r->run_fault=1; /* blocked preparation */
     if(!c->mem->ticks || !c->mem->frequency || !c790_frame_window(c,0) ||
        !c790_run_pointer(o,c790_run_end(cap,C790_FRAME_SLOT2_OFF))) return 0;
@@ -458,6 +624,23 @@ static inline int c790_run_capture(const struct c790_phy_ops *o,void *arg)
         }
     if(!c790_frame_window(c,0)) return 0;
     r->run_prepared=1;
+    if(c->mem->native_early) {
+        if(c->mem->native_note) c->mem->native_note("native stream starting",r);
+        const int ok=c790_native_early_run(o,c,freq);
+        if(!ok) c->iso->set_command(c->cmd);
+        /* Snapshot only after mastering is blocked and mapping is known.
+         * These are failure-site diagnostics, never qualification evidence. */
+        if(!ok && c790_frame_mapping(c,0)) {
+            r->status=o->read(C790_CSI);
+            r->run_last_debug=o->read(C790_CSI+0x38u);
+            const uint64_t pointer=c790_native_pointer(o);
+            r->run_last_lo=(uint32_t)pointer;
+            r->run_last_hi=(uint32_t)(pointer>>32);
+        }
+        if(c->mem->native_note && c->iso->command()==c->cmd)
+            c->mem->native_note(ok?"native stream passed":"native stream rejected",r);
+        return ok;
+    }
     uint32_t before=cap->debug;
     r->run_first_debug=before;r->run_last_debug=before;
     uint64_t start=c->mem->ticks(),prev=start;
@@ -601,7 +784,7 @@ static inline int c790_boot_frame(const struct c790_iso_ops *iso,
 {
     struct c790_frame_context c={.iso=iso,.window=c790_iso_read(iso),
                                  .cmd=iso->command(),.report=r,.mem=m};
-    r->version=m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
+    r->version=m->native_early?9u:m->endurance?7u:6u; r->base=0x3b000000u; r->length=C790_FRAME_SLOT_LEN;
     c.capture.length=C790_FRAME_SLOT_LEN;
     c.capture.base=r->base;
     if(!c790_frame_window(&c,0)) goto fatal;

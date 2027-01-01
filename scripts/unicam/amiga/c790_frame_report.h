@@ -9,8 +9,9 @@
 
 #define C790_FRAME_SLOT_LEN 0x00170000u
 #define C790_FRAME_SLOT2_OFF 0x00280000u
-/* Guest-only bounded endurance run; no boot-report ABI change. */
+/* Separate bounded guest and native endurance runs. */
 #define C790_LIVE_SUSTAINED_FRAMES 1200u
+#define C790_NATIVE_SHORT_FRAMES 8u
 
 enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
        C790_FRAME_TIMING, C790_FRAME_MEMORY, C790_FRAME_PHY,
@@ -22,7 +23,7 @@ enum { C790_FRAME_PASS, C790_FRAME_NOT_RUN, C790_FRAME_INIT,
  * explicit longer test so a 60-frame result cannot pass as 240. */
 static inline unsigned c790_run_target(unsigned version)
 {
-    return version==7u?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
+    return version==9u?C790_NATIVE_SHORT_FRAMES:version==8u?C790_LIVE_SUSTAINED_FRAMES:version==7u?C790_ENDURANCE_FRAMES:C790_RUN_FRAMES;
 }
 struct c790_burst_entry {
     uint32_t status,debug,id,rows,changed,hash,tail;
@@ -67,7 +68,7 @@ static inline int c790_frame_decode(const unsigned char *p,unsigned n,
     unsigned char *dst=(unsigned char *)r;
     const unsigned char *src=(const unsigned char *)v;
     for(unsigned i=0;i<sizeof v;++i) dst[i]=src[i];
-    return r->version==6 || r->version==7;
+    return r->version==6 || r->version==7 || r->version==8 || r->version==9;
 }
 /* Every entry after startup must contain the complete geometry. */
 static inline int c790_burst_export_ok(const struct c790_frame_report *r)
@@ -93,9 +94,9 @@ static inline int c790_run_export_ok(const struct c790_frame_report *r)
         r->run_completed==target && !r->run_fault &&
         r->run_first_debug==r->burst[3].debug &&
         (r->run_last_debug>>16)==(((r->run_first_debug>>16)+target)&
-                                   (r->version==7?0xffffu:UINT32_MAX)) &&
+                                   (r->version>=7?0xffffu:UINT32_MAX)) &&
         (r->run_last_debug&0xffffu)==(((r->run_first_debug&0xffffu)+target*r->height)&
-                                      (r->version==7?0xffffu:UINT32_MAX)) &&
+                                      (r->version>=7?0xffffu:UINT32_MAX)) &&
         r->run_last_lo==(uint32_t)end && r->run_last_hi==(uint32_t)(end>>32) &&
         r->run_elapsed_us && r->run_min_gap_us && r->run_first_ack_us &&
         r->run_gap_le25<target && r->run_gap_le50<target &&
