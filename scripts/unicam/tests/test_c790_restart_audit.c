@@ -296,6 +296,17 @@ static int quick_queued(void *context)
     assert(++quick_queues==lq && micro_finishes==lq);
     return !quick_fail || lq!=95;
 }
+static unsigned phase_calls,phase_fail;
+static int phase_sample(void *context,const struct c790_rt_latch *last,
+    uint64_t addr,unsigned height,unsigned stride,uint32_t debug,uint64_t pointer)
+{
+    assert(context==&micro_case && lq && lq==lframes && !(hw.status&C790_FE_ACK));
+    assert(last->debug==hw.debug && debug==hw.debug && height==577 && stride==2160);
+    assert(pointer==((uint64_t)hw.hi<<32|hw.lo));
+    assert(addr==(0x100000000ULL+(lq&1?0x03b28000u:0x03b10000u)));
+    ++phase_calls;
+    return !phase_fail || lq!=95;
+}
 static unsigned hand_case,hand_starts,hand_sleeps,hand_finishes;
 static unsigned hand_addr(void) {return lq&1?0x03b28000u:0x03b10000u;}
 static int hand_step(void *context,unsigned poll)
@@ -561,7 +572,7 @@ static void test_live(const struct c790_frame_report *f,
         hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
         lmut=0xd0;lconf=0xe24;
         micro_starts=micro_sleeps=micro_finishes=0;
-        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,0,0,0,0};
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,0,0,0,0,0};
         struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,4,
             0,live_drain,pipe_draw,&drain_calls,&policy);
         assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
@@ -584,8 +595,8 @@ static void test_live(const struct c790_frame_report *f,
         hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
         lmut=0xd0;lconf=0xe24;
         micro_starts=micro_sleeps=micro_finishes=hand_starts=hand_sleeps=hand_finishes=0;
-        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,0,0,0,0};
-        const struct c790_live_poller hand={hand_step,hand_finish,&hand_case,0,0,0,0};
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,0,0,0,0,0};
+        const struct c790_live_poller hand={hand_step,hand_finish,&hand_case,0,0,0,0,0};
         struct c790_live_report r=c790_live_run_mode_handoff(&o,f,e,&l,&geometry,4,
             0,hand_copy,hand_draw,&drain_calls,&policy,&hand);
         assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
@@ -618,7 +629,7 @@ static void test_live(const struct c790_frame_report *f,
         micro_starts=micro_sleeps=micro_finishes=quick_queues=0;
         quick_fail=scenario==2;
         const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
-            scenario==3?801u:C790_LIVE_QUICK_LIMIT,quick_queued,0,0};
+            scenario==3?801u:C790_LIVE_QUICK_LIMIT,quick_queued,0,0,0};
         struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,4,
             0,live_drain,pipe_draw,&drain_calls,&policy);
         if(scenario==3) {
@@ -643,7 +654,7 @@ static void test_live(const struct c790_frame_report *f,
         lmut=0xd0;lconf=0xe24;
         micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=0;
         const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
-            scenario==2?C790_LIVE_SPIN_LIMIT+1u:C790_LIVE_SPIN_LIMIT,quick_queued,0,0};
+            scenario==2?C790_LIVE_SPIN_LIMIT+1u:C790_LIVE_SPIN_LIMIT,quick_queued,0,0,0};
         struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,4,
             0,live_drain,pipe_draw,&drain_calls,&policy);
         if(scenario==2) {
@@ -667,7 +678,7 @@ static void test_live(const struct c790_frame_report *f,
         lmut=0xd0;lconf=0xe24;
         micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=0;
         const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
-            C790_LIVE_SPIN_LIMIT,quick_queued,0,0};
+            C790_LIVE_SPIN_LIMIT,quick_queued,0,0,0};
         struct c790_live_report r=c790_live_run_mode_handoff(&o,f,e,&l,&geometry,5,
             0,scenario==4?live_drain:0,scenario==5?pipe_draw:0,&drain_calls,
             scenario==3?0:&policy,scenario==6?&policy:0);
@@ -691,7 +702,7 @@ static void test_live(const struct c790_frame_report *f,
         lmut=0xd0;lconf=0xe24;
         micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=edge_seen=0;
         const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
-            C790_LIVE_SPIN_LIMIT,quick_queued,scenario==2?0:edge_observed,scenario!=0};
+            C790_LIVE_SPIN_LIMIT,quick_queued,scenario==2?0:edge_observed,scenario!=0,0};
         struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,5,
             0,0,0,&drain_calls,&policy);
         if(scenario==2) assert(r.result==C790_LIVE_GATE && !writes);
@@ -703,6 +714,26 @@ static void test_live(const struct c790_frame_report *f,
         }
     }
     puts("CM5-U13N: pre-validation ACK observation, low-only requeue and exact write count passed");
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        lm=29;pipe_case=drain_case=pipe_mapping_fail=micro_case=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=quick_queues=quick_fail=edge_seen=phase_calls=0;
+        phase_fail=scenario==1;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case,
+            C790_LIVE_SPIN_LIMIT,quick_queued,edge_observed,scenario!=2,phase_sample};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,5,
+            0,0,0,&drain_calls,&policy);
+        if(scenario==2) assert(r.result==C790_LIVE_GATE && !writes && !phase_calls);
+        else {
+            assert(r.stopped && r.muted && !hw.ctrl);
+            if(!scenario) assert(!r.result && r.frames==120 && phase_calls==119 &&
+                old_writes-writes==3u*119u);
+            else assert(r.result==C790_LIVE_SECOND_ACK && r.frames==95 && phase_calls==95);
+        }
+    }
+    puts("CM5-U13O: passive queued-frame sampling, unchanged write count, callback failure and invalid policy passed");
     pipe_case=pipe_mapping_fail=0;
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};

@@ -2807,3 +2807,32 @@ Same kernel/config; cold power-cycle. From RTG Workbench:
 
 Wait 45 seconds, manually quit MultiView and copy RAM log
 to RetroNFS:CM5-U13N.txt. No preview is expected.
+
+### CM5-U13O: receiver progress timing
+
+U13N confirmed stable input lock at 720x577, interval 196 x 0.1 ms
+(approximately 51 Hz), while ACK spacing remained 39.16 ms.
+Raw ACK to low-address requeue averaged about 108 us. No preview,
+no sleeps and three fewer descriptor writes did not change cadence.
+
+RESTARTPHASE keeps U13N's exact DMA write/validation protocol.
+For queued frames only, sample DEBUG and both address words once
+per pending polling burst. Record first observed partial line
+counter advance and separately first observed in-slot pointer
+strictly beyond the base and before the terminal. Time each from
+the descriptor write return and to the first observed ACK.
+These are sampled observations, not proof of actual CSI start
+or CPU ownership. Missing observations are counted independently
+rather than inventing times; the complete frame checks remain
+mandatory. Ignore the initial partial frame for these phases.
+No changes to mapping, descriptor writes, buffer ownership,
+preview, source mode or AUTO_ARM. Same kernel and overlay.
+
+Cold power-cycle, run from RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTPHASE >RAM:CM5-U13O.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U13O.txt. No preview is expected.

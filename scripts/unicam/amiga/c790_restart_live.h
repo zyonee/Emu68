@@ -90,6 +90,9 @@ struct c790_live_poller {
     int (*queued)(void *context); /* optional timing after requeue write */
     int (*observed)(void *context); /* before post-ACK mapping check */
     unsigned low_only; /* capture-only; unchanged static descriptor fields */
+    int (*sample)(void *context,const struct c790_rt_latch *last,
+                  uint64_t addr,unsigned height,unsigned stride,
+                  uint32_t debug,uint64_t pointer);
 };
 #define C790_LIVE_POLL_LIMIT 200u
 #define C790_LIVE_QUICK_LIMIT 800u
@@ -104,7 +107,8 @@ static inline int c790_live_poll_valid(const struct c790_live_poller *p)
     return limit<=C790_LIVE_QUICK_LIMIT || limit==C790_LIVE_SPIN_LIMIT;
 }
 static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
-    unsigned *polls,const struct c790_live_poller *policy)
+    unsigned *polls,const struct c790_live_poller *policy,
+    const struct c790_rt_latch *last,uint64_t addr,unsigned height,unsigned stride)
 {
     if(!policy) return c790_live_wait(o,polls);
     if(!policy->step || !policy->finish || !c790_live_poll_valid(policy)) return 0;
@@ -116,6 +120,15 @@ static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
             if(status&C790_FE_ACK)
                 return (!policy->observed || policy->observed(policy->context)) &&
                        o->mapping() && policy->finish(policy->context);
+            /* Passive observation only. The address and debug registers
+             * are asynchronous; do not treat them as ownership proof. */
+            if(!j && policy->sample && last) {
+                uint32_t debug=o->phy->read(C790_CSI+0x38u);
+                uint32_t lo=o->phy->read(C790_CSI+0x2cu);
+                uint32_t hi=o->phy->read(C790_CSI+0x3cu);
+                if(!policy->sample(policy->context,last,addr,height,stride,
+                    debug,((uint64_t)hi<<32)|lo)) return 0;
+            }
         }
     }
     return 0;
@@ -337,7 +350,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
     if(!count || (pair==5 && (!policy || copy || drain || draw || handoff)) ||
-       (policy && policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+       (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -396,7 +409,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
        !c790_phy_bridge_set(p,0x0004,2,0x0e27)) goto stop;
     r.result=C790_LIVE_ACK;
     if(pair) {
-        if(!c790_live_wait_policy(o,&r.polls,policy)) goto stop;
+        if(!c790_live_wait_policy(o,&r.polls,policy,0,0,0,0)) goto stop;
     } else for(r.polls=1;r.polls<=10;++r.polls) {
         p->delay(1);
         uint32_t status=p->read(b);
@@ -483,7 +496,7 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
         if(copy && i==count-1u) {
             r.result=C790_LIVE_COPY;
             waited=c790_live_wait_copy(o,&c,end,addr,last,&r,&step->polls,copy,context);
-        } else waited=c790_live_wait_policy(o,&step->polls,policy);
+        } else waited=c790_live_wait_policy(o,&step->polls,policy,last,addr,c.height,c.stride);
         if(!waited) {
             if(i==1) r.second_polls=step->polls;
             goto stop;
