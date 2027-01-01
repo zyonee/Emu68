@@ -2571,3 +2571,43 @@ after a cold boot with RESTARTTIMEDBYTE and CM5-U13H-byte.txt. Expect
 byte matches and zero guard/tail changes; valid E-Clock evidence has
 one capture interval and 119 samples per copy/convert/paint phase.
 No raw export or display/capture scheduling changes.
+
+### CM5-U13I: Short completion polling
+
+U13H hardware, both at 709379 E-Clock ticks/s: byte copy took 8.310 s
+(14.32 displayed updates/s), word copy 6.049 s (19.67 updates/s).
+Mean word copy 4.00 ms, conversion/validation 9.59 ms and paint 0.81 ms;
+remaining 36.44 ms/update includes setup, receiver waits and other
+work. This does not isolate the receiver wait itself.
+
+RESTARTMICRO opts into the same 120-frame pipeline and 32-bit copy
+as RESTARTTIMED, but opens timer.device UNIT_MICROHZ rather than
+UNIT_VBLANK. Only the fresh completion wait changes: check immediately
+in bursts of 16 reads, then yield using a private synchronous 1000 us
+TR_ADDREQUEST. Check a 200 ms E-Clock deadline before/after each sleep
+and on ACK, plus a separate 200-burst cap. This assumes timer.device
+returns from synchronous requests; it is not an interrupt watchdog.
+No busy-spin over the entire interval, no new DMA mechanism, no
+changes to bridge/settling delays, buffer ownership, or stop/mute.
+A timer error, invalid clock, deadline or poll cap takes the existing
+failed capture cleanup path. Missing timer prevents arming. Earlier
+commands retain their original polling behaviour.
+
+SHORT_POLL reports sleep count, requested duration and deadline.
+ECLOCK_PHASE name=wait measures each successful ACK wait (120 samples
+including the initial partial frame), independent of conversion/paint.
+Actual resolution and latency depend on the target timer.device.
+No change to the kernel, overlay or config.txt. Keep Paula/PPC off.
+Cold power-cycle, run from RTG Workbench:
+
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTMICRO >RAM:CM5-U13I.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Move the native pointer until the final preview, close it, and copy
+RAM:CM5-U13I.txt to RetroNFS:CM5-U13I.txt. Expected safety evidence
+is unchanged: 120 captures, 119 complete copies/draws, 118 pipeline
+callbacks, both final snapshot matches, zero tail/guard changes and
+confirmed stop/mute. Measure performance rather than require a fixed
+frame rate; no input timing changes in this stage.

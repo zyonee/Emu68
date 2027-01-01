@@ -76,6 +76,31 @@ static inline int c790_live_wait(const struct c790_rt_ops *o,unsigned *polls)
     }
     return 0;
 }
+/* Opt-in short sleeps, separate from the bridge/settling delays.
+ * First step starts the deadline, later steps sleep and check it.
+ * A fixed iteration cap is independent of the timer implementation. */
+struct c790_live_poller {
+    int (*step)(void *context,unsigned poll);
+    int (*finish)(void *context);
+    void *context;
+};
+#define C790_LIVE_POLL_LIMIT 200u
+static inline int c790_live_wait_policy(const struct c790_rt_ops *o,
+    unsigned *polls,const struct c790_live_poller *policy)
+{
+    if(!policy) return c790_live_wait(o,polls);
+    if(!policy->step || !policy->finish) return 0;
+    for(*polls=1;*polls<=C790_LIVE_POLL_LIMIT;++*polls) {
+        if(!policy->step(policy->context,*polls) || !o->mapping()) return 0;
+        for(unsigned j=0;j<16;++j) {
+            uint32_t status=o->phy->read(C790_CSI);
+            if(status&C790_ERRORS) return 0;
+            if(status&C790_FE_ACK)
+                return o->mapping() && policy->finish(policy->context);
+        }
+    }
+    return 0;
+}
 /* Only a new-slot pointer witnessed before fresh FE_ACK permits reading
  * the completed old slot. A retained old terminal is not ownership proof.
  * The final descriptor is never followed by another queue. */
@@ -201,10 +226,11 @@ static inline int c790_live_draw_pending(const struct c790_rt_ops *o,
     ++r->overlap_done;++r->drawn;
     return 1;
 }
-static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_rt_ops *o,
+static inline struct c790_live_report c790_live_run_mode_poll(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,
     const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
-    c790_live_copy_fn copy,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context)
+    c790_live_copy_fn copy,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context,
+    const struct c790_live_poller *policy)
 {
     struct c790_live_report r={.result=C790_LIVE_GATE};
     struct c790_capture c={.base=f->base,.length=C790_FRAME_SLOT_LEN};
@@ -214,7 +240,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
-    if(!count || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+    if(!count || (policy && (pair!=4 || !policy->step || !policy->finish)) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -273,14 +299,14 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
        !c790_phy_bridge_set(p,0x0004,2,0x0e27)) goto stop;
     r.result=C790_LIVE_ACK;
     if(pair) {
-        if(!c790_live_wait(o,&r.polls)) goto stop;
+        if(!c790_live_wait_policy(o,&r.polls,policy)) goto stop;
     } else for(r.polls=1;r.polls<=10;++r.polls) {
         p->delay(1);
         uint32_t status=p->read(b);
         if((status&C790_ERRORS) || !o->mapping()) goto stop;
         if(status&C790_FE_ACK) break;
     }
-    if(r.polls>10) goto stop;
+    if(r.polls>(policy?C790_LIVE_POLL_LIMIT:10u)) goto stop;
     r.result=C790_LIVE_EVIDENCE;
     c790_rt_snapshot(p,&r.complete);
     r.lines=(r.complete.debug-e->debug)&0xffffu;
@@ -343,7 +369,7 @@ static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_
         if(copy && i==count-1u) {
             r.result=C790_LIVE_COPY;
             waited=c790_live_wait_copy(o,&c,end,addr,last,&r,&step->polls,copy,context);
-        } else waited=c790_live_wait(o,&step->polls);
+        } else waited=c790_live_wait_policy(o,&step->polls,policy);
         if(!waited) {
             if(i==1) r.second_polls=step->polls;
             goto stop;
@@ -388,6 +414,13 @@ stop:
        r.final.lo!=last->lo || r.final.hi!=last->hi ||
        !c790_rt_geometry_matches(p,g))) r.result=C790_LIVE_EVIDENCE;
     return r;
+}
+static inline struct c790_live_report c790_live_run_mode_draw(const struct c790_rt_ops *o,
+    const struct c790_frame_report *f,const struct c790_restart_evidence *e,
+    const struct c790_rt_latch *prior,const struct c790_rt_report *g,unsigned pair,
+    c790_live_copy_fn copy,c790_live_drain_fn drain,c790_live_drain_fn draw,void *context)
+{
+    return c790_live_run_mode_poll(o,f,e,prior,g,pair,copy,drain,draw,context,0);
 }
 static inline struct c790_live_report c790_live_run_mode_consume(const struct c790_rt_ops *o,
     const struct c790_frame_report *f,const struct c790_restart_evidence *e,

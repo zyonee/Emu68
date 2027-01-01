@@ -30,5 +30,14 @@ int main(void)
     paint.sum=51;assert(!c790_clock_complete(&run,&copy,&convert,&paint,119));
     paint.sum=0;assert(!c790_clock_complete(&run,&copy,&convert,&paint,119));
     paint.sum=40;paint.count--;assert(!c790_clock_complete(&run,&copy,&convert,&paint,119));
+    a=(struct c790_clock_sample){1,0xfffffff0u,rate};
+    b=(struct c790_clock_sample){2,0x10,rate};
+    assert(c790_clock_within_poll(a,b,rate));
+    b=a;b.lo+=rate/5u-1u;b.hi+=b.lo<a.lo;
+    assert(c790_clock_within_poll(a,b,rate));
+    ++b.lo;assert(!c790_clock_within_poll(a,b,rate));
+    assert(!c790_clock_within_poll(b,a,rate));
+    b=a;b.rate++;assert(!c790_clock_within_poll(a,b,rate));
+    puts("CM5-U13I: 200 ms completion deadline, wrap, reversal and clock rate drift passed");
     puts("CM5-U13H: E-Clock delta, low-word wrap, min/max/zero, rate drift, reversal and bounded totals passed");
 }

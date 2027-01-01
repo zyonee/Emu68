@@ -20,6 +20,14 @@ static inline int c790_clock_add(struct c790_clock_stats *s,
     s->sum+=lo; ++s->count;s->zero+=lo==0;
     return 1;
 }
+/* Completion deadline, checked before and after each short sleep
+ * and again on ACK. A malformed or regressing clock is a failure. */
+static inline int c790_clock_within_poll(struct c790_clock_sample a,
+    struct c790_clock_sample b,uint32_t rate)
+{
+    struct c790_clock_stats delta={0};
+    return c790_clock_add(&delta,a,b,rate) && rate>=5u && delta.sum<rate/5u;
+}
 /* Serialized CPU phases are subsets of the total measured interval.
  * Reject a stuck timer, missing measurements or inconsistent totals. */
 static inline int c790_clock_complete(const struct c790_clock_stats *run,

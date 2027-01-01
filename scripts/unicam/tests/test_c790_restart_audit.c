@@ -267,6 +267,22 @@ static int pipe_draw(void *context,unsigned frame,unsigned slot)
     }
     return 1;
 }
+static unsigned micro_case,micro_starts,micro_sleeps,micro_finishes;
+static int micro_step(void *context,unsigned poll)
+{
+    assert(context==&micro_case);
+    if(poll==1) {++micro_starts;return 1;}
+    ++micro_sleeps;
+    if(micro_case==1 && lframes==95) return 0; /* timer failure */
+    live_delay(1);
+    return 1;
+}
+static int micro_finish(void *context)
+{
+    assert(context==&micro_case && (hw.status&C790_FE_ACK));
+    ++micro_finishes;
+    return micro_case!=3 || lframes!=96;
+}
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -470,6 +486,28 @@ static void test_live(const struct c790_frame_report *f,
     }
     pipe_case=pipe_mapping_fail=0;
     puts("CM5-U13F: pending/early/during ACK drawing, 118 overlapped callbacks, late failure, pointer/error/mapping/stride containment and final draw passed");
+    for(micro_case=0;micro_case<=3;++micro_case) {
+        lm=micro_case==2?31:29;
+        pipe_case=1;drain_case=0;pipe_mapping_fail=0;
+        const struct c790_rt_report geometry={.width=720,.height=577};
+        hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=drain_calls=draw_calls=0;
+        lmut=0xd0;lconf=0xe24;
+        micro_starts=micro_sleeps=micro_finishes=0;
+        const struct c790_live_poller policy={micro_step,micro_finish,&micro_case};
+        struct c790_live_report r=c790_live_run_mode_poll(&o,f,e,&l,&geometry,4,
+            0,live_drain,pipe_draw,&drain_calls,&policy);
+        assert(r.stopped && r.muted && ls==1 && !hw.ctrl);
+        if(!micro_case) {
+            assert(!r.result && r.frames==120 && r.drawn==119 && r.drained==119);
+            assert(micro_starts==120 && micro_finishes==120 && micro_sleeps==120);
+        } else {
+            assert(r.result==C790_LIVE_SECOND_ACK && r.frames==95 && r.queued==95);
+            assert(micro_starts==96 && micro_finishes==(micro_case==3?96:95));
+            assert(micro_sleeps==(micro_case==2?95+C790_LIVE_POLL_LIMIT-1u:96));
+        }
+    }
+    pipe_case=pipe_mapping_fail=0;
+    puts("CM5-U13I: short completion polling, 120 ACKs, timer failure, independent iteration cap, and rejected late ACK cleanup passed");
     hw=l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;
     const struct c790_rt_report g={.width=720,.height=577};
     assert(c790_live_run_mode_consume(&o,f,e,&l,&g,3,0,live_drain,&drain_calls).result==
