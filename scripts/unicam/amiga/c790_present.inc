@@ -22,14 +22,15 @@ static unsigned present_drain(struct Screen *wb,struct Screen *pal,
     }
     return 0;
 }
-int c790_screen_present(const struct c790_present_io *io,unsigned *safe)
+int c790_screen_present(const struct c790_present_io *io,
+    const struct c790_present_image *im,unsigned *safe)
 {
     struct Screen *wb=NULL,*pal=NULL;
     struct c790_present_state s={0};
     unsigned stage=1,selected=0,held=0,advances=0,drained=0,restored=0;
     if(!safe) return 20;
     *safe=1; /* no list write yet */
-    if(!io || !io->read || !io->write) return 20;
+    if(!io || !io->read || !io->write || !c790_present_layout(im)) return 20;
     IntuitionBase=(struct IntuitionBase *)OpenLibrary("intuition.library",39);
     GfxBase=(struct GfxBase *)OpenLibrary("graphics.library",39);
     cgx=OpenLibrary("cybergraphics.library",41);
@@ -45,13 +46,13 @@ int c790_screen_present(const struct c790_present_io *io,unsigned *safe)
         SA_Height,256,SA_Depth,3,SA_Quiet,TRUE,SA_ShowTitle,FALSE,TAG_DONE);
     if(!pal || GetVPModeID(&pal->ViewPort)!=(PAL_MONITOR_ID|HIRES_KEY) ||
        !pal->RastPort.BitMap || cgx_attr(pal->RastPort.BitMap,0x80000008u)) goto out;
-    /* Native output itself is blue, distinct from the injected bars. */
+    /* Native output itself is blue, distinct from the injected image. */
     SetRGB4(&pal->ViewPort,0,0,0,15);
     if(!present_drain(wb,pal,io)) goto out;
     stage=4;
     if(front_sample(wb,pal)!=FRONT_WB) goto out;
     Forbid();
-    const int begun=c790_present_begin(io,&s);
+    const int begun=c790_present_begin(io,&s,im);
     Permit();
     if(s.touched) *safe=0;
     if(!begun) goto out;
@@ -98,7 +99,7 @@ out:
     if(GfxBase) CloseLibrary((struct Library *)GfxBase);
     if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
     cgx=NULL;GfxBase=NULL;IntuitionBase=NULL;
-    printf("DISPLAYTEST result=%u touched=%03x published=%u selected=%u hold_ticks=%u frame_advances=%u drained=%u restored=%u safe=%u\n",
-           stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
+    printf("%s result=%u touched=%03x published=%u selected=%u hold_ticks=%u frame_advances=%u drained=%u restored=%u safe=%u\n",
+           c790_present_frame_layout(im)?"DISPLAYFRAME":"DISPLAYTEST",stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
     return stage?20:0;
 }

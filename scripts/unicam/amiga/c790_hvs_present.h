@@ -9,6 +9,7 @@
 #define C790_HVS_PRESENT_H
 #include "c790_hvs_owner.h"
 #include "c790_capture.h"
+#include "c790_frame_report.h"
 #define C790_PRESENT_VERSION 0x2454u
 #define C790_PRESENT_HEAD (C790_HVS_BASE+0x110u)
 #define C790_PRESENT_CTRL (C790_HVS_BASE+0x100u)
@@ -24,8 +25,10 @@
 #define C790_PRESENT_OFFSET 0x00410000u
 #define C790_PRESENT_ADDR (0x3b000000u+C790_PRESENT_OFFSET)
 #define C790_PRESENT_WORDS 9u
-#if C790_PRESENT_OFFSET < 0x00400000u || C790_PRESENT_OFFSET+C790_PRESENT_BYTES > C790_DMA_SIZE
-#error Test pattern must remain in the upper reserved region
+#define C790_PRESENT_MAX_BYTES (800u*601u*3u)
+#define C790_PRESENT_SOURCE (0x3b000000u+C790_FRAME_SLOT2_OFF)
+#if C790_PRESENT_OFFSET < 0x00400000u || C790_PRESENT_OFFSET+C790_PRESENT_MAX_BYTES > C790_DMA_SIZE || C790_PRESENT_MAX_BYTES > C790_FRAME_SLOT_LEN || C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN > C790_PRESENT_OFFSET
+#error Test image must remain in the upper reserved region, disjoint from the source
 #endif
 
 struct c790_present_io {
@@ -33,6 +36,66 @@ struct c790_present_io {
     void (*write)(uint32_t,uint32_t);
     uint32_t vcbase,vcsize;
 };
+struct c790_present_image {
+    unsigned width,height,pitch;
+};
+static inline int c790_present_frame_layout(const struct c790_present_image *im)
+{
+    return im && ((im->width==720u && (im->height==576u || im->height==577u)) ||
+                  (im->width==800u && (im->height==600u || im->height==601u))) &&
+        im->pitch==im->width*3u;
+}
+static inline int c790_present_layout(const struct c790_present_image *im)
+{
+    return c790_present_frame_layout(im) ||
+        (im && im->width==C790_PRESENT_W && im->height==C790_PRESENT_H &&
+         im->pitch==C790_PRESENT_PITCH);
+}
+struct c790_present_copy {
+    uint32_t slot_hash,active_hash,dest_hash;
+    unsigned nonzero_words,tail_errors,mismatch,touched;
+};
+enum { C790_PRESENT_COPY_OK,C790_PRESENT_COPY_LAYOUT,C790_PRESENT_COPY_HASH,
+       C790_PRESENT_COPY_BLACK,C790_PRESENT_COPY_READBACK };
+
+/* Compute a full-slot FNV-1a hash exactly as the native boot report does.
+ * Black is a legitimate capture, but not visual scanout evidence.
+ * Refuse before touching the destination if black, mismatched or dirty tail.
+ * Copy only active packed BGR, then independently compare every word and
+ * the active hash. Never write into a source slot or padding. */
+static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
+    const struct c790_present_image *im,uint32_t expected,struct c790_present_copy *r)
+{
+    if(!r) return C790_PRESENT_COPY_LAYOUT;
+    *r=(struct c790_present_copy){0};
+    if(!io || !io->read || !io->write || !c790_present_frame_layout(im))
+        return C790_PRESENT_COPY_LAYOUT;
+    const unsigned bytes=im->pitch*im->height;
+    r->slot_hash=2166136261u;
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN;i+=4u) {
+        uint32_t v=io->read(C790_PRESENT_SOURCE+i);
+        r->slot_hash=c790_frame_hash_word(r->slot_hash,v);
+        if(i<bytes) {
+            if(v) ++r->nonzero_words;
+            if(i+4u==bytes) r->active_hash=r->slot_hash;
+        } else if(v!=C790_CAP_FILL) ++r->tail_errors;
+    }
+    if(r->slot_hash!=expected || r->tail_errors) return C790_PRESENT_COPY_HASH;
+    if(!r->nonzero_words) return C790_PRESENT_COPY_BLACK;
+    r->touched=1;
+    for(unsigned i=0;i<bytes;i+=4u)
+        io->write(C790_PRESENT_ADDR+i,io->read(C790_PRESENT_SOURCE+i));
+    r->dest_hash=2166136261u;
+    uint32_t source=2166136261u;
+    for(unsigned i=0;i<bytes;i+=4u) {
+        uint32_t a=io->read(C790_PRESENT_SOURCE+i),b=io->read(C790_PRESENT_ADDR+i);
+        source=c790_frame_hash_word(source,a);
+        r->dest_hash=c790_frame_hash_word(r->dest_hash,b);
+        if(a!=b) ++r->mismatch;
+    }
+    return r->mismatch || source!=r->active_hash || r->dest_hash!=r->active_hash?
+        C790_PRESENT_COPY_READBACK:C790_PRESENT_COPY_OK;
+}
 struct c790_present_state {
     uint32_t saved[C790_PRESENT_WORDS],plane[C790_PRESENT_WORDS];
     unsigned touched,attempted,published;
@@ -71,21 +134,21 @@ static inline int c790_present_rtg(const struct c790_present_io *io)
 }
 
 static inline int c790_present_begin(const struct c790_present_io *io,
-    struct c790_present_state *s)
+    struct c790_present_state *s,const struct c790_present_image *im)
 {
     *s=(struct c790_present_state){0};
-    if(!c790_present_rtg(io)) return 0;
+    if(!c790_present_layout(im) || !c790_present_rtg(io)) return 0;
     for(unsigned i=0;i<C790_PRESENT_WORDS;++i)
         s->saved[i]=io->read(C790_PRESENT_BLANK+4u*i);
     if(s->saved[0]!=C790_PRESENT_END || !c790_present_rtg(io)) return 0;
     s->plane[0]=C790_PRESENT_CTL;
-    s->plane[1]=(300u<<16)|640u;
+    s->plane[1]=(((1080u-im->height)/2u)<<16)|((1920u-im->width)/2u);
     s->plane[2]=0xfff0u;
-    s->plane[3]=((C790_PRESENT_H-1u)<<16)|(C790_PRESENT_W-1u);
+    s->plane[3]=((im->height-1u)<<16)|(im->width-1u);
     s->plane[4]=0xc0c0c0c0u;
     s->plane[5]=0; /* same UPM slot as RTG; mutually exclusive plane lists */
     s->plane[6]=C790_PRESENT_ADDR;
-    s->plane[7]=C790_PRESENT_PITCH;
+    s->plane[7]=im->pitch;
     s->plane[8]=C790_PRESENT_END;
     /* END stays first until all body words including final END are
      * verified. No task switch during this short transaction. */

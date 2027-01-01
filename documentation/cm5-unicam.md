@@ -3608,3 +3608,53 @@ interface or abandon mid-run. It tests unity geometry, scanout
 of the reserved physical address, BGR order and RTG restoration;
 it does not yet show live native Amiga video or implement
 arbitrary screen following.
+
+### CM5-U17B: display a verified retained C790 frame
+
+U17A hardware qualification: correct colour bars on HDMI, 250 ticks
+held, 249 observed HVS frame advances, four drain advances, all nine
+list words restored, zero guard errors, unchanged mapping and both
+capture hashes before and after the test. The displayed version label
+was stale (U16G); correct all CLI banners to U17B.
+
+DISPLAYFRAME uses the same bounded PAL/RTG transition, but copies the
+last fully qualified boot capture (slot 1, 0x3b280000) to the same
+excluded physical scratch address 0x3b410000. Accept only packed
+720x576/577 or 800x600/601 BGR888 with the exact width*3 stride. Use the
+actual width, height, pitch and centred unity-plane position in the
+D0 list. Do not flip, scale, swap red/blue, deinterlace, read a live
+DMA buffer or write either original capture slot.
+
+Before copying, require the native boot qualification, restored
+mapping, RTG plane, exact END-only blank slot and all original guards
+and both full-slot hashes. Check every source word, including the
+unused tail, against the boot report. All-black data is valid as a
+capture but not useful as visible scanout evidence; reject it without
+writing scratch or HVS (copy result 3, nonzero_words=0, touched=0).
+In particular, U17A's e158c3e5 slot hashes exactly match 800x601
+all-black packed data with the original fill tail. A cold boot
+previously captured an animated 720x577 Kickstart screen; an
+Emu68Reboot did not. For a meaningful DISPLAYFRAME test, cold boot
+once with the unchanged native-long overlay and test on foreground
+RTG Workbench after startup. Do not INIT or enter a native application
+while the test is in progress.
+
+Copy only active words into scratch. Re-read source and destination,
+compare every word and both active hashes, and recheck all guards
+except the exact temporary scratch extent plus both entire source
+slots before HVS publication. On mismatch, no presentation. On
+completion, drain and restore the original display list before
+returning scratch to guard fill. Final guard verification exempts
+zero bytes. On unproven list restoration retain the image and require
+a cold power-cycle.
+
+Success: copy result=0, nonzero_words>0, active_hash=dest_hash,
+mismatch=0, tail_errors=0, DISPLAYFRAME result=0, selected=1,
+restored=1, safe=1, final memory=1 mapping=1 result=0, and a clear,
+correctly coloured still image of the captured native screen on
+HDMI for roughly five seconds with automatic Workbench return.
+The image is the final retained boot frame, not current live PAL.
+Do not mistake pointer immobility for a capture failure. This remains
+a diagnostic borrowing the driver-private blank list; no runtime
+CSI DMA, production screen-switch synchronization, or scaling.
+The original DISPLAYTEST is still available.

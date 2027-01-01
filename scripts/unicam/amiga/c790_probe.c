@@ -995,24 +995,34 @@ static uint32_t rt_hash(unsigned off)
 }
 /* A deliberate single-word consumption marker outside both slots. */
 #define C790_RT_USED 0x55313041u
-static unsigned rt_guards(unsigned used)
+static unsigned rt_guards_except(unsigned used,unsigned scratch)
 {
+    if(scratch>C790_PRESENT_MAX_BYTES || (scratch&3u)) return 1;
     unsigned bad=0;
     for(unsigned i=0;i<C790_DMA_SIZE;i+=4) {
         if((i>=C790_CAP_OFF && i<C790_CAP_OFF+C790_FRAME_SLOT_LEN) ||
-           (i>=C790_FRAME_SLOT2_OFF && i<C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN))
+           (i>=C790_FRAME_SLOT2_OFF && i<C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN) ||
+           (i>=C790_PRESENT_OFFSET && i<C790_PRESENT_OFFSET+scratch))
             continue;
         if(read_le32(rt_base+i)!=(i==0 && used?C790_RT_USED:C790_CAP_FILL)) ++bad;
     }
     return bad;
 }
-static int stage_memory_ok(void)
+static unsigned rt_guards(unsigned used)
+{
+    return rt_guards_except(used,0);
+}
+static int stage_memory_except(unsigned scratch)
 {
     uint32_t h0=rt_hash(C790_CAP_OFF),h1=rt_hash(C790_FRAME_SLOT2_OFF);
-    unsigned guards=rt_guards(0);
-    printf("STAGE_MEMORY slot0=%08lx slot1=%08lx guards=%u\n",
-        (unsigned long)h0,(unsigned long)h1,guards);
+    unsigned guards=rt_guards_except(0,scratch);
+    printf("STAGE_MEMORY slot0=%08lx slot1=%08lx guards=%u scratch_bytes=%u\n",
+        (unsigned long)h0,(unsigned long)h1,guards,scratch);
     return h0==rt_boot.run_slot0_hash && h1==rt_boot.hash && !guards;
+}
+static int stage_memory_ok(void)
+{
+    return stage_memory_except(0);
 }
 static int restart_save_raw(const char *path,unsigned off)
 {
@@ -2219,16 +2229,25 @@ static int native_boot_proof(struct c790_frame_report *report)
     return ok;
 }
 
-static int display_test(void)
+static int display_test(int frame)
 {
+    const char *name=frame?"DISPLAYFRAME":"DISPLAYTEST";
     ULONG n=0;
     if(!native_boot_proof(&rt_boot) || dma_info(&rt_base) ||
        rt_base!=0x3b000000u || rt_boot.base!=rt_base ||
        rt_boot.length!=C790_FRAME_SLOT_LEN || !screen_hvs_preflight() ||
        hvs_version!=C790_PRESENT_VERSION) {
-        puts("DISPLAYTEST: missing exact native boot/layout/D0 proof; no writes.");
+        printf("%s: missing exact native boot/layout/D0 proof; no writes.\n",name);
         return 20;
     }
+    const struct c790_present_image im=frame?
+        (struct c790_present_image){rt_boot.width,rt_boot.height,rt_boot.stride}:
+        (struct c790_present_image){C790_PRESENT_W,C790_PRESENT_H,C790_PRESENT_PITCH};
+    if(!c790_present_layout(&im) || (frame && !c790_present_frame_layout(&im))) {
+        printf("%s: unsupported packed frame geometry; no writes.\n",name);
+        return 20;
+    }
+    const unsigned bytes=im.pitch*im.height;
     APTR key=open_key("/emu68");
     const unsigned char *p=property(key,"vc4-mem",&n);
     const struct c790_present_io io={read_le32,write_le32,
@@ -2237,44 +2256,64 @@ static int display_test(void)
     c790_pcie_audit_read(&rt_mapping,read_le32);
     unsigned safe=1;
     if(io.read(C790_HVS_BASE)!=C790_PRESENT_VERSION) {
-        puts("DISPLAYTEST: actual HVS version mismatch; no writes.");
+        printf("%s: actual HVS version mismatch; no writes.\n",name);
         return 20;
     }
-    printf("DISPLAYTEST RTG candidate ctrl=%08lx head=%08lx first=%08lx fb=%08lx pitch=%lu vc=%08lx:%08lx\n",
-           (unsigned long)io.read(C790_PRESENT_CTRL),(unsigned long)io.read(C790_PRESENT_HEAD),
+    printf("%s RTG candidate ctrl=%08lx head=%08lx first=%08lx fb=%08lx pitch=%lu vc=%08lx:%08lx\n",
+           name,(unsigned long)io.read(C790_PRESENT_CTRL),(unsigned long)io.read(C790_PRESENT_HEAD),
            (unsigned long)io.read(C790_PRESENT_RTG),(unsigned long)io.read(C790_PRESENT_RTG+24u),
            (unsigned long)io.read(C790_PRESENT_RTG+28u),(unsigned long)io.vcbase,(unsigned long)io.vcsize);
     if(!rt_mapping_ok() || !c790_present_rtg(&io) ||
        io.read(C790_PRESENT_BLANK)!=C790_PRESENT_END || !stage_memory_ok()) {
-        puts("DISPLAYTEST: live mapping, RTG plane or stopped memory mismatch; no writes.");
+        printf("%s: live mapping, RTG plane or stopped memory mismatch; no writes.\n",name);
         return 20;
     }
-    /* CPU-only temporary pattern in the upper, excluded reservation.
-     * This mapping is uncached and 1:1 on BCM2712. The actual CSI slots
-     * remain untouched. Read back every word before exposing the plane. */
-    for(unsigned i=0;i<C790_PRESENT_BYTES;i+=4u)
-        write_le32(C790_PRESENT_ADDR+i,c790_present_word(i));
-    unsigned bad=0;
-    for(unsigned i=0;i<C790_PRESENT_BYTES;i+=4u)
-        if(read_le32(C790_PRESENT_ADDR+i)!=c790_present_word(i)) ++bad;
-    printf("DISPLAYTEST pattern=%08lx bytes=%lu mismatch=%u\n",
-           (unsigned long)C790_PRESENT_ADDR,(unsigned long)C790_PRESENT_BYTES,bad);
+    unsigned prepared=0;
+    if(frame) {
+        struct c790_present_copy r;
+        const unsigned status=c790_present_copy_frame(&io,&im,rt_boot.hash,&r);
+        printf("DISPLAYFRAME copy result=%u source=%08lx dest=%08lx width=%u height=%u pitch=%u bytes=%u "
+               "slot_hash=%08lx expected=%08lx active_hash=%08lx dest_hash=%08lx nonzero_words=%u tail_errors=%u mismatch=%u touched=%u\n",
+               status,(unsigned long)C790_PRESENT_SOURCE,(unsigned long)C790_PRESENT_ADDR,
+               im.width,im.height,im.pitch,bytes,(unsigned long)r.slot_hash,(unsigned long)rt_boot.hash,
+               (unsigned long)r.active_hash,(unsigned long)r.dest_hash,r.nonzero_words,r.tail_errors,r.mismatch,r.touched);
+        if(!r.touched) {
+            puts(status==C790_PRESENT_COPY_BLACK?
+                 "DISPLAYFRAME: retained boot image is entirely black; no display or memory writes. Cold boot for visible source.":
+                 "DISPLAYFRAME: source verification rejected; no display or memory writes.");
+            return 20;
+        }
+        prepared=status==C790_PRESENT_COPY_OK;
+    } else {
+        /* CPU-only temporary pattern in the upper, excluded reservation. */
+        for(unsigned i=0;i<bytes;i+=4u)
+            write_le32(C790_PRESENT_ADDR+i,c790_present_word(i));
+        unsigned bad=0;
+        for(unsigned i=0;i<bytes;i+=4u)
+            if(read_le32(C790_PRESENT_ADDR+i)!=c790_present_word(i)) ++bad;
+        printf("DISPLAYTEST pattern=%08lx bytes=%u mismatch=%u\n",
+               (unsigned long)C790_PRESENT_ADDR,bytes,bad);
+        prepared=!bad;
+    }
     int rc=20;
-    if(!bad && rt_mapping_ok()) rc=c790_screen_present(&io,&safe);
+    /* Check every guard outside the exact scratch extent and verify both
+     * full original slots again before publishing a GPU reference. */
+    if(prepared && rt_mapping_ok() && stage_memory_except(bytes))
+        rc=c790_screen_present(&io,&im,&safe);
     if(!safe) {
-        puts("DISPLAYTEST FATAL: display-list restoration unproven; pattern retained; cold power-cycle required.");
+        printf("%s FATAL: display-list restoration unproven; image retained; cold power-cycle required.\n",name);
         return 20;
     }
     /* No hardware reference was installed, or the exact saved list was
      * restored following confirmed RTG scanout advances. */
-    for(unsigned i=0;i<C790_PRESENT_BYTES;i+=4u)
+    for(unsigned i=0;i<bytes;i+=4u)
         write_le32(C790_PRESENT_ADDR+i,C790_CAP_FILL);
     const int guards_ok=stage_memory_ok();
     const int mapping_ok=rt_mapping_ok();
-    printf("DISPLAYTEST final memory=%u mapping=%u result=%u\n",
-           (unsigned)guards_ok,(unsigned)mapping_ok,!rc && guards_ok && mapping_ok?0u:1u);
+    printf("%s final memory=%u mapping=%u result=%u\n",
+           name,(unsigned)guards_ok,(unsigned)mapping_ok,!rc && guards_ok && mapping_ok?0u:1u);
     if(!guards_ok || !mapping_ok)
-        puts("DISPLAYTEST: final containment mismatch; do not retry before cold boot.");
+        printf("%s: final containment mismatch; do not retry before cold boot.\n",name);
     return !rc && guards_ok && mapping_ok?0:20;
 }
 
@@ -2309,7 +2348,8 @@ static int screen_link(int settle,int policy,int owner,int follow)
 
 static int register_preflight(int mode)
 {
-    const int display=mode==43;
+    const int displayframe=mode==44;
+    const int display=mode==43 || displayframe;
     const int follow=mode==42;
     const int owner=mode==41;
     const int policy=mode==40;
@@ -2392,7 +2432,7 @@ static int register_preflight(int mode)
         }
     }
 
-    if (display) return display_test();
+    if (display) return display_test(displayframe);
     if (mode==2) return bridge_init();
     if (mode==3) return link?screen_link(settle,policy,owner,follow):bridge_status();
     if (mode>=9 && mode<=37) return restart_audit(mode-9);
@@ -2461,11 +2501,11 @@ static int register_preflight(int mode)
 int main(int argc, char **argv)
 {
     if(argc==2 && c790_cli_match(argv[1],"SCREENWATCH")) {
-        puts("C790Probe CM5-U17A");
+        puts("C790Probe CM5-U17B");
         return c790_screen_watch();
     }
     if(argc==2 && c790_cli_match(argv[1],"SCREENTEST")) {
-        puts("C790Probe CM5-U16G");
+        puts("C790Probe CM5-U17B");
         return c790_screen_test();
     }
     static const char *const syms[] = {
@@ -2481,12 +2521,13 @@ int main(int argc, char **argv)
     APTR root, symbols, mmio, emu68;
     const unsigned char *p;
 
+    int displayframe = argc == 2 && c790_cli_match(argv[1], "DISPLAYFRAME");
     int displaytest = argc == 2 && c790_cli_match(argv[1], "DISPLAYTEST");
     int screenfollow = argc == 2 && c790_cli_match(argv[1], "SCREENFOLLOW");
     int screenowner = argc == 2 && c790_cli_match(argv[1], "SCREENOWNER");
     int screenpolicy = argc == 2 && c790_cli_match(argv[1], "SCREENPOLICY");
     int screensettle = argc == 2 && c790_cli_match(argv[1], "SCREENSETTLE");
-    int screenlink = displaytest || screenfollow || screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
+    int screenlink = displayframe || displaytest || screenfollow || screenowner || screenpolicy || screensettle || (argc == 2 && c790_cli_match(argv[1], "SCREENLINK"));
     int mmio_requested = argc == 2 && c790_cli_match(argv[1], "MMIO");
     int read_id = argc == 2 && c790_cli_match(argv[1], "READID");
     int init = argc == 2 && c790_cli_match(argv[1], "INIT");
@@ -2530,10 +2571,10 @@ int main(int argc, char **argv)
     int bootframe = argc == 2 && c790_cli_match(argv[1], "BOOTFRAME");
     int capture = argc == 2 && c790_cli_match(argv[1], "CAPTURE");
     if (argc != 1 && !screenlink && !mmio_requested && !read_id && !init && !status && !rxcheck && !rxtrial && !rxphy && !dmainfo && !dmaaudit && !capture && !bootframe && !runtimeaudit && !runtimecapture && !restartaudit && !restartstage && !restartcapture && !restartpair && !restartrun && !restartlong && !restartview && !restartoverlap && !restartdrain && !restartdraw && !restartlive && !restartpipe && !restartfast && !restarttimed && !restarttimedbyte && !restartmicro && !restarthandoff && !restartquick && !restartspin && !restartcadence && !restartedge && !restartphase && !restartrearm && !restartearly && !restartearlylong && !restartearlycopy && !restartearlyrgb && !restartearlyview && !restartearlystress) {
-        puts("Usage: C790Probe [DISPLAYTEST|SCREENFOLLOW|SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
+        puts("Usage: C790Probe [DISPLAYFRAME|DISPLAYTEST|SCREENFOLLOW|SCREENOWNER|SCREENPOLICY|SCREENSETTLE|SCREENLINK|SCREENWATCH|SCREENTEST|MMIO|READID|INIT|STATUS|RXCHECK|RXTRIAL|RXPHY|DMAINFO|DMAAUDIT|CAPTURE|BOOTFRAME|RUNTIMEAUDIT|RUNTIMECAPTURE|RESTARTAUDIT|RESTARTSTAGE|RESTARTCAPTURE|RESTARTPAIR|RESTARTRUN|RESTARTLONG|RESTARTVIEW|RESTARTOVERLAP|RESTARTDRAIN|RESTARTDRAW|RESTARTLIVE|RESTARTPIPE|RESTARTFAST|RESTARTTIMED|RESTARTTIMEDBYTE|RESTARTMICRO|RESTARTHANDOFF|RESTARTQUICK|RESTARTSPIN|RESTARTCADENCE|RESTARTEDGE|RESTARTPHASE|RESTARTREARM|RESTARTEARLY|RESTARTEARLYLONG|RESTARTEARLYCOPY|RESTARTEARLYRGB|RESTARTEARLYVIEW|RESTARTEARLYSTRESS]");
         return 20;
     }
-    puts("C790Probe CM5-U16G");
+    puts("C790Probe CM5-U17B");
     dtbase = OpenResource("devicetree.resource");
     if (!dtbase) {
         puts("devicetree.resource unavailable");
@@ -2583,7 +2624,7 @@ int main(int argc, char **argv)
         port->mp_Node.ln_Name=lockname;
         AddPort(port);
         Permit();
-        int rc=register_preflight(displaytest?43:screenfollow?42:screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
+        int rc=register_preflight(displayframe?44:displaytest?43:screenfollow?42:screenowner?41:screenpolicy?40:screensettle?39:screenlink?38:restartearlystress?37:restartearlyview?36:restartearlyrgb?35:restartearlycopy?34:restartearlylong?33:restartearly?32:restartrearm?31:restartphase?30:restartedge?29:restartcadence?28:restartspin?27:restartquick?26:restarthandoff?25:restartmicro?24:restarttimedbyte?23:restarttimed?22:restartfast?21:restartpipe?20:restartlive?19:restartdraw?18:restartdrain?17:restartoverlap?16:restartview?15:restartlong?14:restartrun?13:restartpair?12:restartcapture?11:restartstage?10:restartaudit?9:runtimecapture?8:capture?7:rxphy?6:rxtrial?5:rxcheck?4:init?2:status?3:read_id?1:0);
         RemPort(port);DeleteMsgPort(port);
         return rc;
     }

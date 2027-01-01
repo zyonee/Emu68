@@ -79,6 +79,7 @@ static void Permit(void){assert(forbidden);forbidden=0;}
 
 static unsigned present_fault,present_writes,present_valid,present_seen;
 static uint32_t present_saved[9],present_list[9];
+static struct c790_present_image present_image;
 static uint32_t present_read(uint32_t addr)
 {
     if(addr==C790_HVS_BASE) return present_fault==1?0x2453u:0x2454u;
@@ -119,8 +120,9 @@ static void present_write(uint32_t addr,uint32_t value)
     if(present_fault==6 && present_writes==3) return;
     if(!i && value==C790_PRESENT_CTL) {
         assert(present_writes==9 && present_list[8]==C790_PRESENT_END &&
-               present_list[6]==C790_PRESENT_ADDR && present_list[7]==1920u &&
-               present_list[1]==((300u<<16)|640u));
+               present_list[6]==C790_PRESENT_ADDR && present_list[7]==present_image.pitch &&
+               present_list[1]==((((1080u-present_image.height)/2u)<<16)|((1920u-present_image.width)/2u)) &&
+               present_list[3]==(((present_image.height-1u)<<16)|(present_image.width-1u)));
         present_valid=1;
     } else {
         if(!i) {assert(value==C790_PRESENT_END);present_valid=0;}
@@ -141,13 +143,17 @@ static void test_present(void)
             assert(((v>>(8u*b))&255u)==want);
         }
     }
-    for(present_fault=0;present_fault<=13;++present_fault) {
+    static const struct c790_present_image images[]={
+        {640,480,1920},{720,576,2160},{720,577,2160},{800,600,2400},{800,601,2400}};
+    for(unsigned k=0;k<sizeof(images)/sizeof(images[0]);++k) {
+      present_image=images[k];
+      for(present_fault=0;present_fault<=13;++present_fault) {
         unsigned safe=0;
         scenario=fault=delays=present_seen=present_valid=present_writes=0;
         ib.FirstScreen=&wb;
         for(unsigned i=0;i<9;++i) present_saved[i]=present_list[i]=i?0xabc00000u+i:C790_PRESENT_END;
         if(present_fault==13) present_saved[0]=present_list[0]=0x480cc007u;
-        assert(c790_screen_present(&io,&safe)==(present_fault?20:0));
+        assert(c790_screen_present(&io,&present_image,&safe)==(present_fault?20:0));
         assert(!held && !forbidden && !refs && !locks && !opened && !cgx && !IntuitionBase && !GfxBase);
         assert(delays<500);
         const int retained=present_fault==8 || present_fault==10 || present_fault==11 || present_fault==12;
@@ -159,9 +165,95 @@ static void test_present(void)
         if((present_fault>=1 && present_fault<=5) || present_fault==9 || present_fault==13)
             assert(!present_writes);
         if(!present_fault) assert(present_writes==18 && present_seen);
+      }
     }
     present_fault=0;
+    struct c790_present_state state;
+    const struct c790_present_image invalid={720,578,2160};
+    present_writes=0;
+    assert(!c790_present_begin(&io,&state,&invalid) && !state.touched && !present_writes);
     puts("CM5-U17A: BGR pattern, exact D0/RTG gates, dormant list publication, frame advances, partial rollback, ownership drift and retained-buffer containment passed");
+}
+/* Separate mock address space for stopped-slot copy. No reads/writes may
+ * escape the source or the exact active scratch extent. */
+static uint32_t copy_src[C790_FRAME_SLOT_LEN/4u],copy_dst[C790_PRESENT_MAX_BYTES/4u];
+static unsigned copy_bytes,copy_reads,copy_writes,copy_fault;
+static uint32_t copy_read(uint32_t addr)
+{
+    assert(!(addr&3u));
+    if(addr>=C790_PRESENT_SOURCE && addr<C790_PRESENT_SOURCE+C790_FRAME_SLOT_LEN) {
+        ++copy_reads;
+        unsigned i=(addr-C790_PRESENT_SOURCE)/4u;
+        if(copy_fault==2 && copy_writes && i==0) return copy_src[0]^0xffu;
+        return copy_src[i];
+    }
+    assert(addr>=C790_PRESENT_ADDR && addr<C790_PRESENT_ADDR+copy_bytes);
+    return copy_dst[(addr-C790_PRESENT_ADDR)/4u];
+}
+static void copy_write(uint32_t addr,uint32_t v)
+{
+    assert(!(addr&3u) && addr>=C790_PRESENT_ADDR && addr<C790_PRESENT_ADDR+copy_bytes);
+    ++copy_writes;
+    if(copy_fault==1 && copy_writes==7) return;
+    copy_dst[(addr-C790_PRESENT_ADDR)/4u]=v;
+}
+static uint32_t copy_hash(const uint32_t *p,unsigned length)
+{
+    uint32_t h=2166136261u;
+    for(unsigned i=0;i<length;++i) h=(h^((p[i/4u]>>((i&3u)*8u))&255u))*16777619u;
+    return h;
+}
+static void test_present_copy(void)
+{
+    const struct c790_present_io io={copy_read,copy_write,0,0};
+    static const struct c790_present_image images[]={
+        {720,576,2160},{720,577,2160},{800,600,2400},{800,601,2400}};
+    struct c790_present_copy r;
+    for(unsigned k=0;k<4;++k) {
+        const struct c790_present_image *im=&images[k];
+        copy_bytes=im->pitch*im->height;
+        assert(c790_present_frame_layout(im));
+        for(unsigned i=0;i<C790_FRAME_SLOT_LEN/4u;++i)
+            copy_src[i]=i<copy_bytes/4u?0x12345678u^i:C790_CAP_FILL;
+        const uint32_t hash=copy_hash(copy_src,C790_FRAME_SLOT_LEN);
+        const uint32_t active=copy_hash(copy_src,copy_bytes);
+        for(copy_fault=0;copy_fault<=2;++copy_fault) {
+            for(unsigned i=0;i<C790_PRESENT_MAX_BYTES/4u;++i) copy_dst[i]=C790_CAP_FILL;
+            copy_reads=copy_writes=0;
+            assert(c790_present_copy_frame(&io,im,hash,&r)==
+                   (copy_fault?C790_PRESENT_COPY_READBACK:C790_PRESENT_COPY_OK));
+            assert(r.touched && r.slot_hash==hash && r.active_hash==active && !r.tail_errors);
+            assert(copy_writes==copy_bytes/4u);
+            if(!copy_fault) {
+                assert(!r.mismatch && r.dest_hash==active && r.nonzero_words==copy_bytes/4u);
+                for(unsigned i=0;i<copy_bytes/4u;++i) assert(copy_src[i]==copy_dst[i]);
+            }
+            for(unsigned i=copy_bytes/4u;i<C790_PRESENT_MAX_BYTES/4u;++i)
+                assert(copy_dst[i]==C790_CAP_FILL);
+            assert(copy_hash(copy_src,C790_FRAME_SLOT_LEN)==hash);
+        }
+        copy_fault=copy_writes=0;
+        assert(c790_present_copy_frame(&io,im,hash^1u,&r)==C790_PRESENT_COPY_HASH &&
+               !r.touched && !copy_writes);
+        copy_src[copy_bytes/4u]=0;
+        assert(c790_present_copy_frame(&io,im,copy_hash(copy_src,C790_FRAME_SLOT_LEN),&r)==
+               C790_PRESENT_COPY_HASH && r.tail_errors==1 && !r.touched && !copy_writes);
+        for(unsigned i=0;i<C790_FRAME_SLOT_LEN/4u;++i)
+            copy_src[i]=i<copy_bytes/4u?0:C790_CAP_FILL;
+        const uint32_t black=copy_hash(copy_src,C790_FRAME_SLOT_LEN);
+        if(k==3) assert(black==0xe158c3e5u);
+        assert(c790_present_copy_frame(&io,im,black,&r)==C790_PRESENT_COPY_BLACK &&
+               !r.nonzero_words && !r.touched && !copy_writes);
+    }
+    static const struct c790_present_image invalid[]={
+        {640,480,1920},{720,576,2164},{720,575,2160},{800,602,2400},
+        {0,0,0},{UINT32_MAX,UINT32_MAX,UINT32_MAX}};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+        copy_reads=copy_writes=0;
+        assert(c790_present_copy_frame(&io,&invalid[i],0,&r)==C790_PRESENT_COPY_LAYOUT &&
+               !r.touched && !copy_reads && !copy_writes);
+    }
+    puts("CM5-U17B: four exact frame geometries, full-slot/active hashes, byte-exact BGR copy, black/tail/layout rejection, write-drop and source drift passed");
 }
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
@@ -531,6 +623,7 @@ int main(void)
     test_follow_policy();
     test_follow_integration();
     test_present();
+    test_present_copy();
     puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");
