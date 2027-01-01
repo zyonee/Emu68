@@ -11,13 +11,13 @@ enum { C790_LIVE_PASS,C790_LIVE_GATE,C790_LIVE_CLEAR,C790_LIVE_STAGE,
        C790_LIVE_MEMORY,C790_LIVE_ARM,C790_LIVE_STREAM,C790_LIVE_ACK,
        C790_LIVE_EVIDENCE,C790_LIVE_STOP,C790_LIVE_QUEUE,
        C790_LIVE_SECOND_ACK,C790_LIVE_SECOND_EVIDENCE,C790_LIVE_COPY, C790_LIVE_DRAIN,C790_LIVE_DRAW,C790_LIVE_HANDOFF,
-       C790_LIVE_EARLY_FS,C790_LIVE_EARLY_QUEUE };
+       C790_LIVE_EARLY_FS,C790_LIVE_EARLY_QUEUE,C790_LIVE_EARLY_CLEAR };
 #define C790_LIVE_RUN_FRAMES 8u
 #define C790_LIVE_LONG_FRAMES 120u
 #define C790_LIVE_TRACE (C790_LIVE_RUN_FRAMES-1u)
 static inline unsigned c790_live_count(unsigned mode)
 {
-    return (mode==3 || mode==4 || mode==5)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
+    return (mode==3 || mode==4 || mode==5 || mode==7)?C790_LIVE_LONG_FRAMES:mode==2?C790_LIVE_RUN_FRAMES:(mode==1 || mode==6)?2u:mode==0?1u:0u;
 }
 struct c790_live_step {
     unsigned index,slot,kind,polls,lines;
@@ -36,7 +36,7 @@ struct c790_live_report {
     unsigned handoff_attempts,handoff_done,handoff_pending,handoff_completed;
     unsigned handoff_ack_during,handoff_poll_sum,handoff_poll_max;
     struct c790_rt_latch handoff_before,handoff_after;
-    unsigned early_polls,early_attempt;
+    unsigned early_polls,early_attempt,early_clears,early_poll_sum,early_poll_max;
     struct c790_rt_latch early_before,early_after;
     struct c790_live_step run[C790_LIVE_TRACE];
     struct c790_rt_latch cleared,idle,active,complete,final,second;
@@ -349,15 +349,15 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     struct c790_rt_latch l;
     const struct c790_rt_latch *last=&r.complete;
     const unsigned count=c790_live_count(pair);
-    const int early=pair==6;
+    const int early=pair==6,stream=pair==7;
     const int compact=policy && policy->low_only==2;
     const struct c790_phy_ops *p=o->phy;
     const uint32_t b=C790_CSI;
     const uint64_t terminal=((uint64_t)e->hi<<32)|e->lo;
     if(!count || (policy && policy->low_only>2) ||
-       (compact && policy->sample) || ((pair==5 || early) && (!policy || copy || drain || draw || handoff)) ||
-       (early && (policy->queued || policy->observed || policy->low_only || policy->sample)) ||
-       (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5 && !early) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
+       (compact && policy->sample) || ((pair==5 || early || stream) && (!policy || copy || drain || draw || handoff)) ||
+       ((early || stream) && (policy->queued || policy->observed || policy->low_only || policy->sample)) ||
+       (policy && ((policy->low_only && (pair!=5 || !policy->observed || !policy->queued)) || (policy->sample && !policy->low_only))) || (handoff && (!policy || !handoff->step || !handoff->finish || handoff->limit || handoff->queued || handoff->observed || handoff->low_only || handoff->sample)) || (policy && ((pair!=4 && pair!=5 && !early && !stream) || !policy->step || !policy->finish || !c790_live_poll_valid(policy))) || (copy && pair!=2) || (drain && pair!=2 && !((pair==3 || pair==4) && draw)) || (pair==4 && (!drain || !draw)) || (copy && drain) || (draw && !drain) || !c790_frame_export_ok(f) || !c790_audit_latch(f,e,prior) ||
        prior->ctrl || e->second_lines!=f->height ||
        terminal!=c790_audit_end(f,C790_FRAME_SLOT2_OFF,f->height) ||
        !c790_capture_geometry(&c,g->width,g->height,g->vi) ||
@@ -414,6 +414,113 @@ static inline struct c790_live_report c790_live_run_mode_handoff(const struct c7
     if(!c790_phy_bridge_set(p,0x0238,4,1) ||
        !c790_phy_bridge_set(p,0x857f,1,0xc0) ||
        !c790_phy_bridge_set(p,0x0004,2,0x0e27)) goto stop;
+    if(stream) {
+        /* One descriptor active, at most one following descriptor pending.
+         * Alternate only after fresh FS AND in-slot pointer progress. The
+         * previous slot is reusable only after its exact ACK proof. */
+        const uint32_t fs=1u,fe=0x10u,ack=C790_FE_ACK;
+        uint32_t previous_debug=e->debug;
+        uint64_t previous_end=terminal;
+        const uint64_t base[2]={
+            (0x1000000000ULL+c.base+C790_CAP_OFF)>>4,
+            (0x1000000000ULL+c.base+C790_FRAME_SLOT2_OFF)>>4};
+        if(base[1]-base[0]<(c.length>>4)) goto stop;
+        for(unsigned i=0;i<count;++i) {
+            const unsigned slot=i&1u;
+            const uint64_t addr=base[slot],next=base[slot^1u];
+            const uint64_t limit=addr+(uint64_t)c.height*(c.stride>>4)-1u;
+            if(i+1u<count) {
+                r.result=C790_LIVE_EARLY_FS;
+                for(r.early_polls=1;r.early_polls<=c790_live_poll_limit(policy);++r.early_polls) {
+                    if(!policy->step(policy->context,r.early_polls) || !o->mapping()) goto stop;
+                    c790_rt_snapshot(p,&r.early_before);
+                    l=r.early_before;
+                    const uint64_t seen=((uint64_t)l.hi<<32)|l.lo;
+                    if(l.ctrl!=C790_CH_ACTIVE || l.status&(C790_ERRORS|ack|fe) ||
+                       !c790_rt_latch_fields(&l,&c) || !c790_rt_channels(p) ||
+                       ((l.debug-previous_debug)&0xffffu)>c.height ||
+                       (((l.debug>>16)-(previous_debug>>16))&0xffffu)>1u) goto stop;
+                    if(seen!=previous_end && (seen<addr || seen>limit)) goto stop;
+                    if((l.status&fs) && seen>addr && seen<limit && seen!=previous_end) break;
+                }
+                if(r.early_polls>c790_live_poll_limit(policy)) goto stop;
+                r.early_poll_sum+=r.early_polls;
+                if(r.early_polls>r.early_poll_max) r.early_poll_max=r.early_polls;
+                r.result=C790_LIVE_EARLY_QUEUE;
+                if(!o->mapping() || !c790_live_range(f,next,c.length) ||
+                   r.queued!=i || r.frames!=i) goto stop;
+                ++r.early_attempt;
+                p->write(b+0x34u,c.length>>4);
+                p->write(b+0x30u,c.stride>>4);
+                p->write(b+0x3cu,(uint32_t)(next>>32));
+                r.early_before.status=p->read(b);
+                if(!(r.early_before.status&fs) ||
+                   r.early_before.status&(C790_ERRORS|ack|fe)) goto stop;
+                p->write(b+0x2cu,(uint32_t)next);
+                c.addr_lo=(uint32_t)next;c.addr_hi=(uint32_t)(next>>32);
+                ++r.queued;
+                r.run[i%C790_LIVE_TRACE]=(struct c790_live_step){.index=i+2u,.slot=slot^1u};
+                c790_rt_snapshot(p,&r.early_after);
+                const uint64_t seen=((uint64_t)r.early_after.hi<<32)|r.early_after.lo;
+                if((seen<addr || seen>limit) &&
+                   (seen<next || seen>next+(uint64_t)c.height*(c.stride>>4)-1u)) goto stop;
+                if(r.early_after.ctrl!=C790_CH_ACTIVE ||
+                   r.early_after.status&(C790_ERRORS|ack|fe) ||
+                   !c790_rt_latch_fields(&r.early_after,&c) ||
+                   !c790_rt_channels(p) || !o->mapping()) goto stop;
+                /* Retire only this frame's FS while FE/ACK are still
+                 * absent. A fresh FS must be observed before reuse. */
+                r.result=C790_LIVE_EARLY_CLEAR;
+                const uint32_t status=p->read(b);
+                if(!(status&fs) || status&(C790_ERRORS|ack|fe)) goto stop;
+                p->write(b,fs);
+                if(p->read(b)&(fs|C790_ERRORS|ack|fe)) goto stop;
+                ++r.early_clears;
+            }
+            struct c790_live_step *step=i?&r.run[(i-1u)%C790_LIVE_TRACE]:0;
+            unsigned *polls=i?&step->polls:&r.polls;
+            struct c790_rt_latch *done=i?&step->complete:&r.complete;
+            r.result=i?C790_LIVE_SECOND_ACK:C790_LIVE_ACK;
+            if(!c790_live_wait_policy(o,polls,policy,0,0,0,0)) goto stop;
+            r.result=i?C790_LIVE_SECOND_EVIDENCE:C790_LIVE_EVIDENCE;
+            c790_rt_snapshot(p,done);
+            const unsigned lines=(done->debug-previous_debug)&0xffffu;
+            if(i) step->lines=lines; else r.lines=lines;
+            if(i==1) {
+                r.second=*done;r.second_lines=lines;r.second_polls=*polls;
+            }
+            if(!(done->status&ack) || !(done->status&fe) || done->status&C790_ERRORS ||
+               done->ctrl!=C790_CH_ACTIVE || !c790_rt_latch_fields(done,&c) ||
+               !c790_rt_channels(p) || !o->mapping() ||
+               !lines || lines>c.height || (i && lines!=c.height) ||
+               !c790_audit_delta(previous_debug,done->debug,lines) ||
+               (((uint64_t)done->hi<<32)|done->lo)!=addr+(uint64_t)lines*(c.stride>>4)-1u)
+                goto stop;
+            if((done->debug&0xffffu)<(previous_debug&0xffffu)) ++r.line_wraps;
+            ++r.frames;++r.slot_frames[slot];
+            r.poll_sum+=*polls;
+            if(*polls>r.poll_max) r.poll_max=*polls;
+            previous_debug=done->debug;
+            previous_end=((uint64_t)done->hi<<32)|done->lo;
+            last=done;
+            if(i+1u==count) break;
+            r.result=C790_LIVE_EARLY_CLEAR;
+            /* Leave a possible next FS intact; ACK and FE must clear. */
+            if(!o->mapping()) goto stop;
+            const uint32_t status=p->read(b);
+            if((status&(ack|fe))!=(ack|fe) || status&C790_ERRORS) goto stop;
+            p->write(b,ack|fe);
+            c790_rt_snapshot(p,&l);
+            if(l.status&(ack|fe) || !c790_live_draw_pending_gate(o,&c,&l,previous_end,next))
+                goto stop;
+            struct c790_live_step *following=&r.run[i%C790_LIVE_TRACE];
+            following->kind=(((uint64_t)l.hi<<32)|l.lo)==previous_end?2u:1u;
+            if(!i) r.second_kind=following->kind;
+            if(following->kind==1) ++r.exact; else ++r.retained;
+        }
+        r.result=C790_LIVE_PASS;
+        goto stop;
+    }
     if(early) {
         /* RP1 CSI2: ADDR0 latches the double-buffered descriptor.
          * Queue exactly once, only while slot0 is in flight, not at ACK.

@@ -2934,3 +2934,33 @@ From RTG Workbench:
 
 Wait 45 seconds, manually quit MultiView and copy RAM log
 to RetroNFS:CM5-U14A.txt. No preview or raw file is expected.
+
+### CM5-U14B: bounded early-queued cadence
+
+U14A observed two independent completions 13,881 E-Clock ticks apart
+at 709,379 ticks/s (19.57 ms), with guards and both slot tails clean.
+Extend the same opt-in sequence to 120 frames with no live CPU readers
+or rendering. Keep RESTARTEARLY unchanged for two-frame comparison.
+RESTARTEARLYLONG submits 119 following descriptors during reception,
+alternating the two known slots only after prior exact completion.
+Clear each consumed FS while FE/ACK are still absent and verify the
+clear; clear FE/ACK after completion without touching a possible new FS.
+Each queue requires a fresh FS and an in-slot advancing pointer.
+All subsequent frames must prove full height, exact terminal and
+counter deltas, including wrap. Stop after the last ACK without
+submitting another address. Retain the usual stopped-slot, tail and
+guard checks. No new kernel, overlay or PCIe settings.
+
+Keep U14A config.txt, install the new C790Probe, cold power-cycle.
+From RTG Workbench:
+    Echo "Wait 15" >RAM:C790Test
+    Echo "C:C790Probe RESTARTEARLYLONG >RAM:CM5-U14B.txt" >>RAM:C790Test
+    Run >NIL: Execute RAM:C790Test
+    SYS:Utilities/MultiView RetroNFS:C790-PAL.iff SCREEN
+
+Wait 45 seconds, manually quit MultiView and copy RAM log
+to RetroNFS:CM5-U14B.txt. No preview or raw file is expected.
+A pass requires 120 captures, 119 early queues and FS clears,
+60 completions per slot, and clean post-stop guards and tails.
+Use the ACK gap distribution to assess sustained cadence, not merely
+successful completion. This remains a capture-only qualification.
