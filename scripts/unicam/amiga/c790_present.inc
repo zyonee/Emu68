@@ -22,15 +22,16 @@ static unsigned present_drain(struct Screen *wb,struct Screen *pal,
     }
     return 0;
 }
-int c790_screen_present(const struct c790_present_io *io,
-    const struct c790_present_image *im,unsigned *safe)
+static int present_session(const struct c790_present_io *io,
+    const struct c790_present_image *im,unsigned *safe,unsigned dual)
 {
     struct Screen *wb=NULL,*pal=NULL;
     struct c790_present_state s={0};
-    unsigned stage=1,selected=0,held=0,advances=0,drained=0,restored=0;
+    unsigned stage=1,selected=0,held=0,advances=0,drained=0,restored=0,flips=0;
     if(!safe) return 20;
     *safe=1; /* no list write yet */
-    if(!io || !io->read || !io->write || !c790_present_layout(im)) return 20;
+    if(!io || !io->read || !io->write || !c790_present_layout(im) ||
+       (dual && !c790_present_frame_layout(im))) return 20;
     IntuitionBase=(struct IntuitionBase *)OpenLibrary("intuition.library",39);
     GfxBase=(struct GfxBase *)OpenLibrary("graphics.library",39);
     cgx=OpenLibrary("cybergraphics.library",41);
@@ -67,16 +68,31 @@ int c790_screen_present(const struct c790_present_io *io,
     if(!selected) goto out;
     stage=6;
     unsigned prev=present_counter(io);
-    for(;held<250u;++held) {
+    for(;held<(dual?700u:250u);++held) {
         if(front_sample(wb,pal)!=FRONT_PAL || !c790_present_selected(io,&s))
             goto out;
         const unsigned f=present_counter(io);
-        if(f!=prev) ++advances;
+        if(f!=prev) {
+            ++advances;
+            if(dual && advances%50u==0 && flips<6u) {
+                /* Inactive frame is already complete and immutable.
+                 * Recheck ownership inside the short no-task-switch
+                 * pointer transaction. Never touch the driver head. */
+                const uint32_t next=(flips&1u)?C790_PRESENT_ADDR:C790_PRESENT_ADDR_B;
+                if(front_sample(wb,pal)!=FRONT_PAL) goto out;
+                Forbid();
+                const int flipped=c790_present_flip(io,&s,next);
+                Permit();
+                if(!flipped) goto out;
+                ++flips;
+            }
+        }
         prev=f;
+        if(dual && advances>=350u) break;
         Delay(1);
     }
-    if(advances<4u || front_sample(wb,pal)!=FRONT_PAL ||
-       !c790_present_selected(io,&s)) goto out;
+    if(advances<(dual?350u:4u) || (dual && flips!=6u) ||
+       front_sample(wb,pal)!=FRONT_PAL || !c790_present_selected(io,&s)) goto out;
     stage=0;
 out:
     if(pal && front_sample(wb,pal)==FRONT_PAL) ScreenToFront(wb);
@@ -100,8 +116,21 @@ out:
     if(IntuitionBase) CloseLibrary((struct Library *)IntuitionBase);
     cgx=NULL;GfxBase=NULL;IntuitionBase=NULL;
     printf("%s result=%u touched=%03x published=%u selected=%u hold_ticks=%u frame_advances=%u drained=%u restored=%u safe=%u\n",
-           c790_present_frame_layout(im)?"DISPLAYFRAME":"DISPLAYTEST",stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
+           dual?"DISPLAYFLIP":c790_present_frame_layout(im)?"DISPLAYFRAME":"DISPLAYTEST",stage,s.touched,s.published,selected,held,advances,drained,restored,*safe);
+    if(dual) printf("DISPLAYFLIP switches=%u expected=6 observed_advances=%u\n",flips,advances);
     return stage?20:0;
+}
+
+int c790_screen_present(const struct c790_present_io *io,
+    const struct c790_present_image *im,unsigned *safe)
+{
+    return present_session(io,im,safe,0);
+}
+
+int c790_screen_flip(const struct c790_present_io *io,
+    const struct c790_present_image *im,unsigned *safe)
+{
+    return present_session(io,im,safe,1);
 }
 
 /* Private native source, no HVS writes. Wait through a mode change

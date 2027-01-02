@@ -24,12 +24,26 @@
 #define C790_PRESENT_BYTES (C790_PRESENT_PITCH*C790_PRESENT_H)
 #define C790_PRESENT_OFFSET 0x00410000u
 #define C790_PRESENT_ADDR (0x3b000000u+C790_PRESENT_OFFSET)
+#define C790_PRESENT_OFFSET_B (C790_PRESENT_OFFSET+C790_FRAME_SLOT_LEN)
+#define C790_PRESENT_ADDR_B (0x3b000000u+C790_PRESENT_OFFSET_B)
 #define C790_PRESENT_WORDS 9u
 #define C790_PRESENT_MAX_BYTES (800u*601u*3u)
 #define C790_PRESENT_SOURCE (0x3b000000u+C790_FRAME_SLOT2_OFF)
-#if C790_PRESENT_OFFSET < 0x00400000u || C790_PRESENT_OFFSET+C790_PRESENT_MAX_BYTES > C790_DMA_SIZE || C790_PRESENT_MAX_BYTES > C790_FRAME_SLOT_LEN || C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN > C790_PRESENT_OFFSET
+#if C790_PRESENT_OFFSET < 0x00400000u || C790_PRESENT_OFFSET_B+C790_PRESENT_MAX_BYTES > C790_DMA_SIZE || C790_PRESENT_MAX_BYTES > C790_FRAME_SLOT_LEN || C790_FRAME_SLOT2_OFF+C790_FRAME_SLOT_LEN > C790_PRESENT_OFFSET
 #error Test image must remain in the upper reserved region, disjoint from the source
 #endif
+
+static inline int c790_present_extents(unsigned a,unsigned b)
+{
+    return a<=C790_PRESENT_MAX_BYTES && b<=C790_PRESENT_MAX_BYTES &&
+        !(a&3u) && !(b&3u) && (!b || a==b);
+}
+
+static inline int c790_present_scratch_word(unsigned i,unsigned a,unsigned b)
+{
+    return (i>=C790_PRESENT_OFFSET && i<C790_PRESENT_OFFSET+a) ||
+        (i>=C790_PRESENT_OFFSET_B && i<C790_PRESENT_OFFSET_B+b);
+}
 
 struct c790_present_io {
     uint32_t (*read)(uint32_t);
@@ -96,9 +110,56 @@ static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
     return r->mismatch || source!=r->active_hash || r->dest_hash!=r->active_hash?
         C790_PRESENT_COPY_READBACK:C790_PRESENT_COPY_OK;
 }
+/* An independent visible alternate buffer, not a second capture. The
+ * complement of each packed BGR word is diagnostic only. Both buffers
+ * remain immutable while HVS may read either of them. */
+struct c790_present_pair {
+    uint32_t normal_hash,alternate_hash;
+    unsigned mismatch,touched;
+};
+
+static inline int c790_present_pair_check(const struct c790_present_io *io,
+    const struct c790_present_image *im,uint32_t expected,
+    struct c790_present_pair *r)
+{
+    if(!r || !io || !io->read || !c790_present_frame_layout(im)) return 0;
+    r->normal_hash=r->alternate_hash=2166136261u;
+    r->mismatch=0;
+    for(unsigned i=0;i<im->pitch*im->height;i+=4u) {
+        const uint32_t a=io->read(C790_PRESENT_ADDR+i);
+        const uint32_t b=io->read(C790_PRESENT_ADDR_B+i);
+        const uint32_t src=io->read(C790_PRESENT_SOURCE+i);
+        if(a!=src || b!=~src) ++r->mismatch;
+        r->normal_hash=c790_frame_hash_word(r->normal_hash,a);
+        r->alternate_hash=c790_frame_hash_word(r->alternate_hash,b);
+    }
+    return !r->mismatch && r->normal_hash==expected;
+}
+
+static inline int c790_present_pair_prepare(const struct c790_present_io *io,
+    const struct c790_present_image *im,uint32_t expected,
+    struct c790_present_pair *r)
+{
+    if(!r) return 0;
+    *r=(struct c790_present_pair){0};
+    if(!io || !io->read || !io->write || !c790_present_frame_layout(im)) return 0;
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<im->pitch*im->height;i+=4u) {
+        const uint32_t a=io->read(C790_PRESENT_ADDR+i);
+        if(a!=io->read(C790_PRESENT_SOURCE+i) ||
+           io->read(C790_PRESENT_ADDR_B+i)!=C790_CAP_FILL) return 0;
+        hash=c790_frame_hash_word(hash,a);
+    }
+    if(hash!=expected) return 0;
+    r->touched=1;
+    for(unsigned i=0;i<im->pitch*im->height;i+=4u)
+        io->write(C790_PRESENT_ADDR_B+i,~io->read(C790_PRESENT_ADDR+i));
+    return c790_present_pair_check(io,im,expected,r);
+}
+
 struct c790_present_state {
     uint32_t saved[C790_PRESENT_WORDS],plane[C790_PRESENT_WORDS];
-    unsigned touched,attempted,published;
+    unsigned touched,attempted,published,flip_attempted;
 };
 
 static inline uint32_t c790_present_word(unsigned offset)
@@ -178,6 +239,28 @@ static inline int c790_present_selected(const struct c790_present_io *io,
     return io->read(C790_PRESENT_HEAD)==C790_HVS_BLANK_HEAD;
 }
 
+/* Only one aligned source-address word is changed. Both known
+ * addresses must already contain immutable verified frames of identical
+ * geometry. Neither head nor context nor source memory is written.
+ * An observed frame advance is a pacing signal, not exact vblank. */
+static inline int c790_present_flip(const struct c790_present_io *io,
+    struct c790_present_state *s,uint32_t next)
+{
+    if(!s || !io || !io->read || !io->write ||
+       (next!=C790_PRESENT_ADDR && next!=C790_PRESENT_ADDR_B) ||
+       (s->plane[6]!=C790_PRESENT_ADDR && s->plane[6]!=C790_PRESENT_ADDR_B) ||
+       next==s->plane[6] || !c790_present_selected(io,s)) return 0;
+    const uint32_t old=s->plane[6];
+    if(io->read(C790_PRESENT_HEAD)!=C790_HVS_BLANK_HEAD ||
+       io->read(C790_PRESENT_BLANK+24u)!=old) return 0;
+    s->flip_attempted=1;
+    io->write(C790_PRESENT_BLANK+24u,next);
+    const uint32_t got=io->read(C790_PRESENT_BLANK+24u);
+    if(got!=next) return 0;
+    s->plane[6]=next;
+    return c790_present_selected(io,s);
+}
+
 /* Requires RTG selected at four successive frame-counter advances and
  * the caller preventing task switches during restoration. If an
  * unexpected writer changed an immutable list word, preserve the
@@ -190,6 +273,8 @@ static inline int c790_present_restore(const struct c790_present_io *io,
     for(unsigned i=0;i<C790_PRESENT_WORDS;++i) {
         const uint32_t word=io->read(C790_PRESENT_BLANK+i*4u);
         if(i==4 && s->attempted) continue; /* HVS context writeback */
+        if(i==6 && s->flip_attempted &&
+           (word==C790_PRESENT_ADDR || word==C790_PRESENT_ADDR_B)) continue;
         if(word!=s->saved[i] && (!(s->touched&(1u<<i)) || word!=s->plane[i]))
             return 0;
     }

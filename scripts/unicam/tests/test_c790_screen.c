@@ -77,7 +77,7 @@ static void Forbid(void){assert(!forbidden && !held);forbidden=1;}
 static void Permit(void){assert(forbidden);forbidden=0;}
 #include "../amiga/c790_present.inc"
 
-static unsigned present_fault,present_writes,present_valid,present_seen;
+static unsigned present_fault,present_writes,present_valid,present_seen,present_dual,present_flips;
 static uint32_t present_saved[9],present_list[9];
 static struct c790_present_image present_image;
 static uint32_t present_read(uint32_t addr)
@@ -88,13 +88,15 @@ static uint32_t present_read(uint32_t addr)
         if(present_fault==3) return 0x300u;
         if(ib.FirstScreen==&pal && present_fault!=7) {
             present_seen=1;
+            if(present_fault==16 && present_flips) return 0x300u;
             return C790_HVS_BLANK_HEAD;
         }
         if(present_seen && present_fault==8) return C790_HVS_BLANK_HEAD;
         return C790_HVS_RTG_HEAD;
     }
     if(addr==C790_PRESENT_STATUS)
-        return (present_fault==9 || (present_seen && present_fault==10))?0:(delays&63u)<<16;
+        return (present_fault==9 || (present_seen && present_fault==10) ||
+                (present_fault==17 && present_flips && ib.FirstScreen==&pal))?0:(delays&63u)<<16;
     if(addr>=C790_PRESENT_BLANK && addr<C790_PRESENT_BLANK+36u) {
         unsigned i=(addr-C790_PRESENT_BLANK)/4u;
         if(i==4 && present_seen && present_valid) present_list[i]=0x1234u;
@@ -114,8 +116,18 @@ static uint32_t present_read(uint32_t addr)
 static void present_write(uint32_t addr,uint32_t value)
 {
     assert(forbidden && addr>=C790_PRESENT_BLANK && addr<C790_PRESENT_BLANK+36u &&
-           !(addr&3u) && present_read(C790_PRESENT_HEAD)==C790_HVS_RTG_HEAD);
+           !(addr&3u));
     unsigned i=(addr-C790_PRESENT_BLANK)/4u;
+    if(present_read(C790_PRESENT_HEAD)==C790_HVS_BLANK_HEAD) {
+        assert(present_dual && i==6 && present_valid && ib.FirstScreen==&pal);
+        assert(value==((present_flips&1u)?C790_PRESENT_ADDR:C790_PRESENT_ADDR_B));
+        ++present_flips;
+        ++present_writes;
+        if(present_fault==14) return;
+        present_list[i]=present_fault==15?0x12345678u:value;
+        return;
+    }
+    assert(present_read(C790_PRESENT_HEAD)==C790_HVS_RTG_HEAD);
     ++present_writes;
     if(present_fault==6 && present_writes==3) return;
     if(!i && value==C790_PRESENT_CTL) {
@@ -174,6 +186,31 @@ static void test_present(void)
     assert(!c790_present_begin(&io,&state,&invalid) && !state.touched && !present_writes);
     puts("CM5-U17A: BGR pattern, exact D0/RTG gates, dormant list publication, frame advances, partial rollback, ownership drift and retained-buffer containment passed");
 }
+static void test_flip(void)
+{
+    const struct c790_present_io io={present_read,present_write,0x3c000000u,0x01000000u};
+    present_image=(struct c790_present_image){720,577,2160};
+    for(unsigned test=0;test<6;++test) {
+        unsigned safe=0;
+        scenario=fault=delays=present_seen=present_valid=present_writes=present_flips=0;
+        present_dual=1;
+        present_fault=test==0?0:test==1?14:test==2?15:test==3?16:test==4?17:8;
+        ib.FirstScreen=&wb;
+        for(unsigned i=0;i<9;++i) present_saved[i]=present_list[i]=i?0xabc00000u+i:C790_PRESENT_END;
+        assert(c790_screen_flip(&io,&present_image,&safe)==(test?20:0));
+        assert(!held && !forbidden && !refs && !locks && !opened);
+        assert(safe==(test!=2 && test!=5));
+        assert(present_flips==(test==0 || test==5?6u:1u));
+        if(safe) {
+            assert(!present_valid);
+            for(unsigned i=0;i<9;++i) assert(present_saved[i]==present_list[i]);
+        }
+        if(!test) assert(present_writes==24 && delays>=350 && delays<400);
+    }
+    present_dual=present_fault=0;
+    puts("CM5-U17D: six active pointer-only flips, dropped/unknown readback, ownership drift, frame stall and failed RTG drain passed");
+}
+
 /* Exercise the source excursion separately from the HVS publication.
  * A failed callback, blank-list mismatch or failed RTG drain cannot
  * authorize the later presentation. No HVS writes are allowed here. */
@@ -210,7 +247,7 @@ static void test_fresh_source(void)
 }
 /* Separate mock address space for stopped-slot copy. No reads/writes may
  * escape the source or the exact active scratch extent. */
-static uint32_t copy_src[C790_FRAME_SLOT_LEN/4u],copy_dst[C790_PRESENT_MAX_BYTES/4u];
+static uint32_t copy_src[C790_FRAME_SLOT_LEN/4u],copy_dst[C790_PRESENT_MAX_BYTES/4u],copy_alt[C790_PRESENT_MAX_BYTES/4u];
 static unsigned copy_bytes,copy_reads,copy_writes,copy_fault;
 static uint32_t copy_read(uint32_t addr)
 {
@@ -221,12 +258,21 @@ static uint32_t copy_read(uint32_t addr)
         if(copy_fault==2 && copy_writes && i==0) return copy_src[0]^0xffu;
         return copy_src[i];
     }
+    if(addr>=C790_PRESENT_ADDR_B && addr<C790_PRESENT_ADDR_B+copy_bytes)
+        return copy_alt[(addr-C790_PRESENT_ADDR_B)/4u];
     assert(addr>=C790_PRESENT_ADDR && addr<C790_PRESENT_ADDR+copy_bytes);
     return copy_dst[(addr-C790_PRESENT_ADDR)/4u];
 }
 static void copy_write(uint32_t addr,uint32_t v)
 {
-    assert(!(addr&3u) && addr>=C790_PRESENT_ADDR && addr<C790_PRESENT_ADDR+copy_bytes);
+    assert(!(addr&3u));
+    if(addr>=C790_PRESENT_ADDR_B && addr<C790_PRESENT_ADDR_B+copy_bytes) {
+        ++copy_writes;
+        if(copy_fault==3 && copy_writes==7) return;
+        copy_alt[(addr-C790_PRESENT_ADDR_B)/4u]=v;
+        return;
+    }
+    assert(addr>=C790_PRESENT_ADDR && addr<C790_PRESENT_ADDR+copy_bytes);
     ++copy_writes;
     if(copy_fault==1 && copy_writes==7) return;
     copy_dst[(addr-C790_PRESENT_ADDR)/4u]=v;
@@ -288,6 +334,53 @@ static void test_present_copy(void)
                !r.touched && !copy_reads && !copy_writes);
     }
     puts("CM5-U17B: four exact frame geometries, full-slot/active hashes, byte-exact BGR copy, black/tail/layout rejection, write-drop and source drift passed");
+}
+static void test_flip_buffers(void)
+{
+    const struct c790_present_io io={copy_read,copy_write,0,0};
+    static const struct c790_present_image images[]={
+        {720,576,2160},{720,577,2160},{800,600,2400},{800,601,2400}};
+    struct c790_present_pair r;
+    for(unsigned k=0;k<4;++k) {
+        const struct c790_present_image *im=&images[k];
+        copy_bytes=im->pitch*im->height;
+        assert(c790_present_extents(copy_bytes,copy_bytes));
+        assert(c790_present_extents(copy_bytes,0));
+        assert(!c790_present_extents(copy_bytes,copy_bytes+4));
+        assert(!c790_present_extents(copy_bytes-1,0));
+        assert(!c790_present_extents(C790_PRESENT_MAX_BYTES+4,0));
+        assert(!c790_present_scratch_word(C790_PRESENT_OFFSET-4,copy_bytes,copy_bytes));
+        assert(c790_present_scratch_word(C790_PRESENT_OFFSET+copy_bytes-4,copy_bytes,copy_bytes));
+        assert(!c790_present_scratch_word(C790_PRESENT_OFFSET+copy_bytes,copy_bytes,copy_bytes));
+        assert(c790_present_scratch_word(C790_PRESENT_OFFSET_B,copy_bytes,copy_bytes));
+        assert(!c790_present_scratch_word(C790_PRESENT_OFFSET_B+copy_bytes,copy_bytes,copy_bytes));
+        for(unsigned i=0;i<C790_PRESENT_MAX_BYTES/4u;++i) {
+            copy_dst[i]=copy_src[i]=i<copy_bytes/4u?0x12345678u^i:C790_CAP_FILL;
+            copy_alt[i]=C790_CAP_FILL;
+        }
+        const uint32_t expected=copy_hash(copy_dst,copy_bytes);
+        copy_fault=copy_writes=0;
+        assert(c790_present_pair_prepare(&io,im,expected,&r) && r.touched);
+        assert(r.normal_hash==expected && r.alternate_hash==copy_hash(copy_alt,copy_bytes));
+        assert(copy_writes==copy_bytes/4u && !r.mismatch);
+        for(unsigned i=0;i<copy_bytes/4u;++i) assert(copy_alt[i]==~copy_src[i] && copy_dst[i]==copy_src[i]);
+        for(unsigned i=copy_bytes/4u;i<C790_PRESENT_MAX_BYTES/4u;++i) assert(copy_alt[i]==C790_CAP_FILL);
+        assert(c790_present_pair_check(&io,im,expected,&r));
+        copy_alt[1]^=1;
+        assert(!c790_present_pair_check(&io,im,expected,&r));
+        copy_writes=0;
+        assert(!c790_present_pair_prepare(&io,im,expected,&r) && !r.touched && !copy_writes);
+        for(unsigned i=0;i<C790_PRESENT_MAX_BYTES/4u;++i) copy_alt[i]=C790_CAP_FILL;
+        copy_writes=0;
+        assert(!c790_present_pair_prepare(&io,im,expected^1,&r) && !r.touched && !copy_writes);
+        copy_dst[0]^=1;
+        assert(!c790_present_pair_prepare(&io,im,expected,&r) && !r.touched && !copy_writes);
+        copy_dst[0]^=1;
+        copy_fault=3;
+        assert(!c790_present_pair_prepare(&io,im,expected,&r) && r.touched && r.mismatch==1);
+    }
+    copy_fault=0;
+    puts("CM5-U17D: four geometries, disjoint exact guard extents, immutable complemented frame, source/readback/dirty scratch rejection passed");
 }
 static unsigned link_calls,read_calls;
 static int mock_value(uint16_t reg,unsigned size,uint32_t *v)
@@ -659,6 +752,8 @@ int main(void)
     test_present();
     test_present_copy();
     test_fresh_source();
+    test_flip();
+    test_flip_buffers();
     puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");

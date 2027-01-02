@@ -3713,3 +3713,69 @@ continuous native video. No other applications or screen switches
 during the diagnostic; do not interrupt it. Cold boot before
 another capture; on failure or unproven restoration cold
 power-cycle, removing the experimental overlay if necessary.
+
+### CM5-U17D: two immutable presentation buffers, active pointer-only flips
+
+U17C hardware: all 577 lines of a fresh 720x577 BGR888 frame
+were captured, guards clean, copy hash matched, 249 HVS advances
+and exact RTG restoration. The white right/bottom native overscan
+was visually confirmed on both inputs; the native blue screen
+during HDMI presentation and black return to RTG are intentional.
+
+DISPLAYFLIP reuses the same c790-runtime-present overlay, full
+stopped two-frame restart proof and private PAL colour-bar
+source. No kernel changes, new overlay or additional DMA.
+First copy the full second captured frame to the previously
+qualified A scratch address 0x3b410000. Prepare B at 0x3b580000
+as its deliberate bitwise complement (colour negative), not a
+second independent capture. The two exact packed extents are
+disjoint from each other, both CSI slots, CMA and VC memory.
+Validate the A and B words against the stopped source, the
+active hash and all guards outside the two exact extents.
+Preserve the one-use capture marker and the two stopped hashes.
+
+During a single private blue PAL excursion, publish the same
+unity BGR888 plane initially referencing A. After every 50
+observed HVS frame-counter changes, replace exactly the aligned
+source address word of the selected plane with the other known
+address, for six changes total. Hold the final A image through
+350 observed advances (bounded to 700 DOS ticks). Confirm
+front-screen/head/immutable-list ownership and pointer readback
+before and after each short no-task-switch pointer transaction.
+Never change the head, UPM configuration, context word, size,
+pitch or active source memory during the experiment. Both source
+buffers are immutable until RTG has returned and drained. Frame
+counter changes pace the experiment, but do not constitute an
+exact vblank latch or a tear-free guarantee. Visual confirmation
+of the alternating images is necessary.
+
+On any failure stop switching, return to Workbench, and use
+the same proven four-advance drain and dormant-list restoration.
+Accept only the previously saved/installed list words, or the
+two known source addresses if a pointer update was attempted.
+Unexpected pointer or immutable-list ownership retains both
+buffers; require a cold power-cycle. After successful restoration
+or no list publication, confirm stopped memory, mapping and
+RTG/END ownership, compare both immutable buffers against the
+source, refill exactly their used extents and check all guards
+and stopped slot hashes including the original consumption
+marker. No changes to the earlier standalone DISPLAYFRAME,
+DISPLAYFRESH or DISPLAYTEST behavior.
+
+Keep the CM5-U17C kernel, configuration and overlay. Start on
+foreground 1920x1080x32 Workbench after a fresh qualified boot
+(the exact same-boot checks reject an invalid restart). Run only
+once per boot, no other screen switches or applications:
+
+    C:C790Probe DISPLAYFLIP > RetroNFS:CM5-U17D.txt
+
+Expected: FRESH_PAIR verified=1, FRESH_SOURCE result=0;
+DISPLAYFLIP buffers result=0 mismatch=0 touched=1;
+DISPLAYFLIP result=0 switches=6 (separate switches line),
+observed_advances=350, drained=4 restored=1 safe=1;
+DISPLAYFLIP immutable=1 mismatch=0 and final memory=1 mapping=1
+result=0. HDMI alternates normal and negative bars six times
+without intervening Workbench return; native remains blue
+throughout this presentation. Workbench returns automatically.
+This proves buffer-address changes under stopped capture,
+not concurrent DMA, safe buffer reuse, or continuous live video.
