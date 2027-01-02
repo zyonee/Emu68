@@ -77,12 +77,13 @@ enum { C790_PRESENT_COPY_OK,C790_PRESENT_COPY_LAYOUT,C790_PRESENT_COPY_HASH,
  * Refuse before touching the destination if black, mismatched or dirty tail.
  * Copy only active packed BGR, then independently compare every word and
  * the active hash. Never write into a source slot or padding. */
-static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
-    const struct c790_present_image *im,uint32_t expected,struct c790_present_copy *r)
+static inline unsigned c790_present_copy_frame_to(const struct c790_present_io *io,
+    const struct c790_present_image *im,uint32_t expected,uint32_t dest,struct c790_present_copy *r)
 {
     if(!r) return C790_PRESENT_COPY_LAYOUT;
     *r=(struct c790_present_copy){0};
-    if(!io || !io->read || !io->write || !c790_present_frame_layout(im))
+    if(!io || !io->read || !io->write || !c790_present_frame_layout(im) ||
+       (dest!=C790_PRESENT_ADDR && dest!=C790_PRESENT_ADDR_B))
         return C790_PRESENT_COPY_LAYOUT;
     const unsigned bytes=im->pitch*im->height;
     r->slot_hash=2166136261u;
@@ -96,13 +97,16 @@ static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
     }
     if(r->slot_hash!=expected || r->tail_errors) return C790_PRESENT_COPY_HASH;
     if(!r->nonzero_words) return C790_PRESENT_COPY_BLACK;
+    if(dest==C790_PRESENT_ADDR_B)
+        for(unsigned i=0;i<bytes;i+=4u)
+            if(io->read(dest+i)!=C790_CAP_FILL) return C790_PRESENT_COPY_READBACK;
     r->touched=1;
     for(unsigned i=0;i<bytes;i+=4u)
-        io->write(C790_PRESENT_ADDR+i,io->read(C790_PRESENT_SOURCE+i));
+        io->write(dest+i,io->read(C790_PRESENT_SOURCE+i));
     r->dest_hash=2166136261u;
     uint32_t source=2166136261u;
     for(unsigned i=0;i<bytes;i+=4u) {
-        uint32_t a=io->read(C790_PRESENT_SOURCE+i),b=io->read(C790_PRESENT_ADDR+i);
+        uint32_t a=io->read(C790_PRESENT_SOURCE+i),b=io->read(dest+i);
         source=c790_frame_hash_word(source,a);
         r->dest_hash=c790_frame_hash_word(r->dest_hash,b);
         if(a!=b) ++r->mismatch;
@@ -110,6 +114,52 @@ static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
     return r->mismatch || source!=r->active_hash || r->dest_hash!=r->active_hash?
         C790_PRESENT_COPY_READBACK:C790_PRESENT_COPY_OK;
 }
+static inline unsigned c790_present_copy_frame(const struct c790_present_io *io,
+    const struct c790_present_image *im,uint32_t expected,struct c790_present_copy *r)
+{
+    return c790_present_copy_frame_to(io,im,expected,C790_PRESENT_ADDR,r);
+}
+
+/* Exact PAL geometry already qualified on this hardware. Start with a
+ * visibly different gray plane which remains immutable throughout DMA. */
+#define C790_OVERLAP_W 720u
+#define C790_OVERLAP_H 577u
+#define C790_OVERLAP_PITCH (C790_OVERLAP_W*3u)
+#define C790_OVERLAP_BYTES (C790_OVERLAP_PITCH*C790_OVERLAP_H)
+#define C790_OVERLAP_GRAY 0x60606060u
+static inline int c790_present_overlap_layout(const struct c790_present_image *im)
+{
+    return im && im->width==C790_OVERLAP_W && im->height==C790_OVERLAP_H &&
+        im->pitch==C790_OVERLAP_PITCH;
+}
+static inline int c790_present_gray(const struct c790_present_io *io)
+{
+    if(!io || !io->read) return 0;
+    for(unsigned i=0;i<C790_OVERLAP_BYTES;i+=4u)
+        if(io->read(C790_PRESENT_ADDR+i)!=C790_OVERLAP_GRAY) return 0;
+    return 1;
+}
+static inline int c790_present_gray_prepare(const struct c790_present_io *io)
+{
+    if(!io || !io->read || !io->write) return 0;
+    for(unsigned i=0;i<C790_OVERLAP_BYTES;i+=4u)
+        if(io->read(C790_PRESENT_ADDR+i)!=C790_CAP_FILL) return 0;
+    for(unsigned i=0;i<C790_OVERLAP_BYTES;i+=4u)
+        io->write(C790_PRESENT_ADDR+i,C790_OVERLAP_GRAY);
+    return c790_present_gray(io);
+}
+static inline int c790_present_live_frame_check(const struct c790_present_io *io,uint32_t expected)
+{
+    if(!io || !io->read || !c790_present_gray(io)) return 0;
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<C790_OVERLAP_BYTES;i+=4u) {
+        uint32_t src=io->read(C790_PRESENT_SOURCE+i);
+        if(src!=io->read(C790_PRESENT_ADDR_B+i)) return 0;
+        hash=c790_frame_hash_word(hash,src);
+    }
+    return hash==expected;
+}
+
 /* An independent visible alternate buffer, not a second capture. The
  * complement of each packed BGR word is diagnostic only. Both buffers
  * remain immutable while HVS may read either of them. */
@@ -237,6 +287,52 @@ static inline int c790_present_selected(const struct c790_present_io *io,
     for(unsigned i=0;i<C790_PRESENT_WORDS;++i)
         if(i!=4 && io->read(C790_PRESENT_BLANK+i*4u)!=s->plane[i]) return 0;
     return io->read(C790_PRESENT_HEAD)==C790_HVS_BLANK_HEAD;
+}
+
+/* Read-only observation of the known A plane during capture. The
+ * caller supplies the receiver active flag and DEBUG readback from
+ * the ordinary mapping gates. Once ownership is lost it cannot be
+ * reacquired inside the transaction. Count only consecutive active
+ * observations, never infer an exact vblank or simultaneous cycle. */
+struct c790_present_watch {
+    const struct c790_present_io *io;
+    const struct c790_present_state *state;
+    int (*front)(void *);
+    void *context;
+    unsigned samples,active_samples,active_advances,rx_changes;
+    unsigned prior_active,last_frame,failed;
+    uint32_t last_debug;
+};
+static inline int c790_present_watch_sample(struct c790_present_watch *w,
+    unsigned active,uint32_t debug)
+{
+    if(!w || w->failed) return 0;
+    if(!w->io || !w->io->read || !w->state || !w->front || !w->front(w->context) ||
+       w->state->plane[6]!=C790_PRESENT_ADDR ||
+       !c790_present_selected(w->io,w->state)) {
+        w->failed=1;
+        return 0;
+    }
+    const unsigned f=(w->io->read(C790_PRESENT_STATUS)>>16)&63u;
+    if(!w->front(w->context) || !c790_present_selected(w->io,w->state)) {
+        w->failed=1;
+        return 0;
+    }
+    ++w->samples;
+    if(active) {
+        ++w->active_samples;
+        if(w->prior_active) {
+            if(f!=w->last_frame) ++w->active_advances;
+            if(debug!=w->last_debug) ++w->rx_changes;
+        }
+    }
+    w->prior_active=active;w->last_frame=f;w->last_debug=debug;
+    return 1;
+}
+static inline int c790_present_watch_proven(const struct c790_present_watch *w)
+{
+    return w && !w->failed && w->active_samples>=2u &&
+        w->active_advances && w->rx_changes;
 }
 
 /* Only one aligned source-address word is changed. Both known

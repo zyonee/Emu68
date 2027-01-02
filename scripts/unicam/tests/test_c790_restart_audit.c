@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../amiga/c790_restart_live.h"
+#include "../amiga/c790_hvs_present.h"
 static struct c790_rt_latch hw;
 static unsigned writes,mode,checks,memcalls;
 static uint32_t rd(uint32_t a)
@@ -525,6 +526,64 @@ static int hand_draw(void *context,unsigned frame,unsigned slot)
                 (lframes==frame+1 && (hw.status&C790_FE_ACK))));
     return 1;
 }
+/* Compose the actual restart-pair state machine with the read-only
+ * HVS observer (not a simulated success callback). All existing CSI
+ * mock assertions still constrain descriptor writes and shutdown. */
+static struct c790_present_watch live_watch;
+static struct c790_present_state watch_state;
+static unsigned watch_case;
+static uint32_t live_hvs(uint32_t addr)
+{
+    if(addr==C790_HVS_BASE) return C790_PRESENT_VERSION;
+    if(addr==C790_PRESENT_CTRL) return (1919u<<16)|1079u;
+    if(addr==C790_PRESENT_HEAD)
+        return watch_case==3 && lframes?C790_HVS_RTG_HEAD:C790_HVS_BLANK_HEAD;
+    if(addr==C790_PRESENT_STATUS) return watch_case==4?0:(lframes&63u)<<16;
+    assert(addr>=C790_PRESENT_BLANK && addr<C790_PRESENT_BLANK+36u && !(addr&3u));
+    return watch_state.plane[(addr-C790_PRESENT_BLANK)/4u];
+}
+static int live_front(void *context)
+{
+    assert(context==&live_watch);
+    return watch_case!=1 && !(watch_case==2 && lframes);
+}
+static int live_overlap_mapping(void)
+{
+    return live_mapping() && c790_present_watch_sample(&live_watch,
+        hw.ctrl==C790_CH_ACTIVE,hw.debug);
+}
+static void test_live_overlap(const struct c790_frame_report *f,
+    const struct c790_restart_evidence *e,const struct c790_rt_latch *l)
+{
+    const struct c790_phy_ops p={live_rd,live_wr,live_bread,live_bwrite,live_delay};
+    const struct c790_rt_ops o={&p,live_overlap_mapping,live_prepare};
+    const struct c790_present_io io={live_hvs,0,0,0};
+    const struct c790_rt_report g={.width=720,.height=577};
+    const struct c790_present_state plane={
+        .plane={C790_PRESENT_CTL,0,0xfff0,((577u-1)<<16)|719u,0,0,
+                C790_PRESENT_ADDR,C790_OVERLAP_PITCH,C790_PRESENT_END},.published=1};
+    for(watch_case=0;watch_case<5;++watch_case) {
+        hw=*l;writes=memcalls=la=ls=lf=lt=lq=lframes=0;lmut=0xd0;lconf=0xe24;
+        mode=0;lp=1;lm=10;watch_state=plane;
+        live_watch=(struct c790_present_watch){.io=&io,.state=&watch_state,
+            .front=live_front,.context=&live_watch};
+        const struct c790_live_report r=c790_live_run_mode(&o,f,e,l,&g,1);
+        assert(!hw.ctrl && !lt && lmut==0xd0 && lconf==0xe24);
+        if(watch_case==0 || watch_case==4) {
+            assert(!r.result && r.frames==2 && r.stopped && r.muted && ls==1 &&
+                   r.second_lines==577 && lq==1 && lframes==2);
+            assert(c790_present_watch_proven(&live_watch)==(watch_case==0));
+        } else if(watch_case==1) {
+            assert(r.result && !writes && !la && !memcalls && live_watch.failed);
+        } else {
+            assert(r.result && la && ls && r.stopped && r.muted && live_watch.failed &&
+                   lframes==1 && !lq);
+        }
+    }
+    lp=lm=lq=lframes=0;watch_case=0;
+    puts("CM5-U17E: actual restart pair with HVS observer, pre-arm refusal, in-flight front/head loss stop and mute, stalled HVS evidence rejection passed");
+}
+
 static void test_live(const struct c790_frame_report *f,
                       const struct c790_restart_evidence *e,
                       struct c790_rt_latch l)
@@ -532,6 +591,7 @@ static void test_live(const struct c790_frame_report *f,
     const struct c790_phy_ops p={live_rd,live_wr,live_bread,live_bwrite,live_delay};
     const struct c790_rt_ops o={&p,live_mapping,live_prepare};
     l.discard[1]=0x240d11d2;l.discard[2]=0x36000186;
+    test_live_overlap(f,e,&l);
     assert(c790_live_range(f,((uint64_t)e->hi<<32)|e->lo,f->length));
     assert(!c790_live_range(f,0,f->length));
     assert(!c790_live_range(f,UINT64_MAX,f->length));

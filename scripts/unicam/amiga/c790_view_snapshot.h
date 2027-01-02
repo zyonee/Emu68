@@ -211,6 +211,10 @@ static inline int c790_view_prepare(uint8_t *rgb,size_t capacity,
  * the bounded between-descriptor drawing experiment. */
 struct c790_present_io;
 struct c790_present_image;
+struct c790_present_watch;
+int c790_screen_overlap(const struct c790_present_io *,
+    const struct c790_present_image *,unsigned *,
+    int (*)(void *,struct c790_present_watch *),void *);
 int c790_screen_present(const struct c790_present_io *io,
     const struct c790_present_image *im,unsigned *safe);
 int c790_screen_flip(const struct c790_present_io *io,

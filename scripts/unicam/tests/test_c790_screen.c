@@ -211,6 +211,63 @@ static void test_flip(void)
     puts("CM5-U17D: six active pointer-only flips, dropped/unknown readback, ownership drift, frame stall and failed RTG drain passed");
 }
 
+static unsigned overlap_case,overlap_calls;
+static int overlap_mock(void *context,struct c790_present_watch *w)
+{
+    assert(context==&overlap_calls && !held && !forbidden && opened &&
+           ib.FirstScreen==&pal && delays-switched>=150u && present_valid &&
+           present_list[6]==C790_PRESENT_ADDR && present_writes==9);
+    ++overlap_calls;
+    if(overlap_case==1) return 20; /* capture failure */
+    assert(c790_present_watch_sample(w,1,7));
+    if(overlap_case!=2) Delay(1); /* HVS frame change */
+    if(overlap_case==4) {
+        ib.FirstScreen=&other;
+        assert(!c790_present_watch_sample(w,1,8));
+        ib.FirstScreen=&pal;
+        assert(!c790_present_watch_sample(w,1,8)); /* sticky */
+        return 0;
+    }
+    assert(c790_present_watch_sample(w,1,overlap_case==3?7:8));
+    assert(c790_present_watch_sample(w,0,8));
+    assert(c790_present_watch_proven(w)==(overlap_case!=2 && overlap_case!=3));
+    return 0;
+}
+static void test_overlap(void)
+{
+    const struct c790_present_io io={present_read,present_write,0x3c000000u,0x01000000u};
+    present_image=(struct c790_present_image){720,577,2160};
+    for(overlap_case=0;overlap_case<10u;++overlap_case) {
+        unsigned safe=0;
+        scenario=fault=delays=bars=present_seen=present_valid=present_writes=present_flips=0;
+        overlap_calls=0;present_dual=1;present_fault=0;
+        ib.FirstScreen=&wb;
+        for(unsigned i=0;i<9;++i) present_saved[i]=present_list[i]=i?0xabc00000u+i:C790_PRESENT_END;
+        if(overlap_case==5) present_fault=14; /* dropped pointer update */
+        if(overlap_case==6) present_fault=15; /* unknown pointer */
+        if(overlap_case==7) present_fault=8; /* failed RTG drain */
+        if(overlap_case==8) fault=5; /* no native front */
+        if(overlap_case==9) present_fault=17; /* stalled scanout after flip */
+        assert(c790_screen_overlap(&io,&present_image,&safe,overlap_mock,&overlap_calls)
+               ==(overlap_case?20:0));
+        assert(overlap_calls==(overlap_case!=8));
+        assert(present_flips==(overlap_case==0 || overlap_case==5 || overlap_case==6 ||
+                               overlap_case==7 || overlap_case==9));
+        assert(safe==(overlap_case!=6 && overlap_case!=7));
+        assert(!held && !forbidden && !refs && !locks && !opened && bars==8);
+        if(safe)
+            for(unsigned i=0;i<9;++i) assert(present_saved[i]==present_list[i]);
+        if(!overlap_case) assert(present_writes==19 && delays>=400 && delays<430);
+    }
+    present_dual=present_fault=fault=0;
+    unsigned safe=0;
+    const struct c790_present_image invalid={720,576,2160};
+    present_writes=0;
+    assert(c790_screen_overlap(&io,&invalid,&safe,overlap_mock,&overlap_calls)==20 &&
+           safe && !present_writes);
+    puts("CM5-U17E: same-screen capture callback, active HVS/CSI evidence, sticky ownership loss, single flip, stall and restoration passed");
+}
+
 /* Exercise the source excursion separately from the HVS publication.
  * A failed callback, blank-list mismatch or failed RTG drain cannot
  * authorize the later presentation. No HVS writes are allowed here. */
@@ -335,6 +392,52 @@ static void test_present_copy(void)
     }
     puts("CM5-U17B: four exact frame geometries, full-slot/active hashes, byte-exact BGR copy, black/tail/layout rejection, write-drop and source drift passed");
 }
+static void test_overlap_buffers(void)
+{
+    const struct c790_present_io io={copy_read,copy_write,0,0};
+    const struct c790_present_image im={C790_OVERLAP_W,C790_OVERLAP_H,C790_OVERLAP_PITCH};
+    copy_bytes=C790_OVERLAP_BYTES;
+    for(unsigned i=0;i<C790_FRAME_SLOT_LEN/4u;++i)
+        copy_src[i]=i<copy_bytes/4u?0x5500ffffu^i:C790_CAP_FILL;
+    for(unsigned i=0;i<C790_PRESENT_MAX_BYTES/4u;++i)
+        copy_dst[i]=copy_alt[i]=C790_CAP_FILL;
+    const uint32_t full=copy_hash(copy_src,C790_FRAME_SLOT_LEN),active=copy_hash(copy_src,copy_bytes);
+    copy_fault=copy_writes=0;
+    copy_dst[1]=0;
+    assert(!c790_present_gray_prepare(&io) && !copy_writes);
+    copy_dst[1]=C790_CAP_FILL;
+    copy_fault=1;
+    assert(!c790_present_gray_prepare(&io));
+    for(unsigned i=0;i<copy_bytes/4u;++i) copy_dst[i]=C790_CAP_FILL;
+    copy_fault=copy_writes=0;
+    assert(c790_present_gray_prepare(&io) && copy_writes==copy_bytes/4u);
+    struct c790_present_copy r;
+    copy_writes=0;
+    assert(c790_present_copy_frame_to(&io,&im,full,C790_PRESENT_SOURCE,&r)
+        ==C790_PRESENT_COPY_LAYOUT && !r.touched && !copy_writes);
+    copy_alt[1]=0;
+    assert(c790_present_copy_frame_to(&io,&im,full,C790_PRESENT_ADDR_B,&r)
+        ==C790_PRESENT_COPY_READBACK && !r.touched && !copy_writes);
+    copy_alt[1]=C790_CAP_FILL;copy_fault=3;
+    assert(c790_present_copy_frame_to(&io,&im,full,C790_PRESENT_ADDR_B,&r)
+        ==C790_PRESENT_COPY_READBACK && r.touched && r.mismatch==1);
+    assert(c790_present_gray(&io) && !c790_present_live_frame_check(&io,active));
+    for(unsigned i=0;i<copy_bytes/4u;++i) copy_alt[i]=C790_CAP_FILL;
+    copy_fault=copy_writes=0;
+    assert(c790_present_copy_frame_to(&io,&im,full,C790_PRESENT_ADDR_B,&r)==0 &&
+           r.active_hash==active && r.dest_hash==active && copy_writes==copy_bytes/4u);
+    assert(c790_present_live_frame_check(&io,active));
+    assert(!c790_present_live_frame_check(&io,active^1u));
+    copy_dst[3]^=1;
+    assert(!c790_present_live_frame_check(&io,active));
+    copy_dst[3]^=1;copy_alt[10]^=1;
+    assert(!c790_present_live_frame_check(&io,active));
+    for(unsigned i=copy_bytes/4u;i<C790_PRESENT_MAX_BYTES/4u;++i)
+        assert(copy_dst[i]==C790_CAP_FILL && copy_alt[i]==C790_CAP_FILL);
+    assert(copy_hash(copy_src,C790_FRAME_SLOT_LEN)==full);
+    puts("CM5-U17E: immutable gray A, exact verified B copy, dirty buffer/write-drop/hash faults, source and extent isolation passed");
+}
+
 static void test_flip_buffers(void)
 {
     const struct c790_present_io io={copy_read,copy_write,0,0};
@@ -754,6 +857,8 @@ int main(void)
     test_fresh_source();
     test_flip();
     test_flip_buffers();
+    test_overlap();
+    test_overlap_buffers();
     puts("CM5-U16G: passive single-epoch baseline, RTG other-screen rejection, stale/missing/changed front, hold, bracket failure and cleanup passed");
     puts("CM5-U16F: fixed HVS allowlist, stepping, RTG/blank validation, mismatch, torn head, independent ownership gate and cleanup passed");
     puts("CM5-U16E: explicit PAL ownership, stale-family and hold rejection, immediate return, unlock/gap/movement, two dry-run cycles and cleanup passed");

@@ -3779,3 +3779,77 @@ without intervening Workbench return; native remains blue
 throughout this presentation. Workbench returns automatically.
 This proves buffer-address changes under stopped capture,
 not concurrent DMA, safe buffer reuse, or continuous live video.
+
+### CM5-U17E: concurrent HVS scanout and bounded CSI capture
+
+U17D hardware passed: six changes in 350 observed HVS advances,
+matching immutable normal/negative hashes, four RTG drain advances,
+exact list restoration and final memory=1 mapping=1 result=0.
+
+DISPLAYOVERLAP uses the existing runtime-present overlay and the
+first two presentation buffers without changing the kernel or
+PCIe/DMA mappings. It deliberately fixes only the already verified
+720x577 packed BGR888 PAL geometry (pitch 2160, 1,246,320 bytes).
+The 800x601 boot geometry is allowed as provenance, not as the new
+source geometry. Any other current source timing is rejected before
+runtime DMA is armed.
+
+On the foreground 1920x1080x32 RTG Workbench run the unchanged
+read-only boot/restart audit with all guards intact. Reconfirm quiet,
+disabled receiver, original slot hashes and mapping. Fill only A
+(0x3b410000) with the verified constant 0x60606060 gray image. The
+private native PAL Hires screen now shows eight colour bars rather
+than the old blue presentation screen. Publish A with the same
+verified dormant D0 list, allow VideoCore.card to select it once,
+and hold it for 150 DOS ticks while PAL settles.
+
+While A remains selected, re-run the full qualified restart audit
+and capture pair using the existing two CSI destinations only. A
+is not a capture destination. The scoped restart guard exempts only
+its exact active extent, and verifies its constant contents; B and
+all other guards stay fill. The original boot PCIe mapping is held
+throughout this diagnostic. The runtime mapping gates also sample
+the owned native front screen, exact selected A list and HVS frame
+counter, bracketing the HVS sample with ownership checks. Record
+CSI active samples, observed HVS counter changes between active
+samples and receiver DEBUG changes during the same active interval.
+Ownership loss is sticky and aborts the transaction via the existing
+stop/mute path; no changes to capture gating in other commands.
+A successful pair is insufficient without active HVS advance and
+receiver progress observations. These are sampled progress evidence,
+not a cycle-exact concurrent timing measurement.
+
+Require the full second frame, verified stopped and muted receiver,
+exact terminal, both stopped slot hashes, clean tail and guards and
+unchanged A. Only then copy packed BGR to previously unreferenced
+B (0x3b580000), matching every word and both active hashes with
+the stopped source. B must still be guard fill before copying.
+No write to A while HVS may read it, no reuse of a displayed
+buffer, and no display pointer update with CSI running. After the
+successful callback and ownership check, change just the aligned
+source address word to B once, without an intervening RTG switch.
+Hold the captured bars for 250 ticks with observed HVS advances.
+
+Return to Workbench, require the four-advance RTG drain and exact
+restoration. Verify both immutable buffers, stopped slots, consumed
+marker, guards and mapping again before returning the two exact
+scratch extents to fill. If capture, ownership, or memory
+restoration is unproven, retain scratch and require a physical
+cold power-cycle before another attempt. The test is single-use
+per qualified boot. No production driver ownership API, buffer
+recycling, continuous live footage or tear-free guarantee yet.
+
+Keep the unchanged U17D kernel, runtime-present overlay and
+configuration. PPC and Paula HDMI remain disabled. Run once on
+foreground Workbench after a fresh qualified boot:
+
+    C:C790Probe DISPLAYOVERLAP > RetroNFS:CM5-U17E.txt
+
+Expected: Native shows the bars throughout the PAL excursion;
+HDMI first shows a gray centred rectangle, then the captured
+colour bars without an intermediate Workbench return. The log
+must show FRESH_PAIR verified=1, DISPLAYOVERLAP copy result=0
+with matching active/destination hash, result=0 selected=1
+restored=1 safe=1, settle_ticks=150, active_samples>=2,
+active_advances>0 rx_changes>0 owner_failed=0 switches=1,
+immutable=1 source_match=1 and final memory=1 mapping=1 result=0.
